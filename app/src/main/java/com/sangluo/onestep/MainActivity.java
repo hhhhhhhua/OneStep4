@@ -321,6 +321,7 @@ public class MainActivity extends Activity {
     private List<String> floatingBallAppKeys = Collections.emptyList();
     private boolean floatingBallEnabled = true;
     private boolean floatingBallDockingEnabled = true;
+    private boolean notificationListenerBindForcePending;
     private int floatingBallOpacity = 100;
     private FloatingBallController floatingBallController;
     private boolean screenshotEditorOpen;
@@ -10392,7 +10393,11 @@ public class MainActivity extends Activity {
         }
         ComponentName component = MediaNotificationListenerService.getComponentName(this);
         if (isNotificationListenerEnabled(component)) {
-            rebindNotificationListener(component);
+            if (MediaNotificationListenerService.isConnected()) {
+                rebindNotificationListener(component);
+            } else {
+                forceBindNotificationListener(component);
+            }
             return;
         }
         Toast.makeText(this, "正在开启通知访问…", Toast.LENGTH_SHORT).show();
@@ -10437,10 +10442,36 @@ public class MainActivity extends Activity {
         if (!isNotificationListenerEnabled(component)) {
             return;
         }
+        if (!MediaNotificationListenerService.isConnected()) {
+            // After a reboot or package update the listener can stay enabled yet
+            // unbound. requestRebind() alone is ignored in that state, so force the
+            // system to run its listener-enable pass once.
+            if (!notificationListenerBindForcePending) {
+                forceBindNotificationListener(component);
+            }
+            return;
+        }
         try {
             NotificationListenerService.requestRebind(component);
         } catch (RuntimeException ignored) {
         }
+    }
+
+    private void forceBindNotificationListener(ComponentName component) {
+        if (notificationListenerBindForcePending || activityDestroyed) {
+            return;
+        }
+        notificationListenerBindForcePending = true;
+        mediaRootExecutor.execute(() -> {
+            enableNotificationListenerWithShell(component);
+            mainHandler.post(() -> {
+                notificationListenerBindForcePending = false;
+                if (activityDestroyed) {
+                    return;
+                }
+                rebindNotificationListener(component);
+            });
+        });
     }
 
     private boolean isNotificationListenerEnabled(ComponentName componentName) {
