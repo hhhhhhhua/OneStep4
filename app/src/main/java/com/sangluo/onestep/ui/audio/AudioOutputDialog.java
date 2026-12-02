@@ -10,6 +10,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -49,6 +51,7 @@ public final class AudioOutputDialog {
     private static final int ACCENT = 0xff4f8cff;
     private static final int WARNING = 0xffffb020;
     private static final float UNMUTE_PERCENT = 5f;
+    private static final long REFRESH_INTERVAL_MS = 1000L;
     private static final Typeface BOLD_TYPEFACE =
             Typeface.create("sans-serif-medium", Typeface.BOLD);
 
@@ -56,6 +59,8 @@ public final class AudioOutputDialog {
     private final AudioOutputController controller;
     private final AudioManager audioManager;
     private final AudioOutputController.Listener listener = this::rebuild;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable refreshRunnable = this::refreshWhileShowing;
 
     private AlertDialog dialog;
     private LinearLayout deviceList;
@@ -68,6 +73,7 @@ public final class AudioOutputDialog {
     private int muteRestoreVolume = -1;
     private boolean mutedByButton;
     private boolean volumeTracking;
+    private String lastDeviceSignature = "";
     private final List<AudioOutputDevice> devices = new ArrayList<>();
     private String selectedKey;
     private boolean pinSelected;
@@ -91,11 +97,13 @@ public final class AudioOutputDialog {
     }
 
     private void show() {
+        controller.start();
         LinearLayout content = buildContent();
         dialog = new AlertDialog.Builder(activity)
                 .setView(content)
                 .create();
         dialog.setOnDismissListener(dialogInterface -> {
+            mainHandler.removeCallbacks(refreshRunnable);
             if (registered) {
                 controller.removeListener(listener);
                 registered = false;
@@ -107,6 +115,8 @@ public final class AudioOutputDialog {
         styleWindow();
         controller.refreshOutputAddresses();
         rebuild();
+        mainHandler.removeCallbacks(refreshRunnable);
+        mainHandler.postDelayed(refreshRunnable, REFRESH_INTERVAL_MS);
     }
 
     private void styleWindow() {
@@ -430,6 +440,43 @@ public final class AudioOutputDialog {
         updatePinView();
         updateStatusView(pinned);
         syncVolumeUi();
+        lastDeviceSignature = deviceSignature(devices, pinned, current);
+    }
+
+    /**
+     * Keeps the open picker live. Device callbacks usually arrive immediately, but some
+     * OEM builds miss profile-only switches (for example Bluetooth handoff), so the page
+     * also polls while it is visible. Rows are only rebuilt when the device set, the
+     * pinned choice or the routed output actually changed; otherwise just the volume
+     * section is synced so scrolling and touches are not interrupted.
+     */
+    private void refreshWhileShowing() {
+        if (dialog == null || !dialog.isShowing()) {
+            return;
+        }
+        List<AudioOutputDevice> latest = controller.connectedOutputs();
+        AudioOutputDevice pinned = controller.getPinnedOutput();
+        AudioOutputDevice current = controller.currentOutput();
+        if (deviceSignature(latest, pinned, current).equals(lastDeviceSignature)) {
+            syncVolumeUi();
+        } else {
+            // The routed/pinned device or the device list changed; also refresh the
+            // privileged address lookup so a newly connected unit gets its real MAC.
+            controller.refreshOutputAddresses();
+            rebuild();
+        }
+        mainHandler.postDelayed(refreshRunnable, REFRESH_INTERVAL_MS);
+    }
+
+    private String deviceSignature(List<AudioOutputDevice> list, AudioOutputDevice pinned,
+                                   AudioOutputDevice current) {
+        StringBuilder signature = new StringBuilder();
+        for (AudioOutputDevice device : list) {
+            signature.append(device.key()).append('|').append(device.name).append(';');
+        }
+        signature.append("#pin=").append(pinned == null ? "" : pinned.key())
+                .append("#cur=").append(current == null ? "" : current.key());
+        return signature.toString();
     }
 
     private View buildDeviceRow(AudioOutputDevice device, AudioOutputDevice current) {
