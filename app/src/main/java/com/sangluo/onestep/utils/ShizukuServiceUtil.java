@@ -48,7 +48,7 @@ public class ShizukuServiceUtil {
     )
             .daemon(false)
             .processNameSuffix("common_single")
-            .version(1);
+            .version(4);
     private static Shizuku.UserServiceArgs args3 = new Shizuku.UserServiceArgs(
             new ComponentName(CommonConstant.APP_PACKAGE_NAME, RootInputBridgeService.class.getName())
     )

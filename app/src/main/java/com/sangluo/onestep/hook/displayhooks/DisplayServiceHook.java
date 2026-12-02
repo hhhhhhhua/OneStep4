@@ -277,8 +277,8 @@ public class DisplayServiceHook {
         }
     }
 
-    private static long lastTimeStamp = System.currentTimeMillis();
-    private static int powerTag = 0;
+//    private static long lastTimeStamp = System.currentTimeMillis();
+//    private static int powerTag = 0;
     
     private static void hookInputManagerService(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
@@ -304,14 +304,14 @@ public class DisplayServiceHook {
 
                         Log.v(TAG, "interceptKeyBeforeDispatching - keyCode=" + keyCode + ", HDMI_CONNECTED=" + HDMI_CONNECTED);
 
-                        if (keyCode == 133 && lastTimeStamp + 1000 < System.currentTimeMillis()) {
+                        /*if (keyCode == 133 && lastTimeStamp + 1000 < System.currentTimeMillis()) {
                             Log.d(TAG, "[*] 检测到POWER_KEY (133), 调用powerControl");
                             Log.d(TAG, "[*] ENABLE_DISPLAY_CONTROL=" + SharedConfig.ENABLE_DISPLAY_CONTROL);
                             powerControl(lpparam, powerTag);
                             powerTag = powerTag == 0 ? 2 : 0;
                             lastTimeStamp = System.currentTimeMillis();
                             Log.d(TAG, "[*] powerControl执行完成");
-                        }
+                        }*/
 
                         if (SharedConfig.ENABLE_DISABLE_KEY) {
                             Log.d(TAG, "[*] 按键拦截启用, 拦截keyCode=" + keyCode);

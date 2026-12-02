@@ -33,6 +33,7 @@ public final class ScreenshotEditorActivity extends Activity
     private static float[] pendingMainSlotBounds;
     private static Runnable pendingOnClosed;
     private static volatile long lastCreatedUptime;
+    private static ScreenshotEditorActivity currentInstance;
 
     private ScreenshotController controller;
     private Runnable onClosed;
@@ -81,6 +82,16 @@ public final class ScreenshotEditorActivity extends Activity
         return lastCreatedUptime > 0L && lastCreatedUptime >= requestUptime;
     }
 
+    /** Closes the open editor, restoring the floating ball, when one is showing. */
+    public static boolean dismissCurrent() {
+        ScreenshotEditorActivity activity = currentInstance;
+        if (activity == null) {
+            return false;
+        }
+        activity.runOnUiThread(activity::onClosed);
+        return true;
+    }
+
     /** Releases a pending session when no editor instance was created. */
     public static void cancelPending() {
         Bitmap bitmap = pendingBitmap;
@@ -118,6 +129,7 @@ public final class ScreenshotEditorActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        currentInstance = this;
         lastCreatedUptime = SystemClock.uptimeMillis();
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
@@ -170,6 +182,9 @@ public final class ScreenshotEditorActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        if (currentInstance == this) {
+            currentInstance = null;
+        }
         if (controller != null) {
             ScreenshotController current = controller;
             controller = null;

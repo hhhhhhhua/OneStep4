@@ -35,6 +35,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -84,6 +85,8 @@ import androidx.core.content.FileProvider;
 import com.sangluo.onestep.constant.CommonConstant;
 import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.settings.FloatingBallAppListPolicy;
+import com.sangluo.onestep.data.settings.KeyShortcutAction;
+import com.sangluo.onestep.data.settings.KeyShortcutStore;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.data.settings.TopAppListPolicy;
@@ -123,6 +126,7 @@ import com.sangluo.onestep.ui.floatingball.FloatingBallItem;
 import com.sangluo.onestep.ui.gesture.CornerTriggerGesturePolicy;
 import com.sangluo.onestep.ui.settings.AppSearchPickerDialog;
 import com.sangluo.onestep.ui.settings.SettingsPanelController;
+import com.sangluo.onestep.ui.settings.ShortcutKeyCapture;
 import com.sangluo.onestep.ui.tasks.TaskManagerDialog;
 import com.sangluo.onestep.ui.topbar.TopPanelController;
 import com.sangluo.onestep.ui.widget.AppShortcutView;
@@ -158,7 +162,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -167,8 +170,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static com.sangluo.onestep.data.settings.OneStepSettings.CORNER_TRIGGER_SENSITIVITY_DEFAULT;
 import static com.sangluo.onestep.data.settings.OneStepSettings.HDMI_DENSITY_DEFAULT;
@@ -243,6 +244,7 @@ public class MainActivity extends Activity {
             "cmd activity stack list 2>/dev/null || am stack list";
     private static final long SCREENSHOT_SETTLE_DELAY_MS = 48L;
     private static final long SCREENSHOT_EDITOR_LAUNCH_TIMEOUT_MS = 8000L;
+    private static final long SCREEN_OCR_TOGGLE_WINDOW_MS = 60000L;
     private static final String[] KERNEL_SU_MANAGER_PACKAGES = {
             "me.weishu.kernelsu",
             "com.rifsxd.ksunext"
@@ -326,6 +328,9 @@ public class MainActivity extends Activity {
     private int floatingBallOpacity = 100;
     private FloatingBallController floatingBallController;
     private boolean screenshotEditorOpen;
+    private boolean screenshotCaptureInFlight;
+    private long screenOcrActivatedAtUptime;
+    private TaskManagerDialog taskManagerDialog;
     private List<LauncherApp> builtInDesktopApps = Collections.emptyList();
     private LauncherApp builtInDesktopApp;
     private boolean builtInDesktopResolutionFresh;
@@ -366,7 +371,7 @@ public class MainActivity extends Activity {
     )
             .daemon(false)
             .processNameSuffix("key_filter")
-            .version(1);
+            .version(3);
     private static final ServiceConnection mConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
@@ -380,60 +385,41 @@ public class MainActivity extends Activity {
 
                     @Override
                     public void onEscPressed(String key_type) {
-                        long currentTime = System.currentTimeMillis();
-                        // 1. 防抖检查
-                        if (currentTime - lastClickTime < DEBOUNCE_DELAY) {
-                            Log.w(TAG, "忽略重复的按键触发信号");
-                            return;
-                        }
-                        lastClickTime = currentTime;
-
-                        // 2. 切换到主线程执行 UI 和模式切换逻辑
+                        // 2. 切换到主线程执行 UI 和按键逻辑
                         new Handler(Looper.getMainLooper()).post(() -> {
-                            MainActivity that = defaultDisplayInstance.get();
-                            if (Objects.equals(key_type, "KEY_ESC") && !focusFlag){
-                                Log.d(TAG, "全局 ESC 触发成功！当前状态: " + one_step_mode_flag);
-                                if (one_step_mode_flag) {
-                                    that.exitOneStepMode();
-                                } else {
-                                    that.enterOneStepMode(true);
-                                }
-                            }else if(Objects.equals(key_type, "KEY_F1")){
-                                // 释放设备绑定
-                                Log.d(TAG, "全局 KEY_F1 触发成功！释放设备绑定: ");
-                                int displayId = 0;
-                                if (focusFlag){
-                                    Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(that.getApplicationContext());
-                                    displayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
-//                                    FridaBridge.startFixedPollingMonitorSyncBridge(displayId);
-                                    DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
-                                }else{
-                                    displayId = ((RootVirtualDisplayHost) embeddedHosts[that.activeMainSlot]).getDisplayId();
-//                                    FridaBridge.startFixedPollingMonitorSyncBridge(displayId);
-                                    DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
-                                }
-                                focusFlag = !focusFlag;
-                            }else if (key_type.matches(".*KEY_[1-7].*DOWN.*") && !focusFlag) {
-                                Matcher matcher = Pattern.compile("KEY_([1-7])").matcher(key_type);
-
-                                if (matcher.find()) {
-                                    int slot = Integer.parseInt(matcher.group(1)) - 1;
-
-                                    if (that.isMainPaneSlot(slot)) {
-                                        that.activateMainPane(slot, true);
-                                    } else {
-                                        that.handleSideSlotClick(slot);
-                                    }
-                                    if (that.activeMainSlot == slot){
-                                        if (one_step_mode_flag) {
-                                            that.exitOneStepMode();
-                                        } else {
-                                            that.enterOneStepMode(true);
-                                        }
-                                    }
-                                }
+                            // The shortcut editor owns the next key while it is open.
+                            if (ShortcutKeyCapture.dispatch(key_type)) {
+                                return;
                             }
+                            long currentTime = System.currentTimeMillis();
+                            if (currentTime - lastClickTime < DEBOUNCE_DELAY) {
+                                Log.w(TAG, "忽略重复的按键触发信号");
+                                return;
+                            }
+                            lastClickTime = currentTime;
 
+                            MainActivity that = defaultDisplayInstance.get();
+                            if (that == null || that.activityDestroyed) {
+                                return;
+                            }
+                            KeyShortcutStore store = new KeyShortcutStore(
+                                    that.getApplicationContext());
+                            KeyShortcutAction action = store.findAction(key_type);
+                            if (action == null) {
+                                return;
+                            }
+                            if (action == KeyShortcutAction.TOGGLE_SHORTCUTS) {
+                                boolean enabled = !store.areShortcutsEnabled();
+                                store.setShortcutsEnabled(enabled);
+                                OneStepToast.makeText(that,
+                                        enabled ? "快捷键已启用" : "快捷键已禁用",
+                                        Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            if (!store.areShortcutsEnabled()) {
+                                return;
+                            }
+                            that.performKeyShortcut(action);
                         });
                     }
                 });
@@ -452,6 +438,200 @@ public class MainActivity extends Activity {
 
     public static void changeFocusFlag(boolean focusFlag){
         MainActivity.focusFlag = focusFlag;
+    }
+
+    /** Runs the OneStep ability bound to a shortcut key. */
+    private void performKeyShortcut(KeyShortcutAction action) {
+        if (action == null || activityDestroyed) {
+            return;
+        }
+        Log.i(TAG, "快捷键触发: " + action.name());
+        switch (action) {
+            case TOGGLE_ONE_STEP:
+                if (multiWindowMode) {
+                    exitOneStepMode();
+                } else {
+                    enterOneStepMode(true);
+                }
+                break;
+            case NOTIFICATIONS:
+                toggleNotificationPanel();
+                break;
+            case TASK_MANAGER:
+                toggleTaskManager();
+                break;
+            case KILL_APP:
+                killFloatingBallTarget();
+                break;
+            case BACKGROUND_APP:
+                backgroundFloatingBallTarget();
+                break;
+            case SCREEN_OCR:
+                toggleScreenOcr();
+                break;
+            case SCREENSHOT:
+                toggleScreenshot();
+                break;
+            case BACK:
+                sendBackShortcut();
+                break;
+            case MUTE:
+                toggleMuteShortcut();
+                break;
+            case SCREEN_POWER:
+                togglePhoneScreenPower();
+                break;
+            case BIND_DEVICE:
+                togglePeripheralBinding();
+                break;
+        }
+    }
+
+    /** Binds the input device to the OneStep display, or releases it back to the phone. */
+    private void togglePeripheralBinding() {
+        int displayId;
+        if (focusFlag) {
+            Integer hdmiDisplayId = ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
+            displayId = hdmiDisplayId != null ? hdmiDisplayId : 0;
+        } else {
+            if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS
+                    || !(embeddedHosts[activeMainSlot] instanceof RootVirtualDisplayHost)) {
+                Log.w(TAG, "无法切换外设绑定：当前主 slot 不可用");
+                return;
+            }
+            displayId = ((RootVirtualDisplayHost) embeddedHosts[activeMainSlot]).getDisplayId();
+        }
+        Log.i(TAG, "切换外设绑定: display=" + displayId + ", focusFlag=" + focusFlag);
+        DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
+        focusFlag = !focusFlag;
+    }
+
+    /** Notification shortcut: a second press closes the panel. */
+    private void toggleNotificationPanel() {
+        if (floatingBallController == null || !floatingBallEnabled) {
+            OneStepToast.makeText(this, "悬浮球已关闭，无法打开通知面板",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (floatingBallController.isNotificationPanelShown()) {
+            floatingBallController.hideNotificationPanel();
+        } else {
+            floatingBallController.showNotificationPanel();
+        }
+    }
+
+    /** Task-manager shortcut: a second press dismisses the dialog. */
+    private void toggleTaskManager() {
+        if (taskManagerDialog != null && taskManagerDialog.isShowing()) {
+            taskManagerDialog.dismiss();
+            return;
+        }
+        showTaskManager();
+    }
+
+    /** Screenshot shortcut: a second press closes the open editor. */
+    private void toggleScreenshot() {
+        if (ScreenshotEditorActivity.dismissCurrent() || screenshotCaptureInFlight) {
+            return;
+        }
+        startScreenshotCapture();
+    }
+
+    /**
+     * 识屏 shortcut: the system OCR page has no in-app state, so a second press inside
+     * the toggle window sends Back to the display the page was opened on.
+     */
+    private void toggleScreenOcr() {
+        long now = SystemClock.uptimeMillis();
+        if (screenOcrActivatedAtUptime > 0
+                && now - screenOcrActivatedAtUptime <= SCREEN_OCR_TOGGLE_WINDOW_MS) {
+            screenOcrActivatedAtUptime = 0;
+            injectBackToDisplay(getActivityDisplayId());
+            return;
+        }
+        screenOcrActivatedAtUptime = now;
+        triggerScreenOcr();
+    }
+
+    private void injectBackToDisplay(int displayId) {
+        final String command = "input -d " + displayId + " keyevent 4";
+        final IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
+        try {
+            mediaRootExecutor.execute(() -> {
+                if (service != null) {
+                    try {
+                        if (service.runShellCommand(command, 5)) {
+                            return;
+                        }
+                    } catch (RemoteException e) {
+                        Log.w(TAG, "Shizuku 返回键注入失败", e);
+                    }
+                }
+                runMainPrivilegedCommand(command,
+                        "shortcut back display " + displayId, false);
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Queue shortcut back failed", e);
+        }
+    }
+
+    /**
+     * Back shortcut: dispatches Back to the main slot unconditionally. Unlike the
+     * floating-ball gesture there is no "already on the last page" guard, so the app
+     * can exit its last activity and the normal slot recovery takes over.
+     */
+    private void sendBackShortcut() {
+        if (floatingBallController != null
+                && floatingBallController.isNotificationPanelShown()) {
+            floatingBallController.hideNotificationPanel();
+            return;
+        }
+        if (sendBackToActiveMainHost()) {
+            return;
+        }
+        injectBackToDisplay(getActivityDisplayId());
+    }
+
+    /** Mute shortcut: toggles the media stream mute state. */
+    private void toggleMuteShortcut() {
+        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (audioManager == null) {
+            return;
+        }
+        boolean muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC);
+        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                muted ? AudioManager.ADJUST_UNMUTE : AudioManager.ADJUST_MUTE, 0);
+        OneStepToast.makeText(this, muted ? "已取消静音" : "已静音",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Screen shortcut: powers the built-in phone display while HDMI stays lit. */
+    private void togglePhoneScreenPower() {
+        final IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
+        if (service == null) {
+            OneStepToast.makeText(this, "Shizuku 服务未连接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            mediaRootExecutor.execute(() -> {
+                try {
+                    boolean on = service.isPhoneDisplayPowerOn();
+                    boolean ok = service.setPhoneDisplayPower(!on);
+                    if (!ok) {
+                        mainHandler.post(() -> {
+                            if (!activityDestroyed) {
+                                OneStepToast.makeText(this, "切换手机屏幕电源失败",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                } catch (RemoteException e) {
+                    Log.e(TAG, "切换手机屏幕电源失败", e);
+                }
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Queue screen power toggle failed", e);
+        }
     }
 
     private final BroadcastReceiver launcherIconChangeReceiver = new BroadcastReceiver() {
@@ -825,6 +1005,7 @@ public class MainActivity extends Activity {
     private int pendingMainAppStartSlot = -1;
     private LauncherApp pendingMainAppStart;
     private int pendingInternalSettingsSlot = -1;
+    private int internalSettingsPreviousMainSlot = -1;
     private int pendingDesktopHomeSlot = -1;
     private boolean desktopHomeRequestPending;
     private long rootInputBridgeLastStartUptime;
@@ -5094,6 +5275,9 @@ public class MainActivity extends Activity {
                 applyCurrentListBackground(target);
             }
             @Override public void pickBackground() { pickBackgroundFromGallery(); }
+            @Override public void closeInternalSettings() {
+                MainActivity.this.closeInternalSettingsAndRestoreSlot();
+            }
             @Override public void previewCornerTrigger() { showCornerTriggerPreview(); }
             @Override public int oneStepTriggerAreaScalePct() {
                 return oneStepTriggerAreaScalePct;
@@ -5673,6 +5857,7 @@ public class MainActivity extends Activity {
         if (isInternalSettingsVisible()) {
             int settingsSlot = findInternalSettingsSlot();
             if (settingsSlot >= 0 && settingsSlot != activeMainSlot) {
+                internalSettingsPreviousMainSlot = activeMainSlot;
                 switchMainSlot(settingsSlot, true);
             } else {
                 settingsPanelController.showInWindow(windowViews[activeMainSlot]);
@@ -5697,7 +5882,26 @@ public class MainActivity extends Activity {
 
     private void hideInternalSettingsPage() {
         pendingInternalSettingsSlot = -1;
+        internalSettingsPreviousMainSlot = -1;
         settingsPanelController.hide();
+    }
+
+    /** Settings' own back control and the system back key both shrink its slot. */
+    private void closeInternalSettingsAndRestoreSlot() {
+        boolean settingsInActiveMain = isInternalSettingsSlot(activeMainSlot);
+        int previousMainSlot = internalSettingsPreviousMainSlot;
+        hideInternalSettingsPage();
+        if (!settingsInActiveMain || previousMainSlot < 0
+                || previousMainSlot >= MAX_WINDOWS
+                || previousMainSlot == activeMainSlot
+                || embeddedSlotClosing[previousMainSlot]
+                || (windowApps[previousMainSlot] == null
+                && !isDesktopHomeSlot(previousMainSlot))) {
+            return;
+        }
+        Log.i(TAG, "关闭设置页面，主 slot 恢复为 " + previousMainSlot
+                + "（设置 slot 缩回侧边）");
+        switchMainSlot(previousMainSlot, true);
     }
 
     private boolean isInternalSettingsVisible() {
@@ -7566,6 +7770,7 @@ public class MainActivity extends Activity {
             return;
         }
         pendingInternalSettingsSlot = slot;
+        internalSettingsPreviousMainSlot = activeMainSlot;
         embeddedSyncGenerations[slot]++;
         windowViews[slot].setLiveAppVisible(false);
         switchMainSlot(slot, true);
@@ -8354,7 +8559,7 @@ public class MainActivity extends Activity {
 
     private boolean handleOverlayBack() {
         if (isInternalSettingsVisible()) {
-            hideInternalSettingsPage();
+            closeInternalSettingsAndRestoreSlot();
             return true;
         }
         if (hidePlaylistPanel()) {
@@ -10205,10 +10410,12 @@ public class MainActivity extends Activity {
                         killTaskManagerApp(entry, callback);
                     }
                 }, () -> {
+                    taskManagerDialog = null;
                     if (!activityDestroyed && floatingBallController != null) {
                         floatingBallController.setSuppressed(false);
                     }
                 });
+        taskManagerDialog = dialog;
         mediaRootExecutor.execute(() -> {
             // The full recents dump is large enough to hit the root shell timeout;
             // keep only the task header and liveness lines the catalog needs.
@@ -10549,6 +10756,10 @@ public class MainActivity extends Activity {
      * dismisses the app in the active main slot.
      */
     private void killFloatingBallTarget() {
+        if (isInternalSettingsSlot(activeMainSlot)) {
+            Log.i(TAG, "杀死应用：当前主 slot 是设置页面，忽略");
+            return;
+        }
         final int displayId = getActivityDisplayId();
         final String ownPackage = getPackageName();
         try {
@@ -10594,9 +10805,10 @@ public class MainActivity extends Activity {
     }
 
     private void startScreenshotCapture() {
-        if (activityDestroyed || screenshotEditorOpen) {
+        if (activityDestroyed || screenshotEditorOpen || screenshotCaptureInFlight) {
             return;
         }
+        screenshotCaptureInFlight = true;
         final int displayId = getActivityDisplayId();
         final float[] mainSlotBounds = mainSlotBoundsForScreenshot();
         if (floatingBallController != null) {
@@ -10604,6 +10816,7 @@ public class MainActivity extends Activity {
         }
         final Runnable capture = () -> {
             if (activityDestroyed) {
+                screenshotCaptureInFlight = false;
                 restoreFloatingBallAfterScreenshot();
                 return;
             }
@@ -10622,6 +10835,7 @@ public class MainActivity extends Activity {
 
     private void finishScreenshotCapture(Bitmap bitmap, int displayId,
                                          float[] mainSlotBounds) {
+        screenshotCaptureInFlight = false;
         if (activityDestroyed) {
             if (bitmap != null) {
                 bitmap.recycle();

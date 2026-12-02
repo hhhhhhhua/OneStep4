@@ -9,5 +9,11 @@ interface IShizukuCommonService {
 
     boolean hasConfirmedRootAccess();
 
+    boolean setPhoneDisplayPower(boolean on);
+
+    boolean isPhoneDisplayPowerOn();
+
+    boolean runShellCommand(String command, int timeoutSeconds);
+
     void destroy();
 }

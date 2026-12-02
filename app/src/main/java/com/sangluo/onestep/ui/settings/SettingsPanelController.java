@@ -78,6 +78,9 @@ import com.sangluo.onestep.R;
 import com.sangluo.onestep.constant.CommonConstant;
 import com.sangluo.onestep.feature.embedding.DefaultHomeRoutingPolicy;
 import com.sangluo.onestep.hook.DisPlayStringConst;
+import com.sangluo.onestep.data.settings.KeyShortcut;
+import com.sangluo.onestep.data.settings.KeyShortcutAction;
+import com.sangluo.onestep.data.settings.KeyShortcutStore;
 import com.sangluo.onestep.model.LauncherApp;
 import com.sangluo.onestep.system.root.ZygiskHookConfig;
 import com.sangluo.onestep.ui.widget.AspectRatioImageView;
@@ -115,6 +118,7 @@ public final class SettingsPanelController {
         ImageView navigationIcon(int drawableResId, String description);
         void applyBackground(ImageView target);
         void pickBackground();
+        void closeInternalSettings();
         void previewCornerTrigger();
         int oneStepTriggerAreaScalePct();
         int cornerTriggerSensitivityPct();
@@ -563,6 +567,404 @@ public final class SettingsPanelController {
         }
     }
 
+    // ------------------------------------------------------------- key shortcuts
+
+    private void showKeyShortcutsDialog() {
+        KeyShortcutStore store = new KeyShortcutStore(activity);
+
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(activity);
+        title.setText("快捷键");
+        title.setTextColor(0xff222222);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(title, 18);
+        header.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView addButton = createShortcutActionButton("＋ 添加", true, 0xff2f7df6);
+        header.addView(addButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        content.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView hint = new TextView(activity);
+        hint.setText("按键或组合键触发 OneStep 功能；按键监听依赖 Shizuku/ROOT。");
+        hint.setTextColor(0xff888888);
+        setDpTextSize(hint, 12);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(6);
+        content.addView(hint, hintLp);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout listContainer = new LinearLayout(activity);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(listContainer, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(330));
+        scrollLp.topMargin = dp(10);
+        content.addView(scroll, scrollLp);
+
+        final Runnable[] refresh = new Runnable[1];
+        refresh[0] = () -> renderKeyShortcutRows(listContainer, store, refresh[0]);
+        addButton.setOnClickListener(v -> showKeyShortcutEditor(store, -1, refresh[0]));
+        refresh[0].run();
+
+        AlertDialog dialog = showRoundedDialog(new AlertDialog.Builder(activity)
+                .setView(content)
+                .setNegativeButton("关闭", null));
+        Window window = dialog.getWindow();
+        if (window != null) {
+            int width = Math.min(Math.round(
+                    activity.getResources().getDisplayMetrics().widthPixels * 0.92f),
+                    dp(520));
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.setOnDismissListener(d -> ShortcutKeyCapture.end());
+    }
+
+    private void renderKeyShortcutRows(LinearLayout container, KeyShortcutStore store,
+                                       Runnable refresh) {
+        container.removeAllViews();
+        List<KeyShortcut> shortcuts = store.load();
+        if (shortcuts.isEmpty()) {
+            TextView empty = new TextView(activity);
+            empty.setText("还没有快捷键，点击右上角“添加”");
+            empty.setTextColor(0xff999999);
+            setDpTextSize(empty, 13);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(24), 0, dp(24));
+            container.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        for (int index = 0; index < shortcuts.size(); index++) {
+            KeyShortcut shortcut = shortcuts.get(index);
+            final int editIndex = index;
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(9), dp(10), dp(9));
+            row.setBackground(makePanelBackground(0xffffffff, 0x1a000000, dp(8)));
+
+            TextView key = new TextView(activity);
+            key.setText(KeyShortcut.displayKey(shortcut.keySpec));
+            key.setTextColor(0xff2f7df6);
+            key.setTypeface(Typeface.DEFAULT_BOLD);
+            key.setSingleLine(true);
+            key.setGravity(Gravity.CENTER);
+            key.setPadding(dp(8), dp(4), dp(8), dp(4));
+            key.setBackground(makePanelBackground(0x142f7df6, 0x332f7df6, dp(8)));
+            row.addView(key, new LinearLayout.LayoutParams(dp(110),
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView action = new TextView(activity);
+            action.setText(shortcut.action.label);
+            action.setTextColor(0xff444444);
+            action.setSingleLine(false);
+            action.setMaxLines(2);
+            action.setEllipsize(TextUtils.TruncateAt.END);
+            setDpTextSize(action, 13);
+            LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            actionLp.leftMargin = dp(10);
+            row.addView(action, actionLp);
+
+            TextView edit = createShortcutActionButton("编辑", false, 0xff2f7df6);
+            edit.setOnClickListener(v -> showKeyShortcutEditor(store, editIndex, refresh));
+            row.addView(edit, new LinearLayout.LayoutParams(dp(52), dp(30)));
+
+            TextView delete = createShortcutActionButton("删除", false, 0xffd04545);
+            delete.setOnClickListener(v -> {
+                List<KeyShortcut> current = store.load();
+                if (editIndex >= 0 && editIndex < current.size()) {
+                    current.remove(editIndex);
+                    store.save(current);
+                    refresh.run();
+                }
+            });
+            LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                    dp(52), dp(30));
+            deleteLp.leftMargin = dp(6);
+            row.addView(delete, deleteLp);
+
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.bottomMargin = dp(8);
+            container.addView(row, rowLp);
+        }
+    }
+
+    private TextView createShortcutActionButton(String text, boolean primary, int color) {
+        TextView button = new TextView(activity);
+        button.setText(text);
+        button.setTextColor(primary ? Color.WHITE : color);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(button, 12);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(10), dp(5), dp(10), dp(5));
+        button.setBackground(primary
+                ? makePanelBackground(0xff2f7df6, 0, dp(16))
+                : makePanelBackground(0x0a000000, 0, dp(16)));
+        button.setClickable(true);
+        button.setFocusable(true);
+        return button;
+    }
+
+    private void showKeyShortcutEditor(KeyShortcutStore store, int editIndex,
+                                       Runnable onChanged) {
+        List<KeyShortcut> shortcuts = store.load();
+        KeyShortcut existing = editIndex >= 0 && editIndex < shortcuts.size()
+                ? shortcuts.get(editIndex) : null;
+        final String[] capturedKey = {existing == null ? "" : existing.keySpec};
+        final KeyShortcutAction[] selectedAction = {
+                existing == null ? null : existing.action};
+
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(14), dp(20), dp(14));
+
+        TextView title = new TextView(activity);
+        title.setText(existing == null ? "添加快捷键" : "编辑快捷键");
+        title.setTextColor(0xff222222);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(title, 17);
+        content.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView hint = new TextView(activity);
+        hint.setText("点击左侧区域后按下按键或组合键，右侧选择要触发的能力。");
+        hint.setTextColor(0xff888888);
+        setDpTextSize(hint, 12);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(4);
+        content.addView(hint, hintLp);
+
+        LinearLayout columns = new LinearLayout(activity);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams columnsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(250));
+        columnsLp.topMargin = dp(12);
+        content.addView(columns, columnsLp);
+
+        LinearLayout keyColumn = new LinearLayout(activity);
+        keyColumn.setOrientation(LinearLayout.VERTICAL);
+        keyColumn.setFocusable(true);
+        keyColumn.setFocusableInTouchMode(true);
+        keyColumn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        keyColumn.setBackground(makePanelBackground(0xffffffff, 0x662f7df6, dp(10)));
+
+        LinearLayout keyHeader = new LinearLayout(activity);
+        keyHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView keyTitle = new TextView(activity);
+        keyTitle.setText("按键");
+        keyTitle.setTextColor(0xff777777);
+        keyTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(keyTitle, 12);
+        keyHeader.addView(keyTitle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView clearKey = new TextView(activity);
+        clearKey.setText("×");
+        clearKey.setTextColor(0xff888888);
+        clearKey.setGravity(Gravity.CENTER);
+        setDpTextSize(clearKey, 18);
+        clearKey.setPadding(dp(8), 0, dp(8), 0);
+        clearKey.setClickable(true);
+        keyHeader.addView(clearKey, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        keyColumn.addView(keyHeader, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView keyValue = new TextView(activity);
+        keyValue.setGravity(Gravity.CENTER);
+        keyValue.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(keyValue, 20);
+        keyColumn.addView(keyValue, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView keyTip = new TextView(activity);
+        keyTip.setGravity(Gravity.CENTER);
+        keyTip.setTextColor(0xff999999);
+        setDpTextSize(keyTip, 11);
+        keyColumn.addView(keyTip, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Runnable[] updateKey = new Runnable[1];
+        updateKey[0] = () -> {
+            boolean hasKey = !TextUtils.isEmpty(capturedKey[0]);
+            keyValue.setText(hasKey ? KeyShortcut.displayKey(capturedKey[0]) : "未设置");
+            keyValue.setTextColor(hasKey ? 0xff222222 : 0xffaaaaaa);
+            keyTip.setText(hasKey ? "再次按键可重新绑定" : "请按下按键或组合键");
+            clearKey.setVisibility(hasKey ? View.VISIBLE : View.INVISIBLE);
+        };
+        clearKey.setOnClickListener(v -> {
+            capturedKey[0] = "";
+            updateKey[0].run();
+        });
+        updateKey[0].run();
+        columns.addView(keyColumn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        LinearLayout actionColumn = new LinearLayout(activity);
+        actionColumn.setOrientation(LinearLayout.VERTICAL);
+        actionColumn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        actionColumn.setBackground(makePanelBackground(0xffffffff, 0x1a000000, dp(10)));
+        TextView actionTitle = new TextView(activity);
+        actionTitle.setText("功能");
+        actionTitle.setTextColor(0xff777777);
+        actionTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(actionTitle, 12);
+        actionColumn.addView(actionTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView actionScroll = new ScrollView(activity);
+        actionScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout actionList = new LinearLayout(activity);
+        actionList.setOrientation(LinearLayout.VERTICAL);
+        actionScroll.addView(actionList, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams actionScrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        actionScrollLp.topMargin = dp(6);
+        actionColumn.addView(actionScroll, actionScrollLp);
+
+        final KeyShortcutAction[] actions = KeyShortcutAction.values();
+        final TextView[] actionItems = new TextView[actions.length];
+        final Runnable[] updateActions = new Runnable[1];
+        for (int i = 0; i < actions.length; i++) {
+            KeyShortcutAction action = actions[i];
+            TextView item = new TextView(activity);
+            item.setText(action.label);
+            item.setSingleLine(false);
+            item.setMaxLines(2);
+            item.setEllipsize(TextUtils.TruncateAt.END);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(8), dp(8), dp(8), dp(8));
+            setDpTextSize(item, 13);
+            item.setClickable(true);
+            item.setOnClickListener(v -> {
+                selectedAction[0] = action;
+                updateActions[0].run();
+            });
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            itemLp.bottomMargin = dp(4);
+            actionList.addView(item, itemLp);
+            actionItems[i] = item;
+        }
+        updateActions[0] = () -> {
+            for (int i = 0; i < actions.length; i++) {
+                boolean selected = selectedAction[0] == actions[i];
+                actionItems[i].setTextColor(selected ? 0xff2f7df6 : 0xff444444);
+                actionItems[i].setTypeface(selected
+                        ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                actionItems[i].setBackground(selected
+                        ? makePanelBackground(0x142f7df6, 0x552f7df6, dp(8))
+                        : makePanelBackground(0x00000000, 0, dp(8)));
+            }
+        };
+        updateActions[0].run();
+        LinearLayout.LayoutParams actionColumnLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        actionColumnLp.leftMargin = dp(10);
+        columns.addView(actionColumn, actionColumnLp);
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams buttonsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        buttonsLp.topMargin = dp(12);
+        content.addView(buttons, buttonsLp);
+
+        TextView cancel = createShortcutActionButton("取消", false, 0xff777777);
+        buttons.addView(cancel, new LinearLayout.LayoutParams(dp(64), dp(34)));
+        TextView confirm = createShortcutActionButton("确定", true, 0xff2f7df6);
+        LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(dp(64), dp(34));
+        confirmLp.leftMargin = dp(8);
+        buttons.addView(confirm, confirmLp);
+
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        cancel.setOnClickListener(v -> {
+            if (dialogRef[0] != null) {
+                dialogRef[0].dismiss();
+            }
+        });
+        confirm.setOnClickListener(v -> {
+            if (TextUtils.isEmpty(capturedKey[0])) {
+                OneStepToast.makeText(activity, "请先按下要绑定的按键",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (selectedAction[0] == null) {
+                OneStepToast.makeText(activity, "请选择要执行的功能",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (store.indexOfKey(capturedKey[0], editIndex) >= 0) {
+                OneStepToast.makeText(activity, "该按键已被绑定，请重新绑定",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            List<KeyShortcut> current = store.load();
+            KeyShortcut created = new KeyShortcut(capturedKey[0], selectedAction[0]);
+            if (editIndex >= 0 && editIndex < current.size()) {
+                current.set(editIndex, created);
+            } else {
+                current.add(created);
+            }
+            store.save(current);
+            if (onChanged != null) {
+                onChanged.run();
+            }
+            if (dialogRef[0] != null) {
+                dialogRef[0].dismiss();
+            }
+        });
+
+        ShortcutKeyCapture.begin(keySpec -> {
+            String normalized = KeyShortcut.normalizeKey(keySpec);
+            if (TextUtils.isEmpty(normalized)) {
+                return;
+            }
+            int conflict = store.indexOfKey(normalized, editIndex);
+            if (conflict >= 0) {
+                List<KeyShortcut> current = store.load();
+                String boundTo = conflict < current.size()
+                        ? current.get(conflict).action.label : "其他功能";
+                OneStepToast.makeText(activity,
+                        "「" + KeyShortcut.displayKey(normalized) + "」已绑定到「"
+                                + boundTo + "」，请重新绑定",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            capturedKey[0] = normalized;
+            updateKey[0].run();
+        });
+
+        AlertDialog dialog = showRoundedDialog(new AlertDialog.Builder(activity)
+                .setView(content));
+        dialogRef[0] = dialog;
+        dialog.setOnDismissListener(d -> ShortcutKeyCapture.end());
+        Window window = dialog.getWindow();
+        if (window != null) {
+            int width = Math.min(Math.round(
+                    activity.getResources().getDisplayMetrics().widthPixels * 0.94f),
+                    dp(560));
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        keyColumn.requestFocus();
+    }
+
     private void showHdmiDensityDialog() {
         final EditText editText = new EditText(activity);
         editText.setSingleLine(true);
@@ -646,7 +1048,7 @@ public final class SettingsPanelController {
         ImageView close = createTopNavImageControl(
                 R.drawable.top_nav_page_left, "关闭设置");
         close.setColorFilter(0xff333333);
-        close.setOnClickListener(v -> hide());
+        close.setOnClickListener(v -> callbacks.closeInternalSettings());
         header.addView(close, new FrameLayout.LayoutParams(dp(40), dp(40),
                 Gravity.START | Gravity.CENTER_VERTICAL));
 
@@ -773,6 +1175,14 @@ public final class SettingsPanelController {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(68));
         floatingBallLp.topMargin = dp(12);
         list.addView(floatingBallItem, floatingBallLp);
+
+        LinearLayout keyShortcutsItem = createSettingsItem(
+                "快捷键", "按键或组合键触发 OneStep 功能", "点击设置");
+        keyShortcutsItem.setOnClickListener(v -> showKeyShortcutsDialog());
+        LinearLayout.LayoutParams keyShortcutsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(78));
+        keyShortcutsLp.topMargin = dp(12);
+        list.addView(keyShortcutsItem, keyShortcutsLp);
 
         LinearLayout lauchAppWhiteLayout = createSettingsItem("launchApp白名单", "第三方桌面launchApp拦截白名单", "点击设置");
         topAppStripSpacingValueView = (TextView) lauchAppWhiteLayout.getTag();

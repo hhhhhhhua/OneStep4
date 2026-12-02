@@ -8,10 +8,19 @@ import com.sangluo.onestep.IShizukuKeyService;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ShizukuKeyService extends IShizukuKeyService.Stub {
 
     private static final String TAG = "OneStep40";
+    /** Linux key name plus DOWN/UP/REPEAT from {@code getevent -l}. */
+    private static final Pattern KEY_EVENT_PATTERN =
+            Pattern.compile("(KEY_[A-Z0-9_]+)\\s+(DOWN|UP|REPEAT)");
+    private static final String[] MODIFIER_ORDER = {
+            "LCTRL", "RCTRL", "LALT", "RALT", "LSHIFT", "RSHIFT", "LMETA", "RMETA"};
     private IEscCallback mCallback;
 
     // 防抖机制：记录上一次触发的时间戳
@@ -42,21 +51,40 @@ public class ShizukuKeyService extends IShizukuKeyService.Stub {
                 process = Runtime.getRuntime().exec("getevent -l -q");
                 reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
 
+                // Tracks the modifiers held right now so a combination such as Ctrl+H is
+                // reported as one canonical key instead of two independent presses.
+                Set<String> pressedModifiers = new HashSet<>();
                 String line;
                 while ((line = reader.readLine()) != null) {
-//                    Log.d(TAG, line);
-                    // 只捕获 KEY_ESC 且状态为 DOWN 的事件
-                    if (line.contains("KEY_ESC") && line.contains("DOWN")) {
-//                        dispatchEscEvent("KEY_ESC");
+                    if (!line.contains("EV_KEY")) {
+                        continue;
                     }
-                    else if (line.contains("KEY_F1") && line.contains("DOWN")
-                            && !(line.contains("KEY_F11") || line.contains("KEY_F12") || line.contains("KEY_F10"))
-                    ) {
-                        dispatchEscEvent("KEY_F1");
+                    Matcher matcher = KEY_EVENT_PATTERN.matcher(line);
+                    if (!matcher.find()) {
+                        continue;
                     }
-                    else if (line.matches(".*KEY_[1-7].*DOWN.*")) {
-//                        dispatchEscEvent(line);
+                    String linuxKey = matcher.group(1);
+                    String state = matcher.group(2);
+                    String modifier = modifierName(linuxKey);
+                    if (modifier != null) {
+                        if ("DOWN".equals(state)) {
+                            pressedModifiers.add(modifier);
+                        } else if ("UP".equals(state)) {
+                            pressedModifiers.remove(modifier);
+                        }
+                        continue;
                     }
+                    if (!"DOWN".equals(state)) {
+                        continue;
+                    }
+                    StringBuilder keySpec = new StringBuilder();
+                    for (String modifierKey : MODIFIER_ORDER) {
+                        if (pressedModifiers.contains(modifierKey)) {
+                            keySpec.append(modifierKey).append('+');
+                        }
+                    }
+                    keySpec.append(linuxKey);
+                    dispatchKeyEvent(keySpec.toString());
                 }
             } catch (Throwable e) {
                 Log.e(TAG, "getevent 监听异常: ", e);
@@ -72,14 +100,38 @@ public class ShizukuKeyService extends IShizukuKeyService.Stub {
         }, "KernelInputMonitorThread").start();
     }
 
+    /** Maps a modifier key to its canonical prefix, or {@code null} for normal keys. */
+    private static String modifierName(String linuxKey) {
+        switch (linuxKey) {
+            case "KEY_LEFTCTRL":
+                return "LCTRL";
+            case "KEY_RIGHTCTRL":
+                return "RCTRL";
+            case "KEY_LEFTALT":
+                return "LALT";
+            case "KEY_RIGHTALT":
+                return "RALT";
+            case "KEY_LEFTSHIFT":
+                return "LSHIFT";
+            case "KEY_RIGHTSHIFT":
+                return "RSHIFT";
+            case "KEY_LEFTMETA":
+                return "LMETA";
+            case "KEY_RIGHTMETA":
+                return "RMETA";
+            default:
+                return null;
+        }
+    }
+
     /**
      * 统一控制事件分发（带防抖逻辑）
      */
-    private synchronized void dispatchEscEvent(String key_type) {
+    private synchronized void dispatchKeyEvent(String key_type) {
         long currentTime = System.currentTimeMillis();
         if (currentTime - mLastTriggerTime > DEBOUNCE_INTERVAL_MS) {
             mLastTriggerTime = currentTime;
-            Log.d(TAG, "【全局按键触发成功！】");
+            Log.d(TAG, "【全局按键触发成功！】 " + key_type);
             if (mCallback != null) {
                 try {
                     mCallback.onEscPressed(key_type);

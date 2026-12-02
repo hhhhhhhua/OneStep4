@@ -113,6 +113,10 @@ public final class TaskManagerDialog {
         return result.show() ? result : null;
     }
 
+    public boolean isShowing() {
+        return dialog != null && dialog.isShowing();
+    }
+
     private boolean show() {
         try {
             LinearLayout content = buildContent();
