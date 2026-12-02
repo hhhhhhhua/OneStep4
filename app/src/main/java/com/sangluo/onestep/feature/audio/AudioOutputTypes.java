@@ -67,9 +67,13 @@ public final class AudioOutputTypes {
         }
     }
 
-    /** Outputs that exist but should not appear in the picker (the earpiece). */
+    /**
+     * Outputs that exist but should not appear in the picker: call-only routes
+     * (earpiece, Bluetooth hands-free/SCO) are not media outputs.
+     */
     public static boolean isHiddenOutput(int type) {
-        return type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+        return type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
     }
 
     /** Short Chinese label shown next to the device product name. */

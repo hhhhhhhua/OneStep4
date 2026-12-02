@@ -18,8 +18,10 @@ import com.sangluo.onestep.system.root.ShellCommandResult;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,6 +38,7 @@ import java.util.concurrent.Executors;
 public final class AudioOutputController {
     private static final String TAG = "OneStep40_AudioOutput";
     private static final long ENFORCE_INTERVAL_MS = 4000L;
+    private static final long ADDRESS_REFRESH_INTERVAL_MS = 10_000L;
     private static final int COMMAND_TIMEOUT_SECONDS = 8;
     private static final long COMMAND_RETRY_DELAY_MS = 30_000L;
     private static final int MEDIA_API_LEVEL = 33;
@@ -82,6 +85,9 @@ public final class AudioOutputController {
     private volatile String lastAppliedKey;
     private boolean autoReleasedForMissingPin;
     private long nextCommandRetryUptime;
+    /** Real hardware addresses keyed by platform port id, from the privileged dump. */
+    private volatile Map<Integer, String> resolvedAddresses = Collections.emptyMap();
+    private long lastAddressRefreshUptime;
 
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
         @Override
@@ -114,6 +120,7 @@ public final class AudioOutputController {
                 Log.w(TAG, "Unable to register audio device callback", error);
             }
         }
+        refreshOutputAddresses();
         refreshPinnedAsync(true);
         if (getPinnedOutput() != null) {
             startEnforcement();
@@ -148,7 +155,7 @@ public final class AudioOutputController {
             if (AudioOutputTypes.isHiddenOutput(info.getType())) {
                 continue;
             }
-            AudioOutputDevice device = AudioOutputDevice.from(info);
+            AudioOutputDevice device = deviceFrom(info);
             if (device != null) {
                 unique.putIfAbsent(device.key(), device);
             }
@@ -166,7 +173,10 @@ public final class AudioOutputController {
             List<AudioDeviceInfo> devices =
                     audioManager.getAudioDevicesForAttributes(mediaAttributes);
             for (AudioDeviceInfo info : devices) {
-                AudioOutputDevice device = AudioOutputDevice.from(info);
+                if (AudioOutputTypes.isHiddenOutput(info.getType())) {
+                    continue;
+                }
+                AudioOutputDevice device = deviceFrom(info);
                 if (device != null) {
                     return device;
                 }
@@ -184,7 +194,8 @@ public final class AudioOutputController {
                 || TextUtils.isEmpty(typeName)) {
             return null;
         }
-        return new AudioOutputDevice(type, typeName, AudioOutputTypes.label(type),
+        return new AudioOutputDevice(settingsStore.loadPinnedAudioOutputId(),
+                type, typeName, AudioOutputTypes.label(type),
                 settingsStore.loadPinnedAudioOutputAddress(),
                 settingsStore.loadPinnedAudioOutputName());
     }
@@ -203,10 +214,11 @@ public final class AudioOutputController {
         stopEnforcement();
         notifyStateChanged();
         executor.execute(() -> {
-            CommandOutcome outcome = applyPreferred(device, true);
+            AudioOutputDevice effective = withResolvedAddress(device);
+            CommandOutcome outcome = applyPreferred(effective, true);
             notifyStateChangedOnMain();
             postResult(callback, outcome.success,
-                    outcome.success ? "已切换到 " + device.name : outcome.message);
+                    outcome.success ? "已切换到 " + effective.name : outcome.message);
         });
     }
 
@@ -216,19 +228,24 @@ public final class AudioOutputController {
             postResult(callback, false, "未选择音频设备");
             return;
         }
-        settingsStore.savePinnedAudioOutput(device.type, device.typeName,
+        settingsStore.savePinnedAudioOutput(device.id, device.type, device.typeName,
                 device.address, device.name);
         autoReleasedForMissingPin = false;
         notifyStateChanged();
         startEnforcement();
         executor.execute(() -> {
-            CommandOutcome outcome = applyPreferred(device, true);
+            AudioOutputDevice effective = withResolvedAddress(device);
+            if (!TextUtils.equals(effective.address, device.address)) {
+                settingsStore.savePinnedAudioOutput(effective.id, effective.type,
+                        effective.typeName, effective.address, effective.name);
+            }
+            CommandOutcome outcome = applyPreferred(effective, true);
             if (outcome.success) {
-                lastAppliedKey = device.key();
+                lastAppliedKey = effective.key();
             }
             notifyStateChangedOnMain();
             postResult(callback, outcome.success,
-                    outcome.success ? "已固定 " + device.name : outcome.message);
+                    outcome.success ? "已固定 " + effective.name : outcome.message);
         });
     }
 
@@ -257,7 +274,92 @@ public final class AudioOutputController {
     private void handleDeviceListChanged() {
         // Called on the main thread by the callback's handler.
         notifyStateChanged();
+        refreshOutputAddresses();
         refreshPinnedAsync(true);
+    }
+
+    /** Re-reads unredacted hardware addresses; the picker calls this before showing. */
+    public void refreshOutputAddresses() {
+        executor.execute(() -> refreshOutputAddressesNow(true));
+    }
+
+    private void refreshOutputAddressesNow(boolean force) {
+        long now = SystemClock.uptimeMillis();
+        if (!force && now < lastAddressRefreshUptime + ADDRESS_REFRESH_INTERVAL_MS) {
+            return;
+        }
+        lastAddressRefreshUptime = now;
+        String dump;
+        try {
+            ShellCommandResult result = runner.run(
+                    AudioOutputAddressParser.dumpCommand(), COMMAND_TIMEOUT_SECONDS);
+            dump = result == null ? null : result.output;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to read the audio policy dump", error);
+            return;
+        }
+        Map<Integer, String> addresses = AudioOutputAddressParser.parse(dump);
+        if (addresses.equals(resolvedAddresses)) {
+            return;
+        }
+        resolvedAddresses = addresses;
+        notifyStateChangedOnMain();
+        // The pin may have been saved without its address; apply it again now that the
+        // exact hardware address is known.
+        refreshPinnedAsync(true);
+    }
+
+    private AudioOutputDevice deviceFrom(AudioDeviceInfo info) {
+        if (info == null) {
+            return null;
+        }
+        return AudioOutputDevice.from(info, resolvedAddresses.get(info.getId()));
+    }
+
+    /**
+     * Attaches the real hardware address to an output whose address was redacted. The
+     * routing command then targets this unit instead of the first connected device of
+     * the same type.
+     */
+    private AudioOutputDevice withResolvedAddress(AudioOutputDevice device) {
+        if (device == null || !TextUtils.isEmpty(device.address)
+                || !device.typeName.startsWith("BLUETOOTH")) {
+            return device;
+        }
+        int portId = device.id > 0 ? device.id : findConnectedPortId(device);
+        String address = portId > 0 ? resolvedAddresses.get(portId) : null;
+        if (TextUtils.isEmpty(address)) {
+            refreshOutputAddressesNow(false);
+            address = portId > 0 ? resolvedAddresses.get(portId) : null;
+        }
+        if (TextUtils.isEmpty(address)) {
+            return device;
+        }
+        return new AudioOutputDevice(portId, device.type, device.typeName,
+                device.typeLabel, address, device.name);
+    }
+
+    /** Re-locates the live port of a legacy pin that was stored without an id. */
+    private int findConnectedPortId(AudioOutputDevice target) {
+        if (audioManager == null) {
+            return -1;
+        }
+        try {
+            for (AudioDeviceInfo info : audioManager.getDevices(
+                    AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (info.getType() != target.type) {
+                    continue;
+                }
+                AudioOutputDevice candidate = AudioOutputDevice.from(info, null);
+                if (candidate != null && !TextUtils.isEmpty(target.name)
+                        && target.name.equalsIgnoreCase(candidate.name)) {
+                    return info.getId();
+                }
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to match the pinned output to a live port", error);
+        }
+        return -1;
     }
 
     private void refreshPinnedAsync(boolean force) {
@@ -322,11 +424,28 @@ public final class AudioOutputController {
 
     private AudioOutputDevice findConnected(AudioOutputDevice pinned) {
         for (AudioOutputDevice device : connectedOutputs()) {
-            if (pinned.matchesKey(device.key())) {
+            if (sameDevice(pinned, device)) {
                 return device;
             }
         }
         return null;
+    }
+
+    /**
+     * Compares by hardware address when both sides know it, then by live port id (the
+     * same device while it stays connected), then by product name.
+     */
+    private static boolean sameDevice(AudioOutputDevice pinned, AudioOutputDevice connected) {
+        if (pinned == null || connected == null || pinned.type != connected.type) {
+            return false;
+        }
+        if (!TextUtils.isEmpty(pinned.address) && !TextUtils.isEmpty(connected.address)) {
+            return pinned.address.equalsIgnoreCase(connected.address);
+        }
+        if (pinned.id > 0 && pinned.id == connected.id) {
+            return true;
+        }
+        return !TextUtils.isEmpty(pinned.name) && pinned.name.equalsIgnoreCase(connected.name);
     }
 
     // ---------------------------------------------------------------- commands
@@ -335,8 +454,9 @@ public final class AudioOutputController {
         if (Boolean.FALSE.equals(commandSupported)) {
             return new CommandOutcome(false, "当前系统不支持声音输出切换");
         }
+        AudioOutputDevice effective = withResolvedAddress(device);
         ShellCommandResult result = execute(AudioOutputRoutingClient.preferredCommand(
-                device.typeName, device.address), bypassRetry);
+                effective.typeName, effective.address), bypassRetry);
         boolean success = AudioOutputRoutingClient.preferredApplied(result);
         commandSupported = success ? Boolean.TRUE : commandSupported;
         if (!success && isUnsupportedResult(result)) {

@@ -90,6 +90,7 @@ public final class AudioOutputDialog {
         registered = true;
         dialog.show();
         styleWindow();
+        controller.refreshOutputAddresses();
         rebuild();
     }
 

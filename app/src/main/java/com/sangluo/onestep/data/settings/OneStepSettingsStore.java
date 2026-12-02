@@ -65,6 +65,7 @@ public final class OneStepSettingsStore {
     private static final String PREF_FLOATING_BALL_APPS = "floating_ball_apps";
     private static final String PREF_FLOATING_BALL_POSITION = "floating_ball_position";
     private static final String PREF_AUDIO_OUTPUT_PIN_TYPE = "audio_output_pin_type";
+    private static final String PREF_AUDIO_OUTPUT_PIN_ID = "audio_output_pin_id";
     private static final String PREF_AUDIO_OUTPUT_PIN_TYPE_NAME = "audio_output_pin_type_name";
     private static final String PREF_AUDIO_OUTPUT_PIN_ADDRESS = "audio_output_pin_address";
     private static final String PREF_AUDIO_OUTPUT_PIN_NAME = "audio_output_pin_name";
@@ -350,6 +351,10 @@ public final class OneStepSettingsStore {
         return preferences.getInt(PREF_AUDIO_OUTPUT_PIN_TYPE, -1);
     }
 
+    public int loadPinnedAudioOutputId() {
+        return preferences.getInt(PREF_AUDIO_OUTPUT_PIN_ID, -1);
+    }
+
     public String loadPinnedAudioOutputTypeName() {
         return preferences.getString(PREF_AUDIO_OUTPUT_PIN_TYPE_NAME, "");
     }
@@ -362,8 +367,10 @@ public final class OneStepSettingsStore {
         return preferences.getString(PREF_AUDIO_OUTPUT_PIN_NAME, "");
     }
 
-    public void savePinnedAudioOutput(int type, String typeName, String address, String name) {
+    public void savePinnedAudioOutput(int id, int type, String typeName, String address,
+                                      String name) {
         preferences.edit()
+                .putInt(PREF_AUDIO_OUTPUT_PIN_ID, id)
                 .putInt(PREF_AUDIO_OUTPUT_PIN_TYPE, type)
                 .putString(PREF_AUDIO_OUTPUT_PIN_TYPE_NAME, typeName == null ? "" : typeName)
                 .putString(PREF_AUDIO_OUTPUT_PIN_ADDRESS, address == null ? "" : address)
@@ -374,6 +381,7 @@ public final class OneStepSettingsStore {
     public void clearPinnedAudioOutput() {
         preferences.edit()
                 .remove(PREF_AUDIO_OUTPUT_PIN_TYPE)
+                .remove(PREF_AUDIO_OUTPUT_PIN_ID)
                 .remove(PREF_AUDIO_OUTPUT_PIN_TYPE_NAME)
                 .remove(PREF_AUDIO_OUTPUT_PIN_ADDRESS)
                 .remove(PREF_AUDIO_OUTPUT_PIN_NAME)
