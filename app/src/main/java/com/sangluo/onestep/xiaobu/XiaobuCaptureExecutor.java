@@ -5,6 +5,8 @@ import android.hardware.display.DisplayManager;
 import android.util.Log;
 import android.view.Display;
 
+import com.sangluo.onestep.feature.screenshot.SurfaceFlingerDisplayParser;
+
 /** Root screencap for the virtual display, shared by the service and the receiver. */
 final class XiaobuCaptureExecutor {
     static final String PREFIX = "/sdcard/onestep_xiaobu_capture_";
@@ -33,18 +35,27 @@ final class XiaobuCaptureExecutor {
                 name = target == null ? null : target.getName();
             } catch (Throwable ignored) { }
         }
-        if (name == null || name.length() == 0) {
-            Log.w(TAG, "capture display name unavailable for " + display);
-            return;
+        String token = null;
+        if (name != null && name.length() > 0) {
+            XiaobuShell.Result listing = XiaobuShell.run("dumpsys SurfaceFlinger --display-id");
+            if (listing.ok()) {
+                token = tokenFor(listing.output, name);
+            } else {
+                Log.w(TAG, "display list failed: " + listing.output);
+            }
         }
-        XiaobuShell.Result listing = XiaobuShell.run("dumpsys SurfaceFlinger --display-id");
-        if (!listing.ok()) {
-            Log.w(TAG, "display list failed: " + listing.output);
-            return;
-        }
-        String token = tokenFor(listing.output, name);
         if (token == null) {
-            Log.w(TAG, "no SurfaceFlinger token for " + name);
+            // External screens report an empty displayName; their unique id in the
+            // DisplayInfo listing still maps the logical display to the SurfaceFlinger token.
+            XiaobuShell.Result displays = XiaobuShell.run("cmd display get-displays");
+            if (displays.ok()) {
+                token = SurfaceFlingerDisplayParser.tokenForDisplayId(displays.output, display);
+            } else {
+                Log.w(TAG, "display info failed: " + displays.output);
+            }
+        }
+        if (token == null) {
+            Log.w(TAG, "no SurfaceFlinger token for display " + display);
             return;
         }
         String quoted = quote(path);

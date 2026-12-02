@@ -20,6 +20,7 @@ import java.io.File;
 public final class ScreenshotCaptureClient {
     private static final String TAG = "OneStepScreenshot";
     private static final String DISPLAY_LIST_COMMAND = "dumpsys SurfaceFlinger --display-id";
+    private static final String DISPLAY_INFO_COMMAND = "cmd display get-displays";
     private static final int DISPLAY_LIST_TIMEOUT_SECONDS = 5;
     private static final int CAPTURE_TIMEOUT_SECONDS = 12;
     private static final long TOKEN_RETRY_DELAY_MS = 120L;
@@ -90,11 +91,18 @@ public final class ScreenshotCaptureClient {
     }
 
     private static String resolveToken(Context context, int displayId, CommandRunner runner) {
-        String name = displayName(context, displayId);
-        if (name == null || name.isEmpty()) {
-            return null;
+        Display display = display(context, displayId);
+        String name = display == null ? null : display.getName();
+        if (name == null) {
+            name = "";
         }
-        String token = tokenFor(runner, name);
+        String token = name.isEmpty() ? null : tokenFor(runner, name);
+        if (token == null) {
+            // Physical displays are not named in the SurfaceFlinger listing (external screens
+            // report an empty displayName); their unique id resolves through the DisplayInfo
+            // listing instead.
+            token = tokenForDisplayId(runner, displayId);
+        }
         if (token != null) {
             return token;
         }
@@ -105,7 +113,17 @@ public final class ScreenshotCaptureClient {
             Thread.currentThread().interrupt();
             return null;
         }
-        return tokenFor(runner, name);
+        token = name.isEmpty() ? null : tokenFor(runner, name);
+        return token != null ? token : tokenForDisplayId(runner, displayId);
+    }
+
+    private static String tokenForDisplayId(CommandRunner runner, int displayId) {
+        ShellCommandResult listing = runner.run(
+                DISPLAY_INFO_COMMAND, DISPLAY_LIST_TIMEOUT_SECONDS);
+        if (listing == null || listing.output == null) {
+            return null;
+        }
+        return SurfaceFlingerDisplayParser.tokenForDisplayId(listing.output, displayId);
     }
 
     private static String tokenFor(CommandRunner runner, String displayName) {
@@ -117,14 +135,10 @@ public final class ScreenshotCaptureClient {
         return SurfaceFlingerDisplayParser.tokenFor(listing.output, displayName);
     }
 
-    private static String displayName(Context context, int displayId) {
+    private static Display display(Context context, int displayId) {
         DisplayManager manager =
                 (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
-        if (manager == null) {
-            return "";
-        }
-        Display display = manager.getDisplay(displayId);
-        return display == null ? "" : display.getName();
+        return manager == null ? null : manager.getDisplay(displayId);
     }
 
     private static String quote(String value) {
