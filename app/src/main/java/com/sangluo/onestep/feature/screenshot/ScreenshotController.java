@@ -26,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.sangluo.onestep.OneStepApplication;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.ui.color.ColorPickerDialog;
 import com.sangluo.onestep.utils.DeviceUtil;
@@ -160,7 +161,7 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         }
         DisplayMetrics metrics = screenMetrics();
         if (metrics.widthPixels != initialWidth || metrics.heightPixels != initialHeight) {
-            Toast.makeText(activity, "屏幕尺寸已变化，已退出截图", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "屏幕尺寸已变化，已退出截图", Toast.LENGTH_SHORT).show();
             close();
         }
     }
@@ -521,12 +522,12 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
                 }
                 editorView.setExporting(false);
                 if (result) {
-                    Toast.makeText(activity,
+                    OneStepToast.makeText(activity,
                             toGallery ? "已保存到相册" : "已复制到剪贴板",
                             Toast.LENGTH_SHORT).show();
                     close();
                 } else {
-                    Toast.makeText(activity,
+                    OneStepToast.makeText(activity,
                             toGallery ? "保存失败，请重试" : "复制失败，请重试",
                             Toast.LENGTH_SHORT).show();
                 }

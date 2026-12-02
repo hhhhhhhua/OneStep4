@@ -37,6 +37,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.sangluo.onestep.MediaNotificationListenerService;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.R;
 import com.sangluo.onestep.feature.media.MediaSessionCoordinator;
 import com.sangluo.onestep.system.root.ShellCommandResult;
@@ -1110,7 +1111,7 @@ public final class MediaPlaybackPanel implements AutoCloseable {
         int currentIndex = findPublishedMediaQueueIndex(controller, queue);
         if (currentIndex < 0) {
             updatePlaylistPanel();
-            Toast.makeText(activity, "播放列表已更新", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "播放列表已更新", Toast.LENGTH_SHORT).show();
             return;
         }
         int stepCount = Math.abs(targetIndex - currentIndex);
@@ -1121,7 +1122,7 @@ public final class MediaPlaybackPanel implements AutoCloseable {
             return;
         }
         if ((actions & requiredAction) == 0L) {
-            Toast.makeText(activity, "当前播放器不支持列表切歌", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "当前播放器不支持列表切歌", Toast.LENGTH_SHORT).show();
             return;
         }
 

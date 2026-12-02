@@ -82,6 +82,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import com.sangluo.onestep.constant.CommonConstant;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.settings.FloatingBallAppListPolicy;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
@@ -2678,7 +2679,7 @@ public class MainActivity extends Activity {
     private void performSessionLogExport() {
         SessionLogRecorder recorder = sessionLogRecorder;
         if (recorder == null) {
-            Toast.makeText(this, "日志记录器未启动", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "日志记录器未启动", Toast.LENGTH_SHORT).show();
             return;
         }
         boolean accepted = recorder.export(result -> mainHandler.post(() -> {
@@ -2688,9 +2689,9 @@ public class MainActivity extends Activity {
             String message = result.isSuccessful()
                     ? "日志已导出：Download/" + result.getFileName()
                     : "日志导出失败：" + result.getErrorMessage();
-            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            OneStepToast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
         }));
-        Toast.makeText(this, accepted ? "正在导出日志…" : "日志正在导出",
+        OneStepToast.makeText(this, accepted ? "正在导出日志…" : "日志正在导出",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -2704,7 +2705,7 @@ public class MainActivity extends Activity {
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             performSessionLogExport();
         } else {
-            Toast.makeText(this, "未获得存储权限，无法导出日志", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "未获得存储权限，无法导出日志", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -4791,7 +4792,7 @@ public class MainActivity extends Activity {
             resolved = null;
         }
         if (resolved == null) {
-            Toast.makeText(this, "该桌面当前不可用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "该桌面当前不可用", Toast.LENGTH_SHORT).show();
             loadBuiltInDesktopApps();
             updateSettingsPageViews();
             return;
@@ -4815,7 +4816,7 @@ public class MainActivity extends Activity {
         }
         builtInDesktopApps = updatedApps;
         updateSettingsPageViews();
-        Toast.makeText(this, "已将“" + resolved.label + "”设为内置桌面",
+        OneStepToast.makeText(this, "已将“" + resolved.label + "”设为内置桌面",
                 Toast.LENGTH_SHORT).show();
         if (desktopChanged) {
             LauncherApp selectedDesktop = resolved;
@@ -4957,7 +4958,7 @@ public class MainActivity extends Activity {
         oneStepDesktopSelected = true;
         settingsStore.saveOneStepDesktop();
         updateSettingsPageViews();
-        Toast.makeText(this, "已将“OneStep桌面”设为内置桌面",
+        OneStepToast.makeText(this, "已将“OneStep桌面”设为内置桌面",
                 Toast.LENGTH_SHORT).show();
         stopPreviousBuiltInDesktop(previousDesktop, () -> {
             if (activityDestroyed) {
@@ -5924,7 +5925,7 @@ public class MainActivity extends Activity {
     private void saveSideWindowCount(int count) {
         int sanitized = sanitizeSideWindowCount(count);
         if (!canUseSideWindowCount(sanitized)) {
-            Toast.makeText(this, "不支持该小窗口数量",
+            OneStepToast.makeText(this, "不支持该小窗口数量",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -5973,7 +5974,7 @@ public class MainActivity extends Activity {
             try {
                 startActivityForResult(fallback, REQUEST_PICK_BACKGROUND);
             } catch (ActivityNotFoundException ignored) {
-                Toast.makeText(this, "找不到相册应用", Toast.LENGTH_SHORT).show();
+                OneStepToast.makeText(this, "找不到相册应用", Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -6016,7 +6017,7 @@ public class MainActivity extends Activity {
                             + e.getClass().getSimpleName(), e);
                     mainHandler.post(() -> {
                         if (!activityDestroyed) {
-                            Toast.makeText(this, "系统壁纸同步失败", Toast.LENGTH_SHORT).show();
+                            OneStepToast.makeText(this, "系统壁纸同步失败", Toast.LENGTH_SHORT).show();
                         }
                     });
                 }
@@ -8039,22 +8040,22 @@ public class MainActivity extends Activity {
     private void sendBackFromFloatingBall() {
         if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS
                 || windowApps[activeMainSlot] == null) {
-            Toast.makeText(this, "当前主屏没有可返回的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "当前主屏没有可返回的应用", Toast.LENGTH_SHORT).show();
             return;
         }
         EmbeddedAppHost host = embeddedHosts[activeMainSlot];
         if (host instanceof RootVirtualDisplayHost) {
             ((RootVirtualDisplayHost) host).sendBackFromFloatingBall(sent ->
-                    Toast.makeText(MainActivity.this,
+                    OneStepToast.makeText(MainActivity.this,
                             sent ? "已发送返回" : "已在当前应用最后一页，保持不退出",
                             Toast.LENGTH_SHORT).show());
             return;
         }
         if (host != null) {
             host.sendBack();
-            Toast.makeText(this, "已发送返回", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "已发送返回", Toast.LENGTH_SHORT).show();
         } else {
-            Toast.makeText(this, "当前应用暂不支持返回", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "当前应用暂不支持返回", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -8369,7 +8370,7 @@ public class MainActivity extends Activity {
             }
         }
         if (settingsApp == null) {
-            Toast.makeText(this, "找不到系统设置", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "找不到系统设置", Toast.LENGTH_SHORT).show();
             return;
         }
         hideInternalSettingsPage();
@@ -8431,7 +8432,7 @@ public class MainActivity extends Activity {
                 mainApp != null && !mainApp.isHomeEntry(), interactionBlocked);
         switch (action) {
             case SHOW_DESKTOP_ALREADY_DISPLAYED:
-                Toast.makeText(this, "当前已显示内置桌面", Toast.LENGTH_SHORT).show();
+                OneStepToast.makeText(this, "当前已显示内置桌面", Toast.LENGTH_SHORT).show();
                 return;
             case SHOW_DESKTOP_AND_PROMOTE:
                 showBuiltInDesktopInEmptySideSlot(slot);
@@ -8909,7 +8910,7 @@ public class MainActivity extends Activity {
             return;
         }
         Log.w(TAG, "Keep current main slot because " + logReason + ": slot=" + newMainSlot);
-        Toast.makeText(this, userMessage, Toast.LENGTH_SHORT).show();
+        OneStepToast.makeText(this, userMessage, Toast.LENGTH_SHORT).show();
     }
 
     private boolean consumeMainSlotSwitchKeepSideEdge() {
@@ -9353,7 +9354,7 @@ public class MainActivity extends Activity {
         }
         embeddingHintShown = true;
         String detail = TextUtils.isEmpty(reason) ? "" : "：" + reason;
-        Toast.makeText(this, "当前环境未开放固定容器内活 App 嵌入" + detail, Toast.LENGTH_LONG).show();
+        OneStepToast.makeText(this, "当前环境未开放固定容器内活 App 嵌入" + detail, Toast.LENGTH_LONG).show();
     }
 
     private void showRootAuthorizationHintIfNeeded() {
@@ -9361,7 +9362,7 @@ public class MainActivity extends Activity {
             return;
         }
         rootAuthorizationHintShown = true;
-        Toast.makeText(this, "请授权root权限，如已授权请重启OneStep重试",
+        OneStepToast.makeText(this, "请授权root权限，如已授权请重启OneStep重试",
                 Toast.LENGTH_LONG).show();
     }
 
@@ -10224,7 +10225,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (failed) {
-                    Toast.makeText(this, "无法读取运行中的应用", Toast.LENGTH_SHORT).show();
+                    OneStepToast.makeText(this, "无法读取运行中的应用", Toast.LENGTH_SHORT).show();
                 }
                 if (dialog != null) {
                     dialog.setEntries(ready);
@@ -10302,7 +10303,7 @@ public class MainActivity extends Activity {
             mainHandler.post(() -> {
                 boolean success = result.isSuccess();
                 if (!activityDestroyed) {
-                    Toast.makeText(this, success ? "已杀死 " + label : "杀死失败：" + label,
+                    OneStepToast.makeText(this, success ? "已杀死 " + label : "杀死失败：" + label,
                             Toast.LENGTH_SHORT).show();
                 }
                 callback.onFinished(success);
@@ -10323,12 +10324,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (isDisplayedMainDesktopSlot(slot) || isInternalSettingsSlot(slot)) {
-            Toast.makeText(this, "当前主屏没有可放入后台的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "当前主屏没有可放入后台的应用", Toast.LENGTH_SHORT).show();
             return;
         }
         LauncherApp app = windowApps[slot];
         if (app == null || app.isHomeEntry()) {
-            Toast.makeText(this, "当前主屏没有可放入后台的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "当前主屏没有可放入后台的应用", Toast.LENGTH_SHORT).show();
             return;
         }
         Log.i(TAG, "background app: slot=" + slot + " app=" + app.packageName);
@@ -10336,7 +10337,7 @@ public class MainActivity extends Activity {
             if (activityDestroyed) {
                 return;
             }
-            Toast.makeText(this, "已放入后台", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "已放入后台", Toast.LENGTH_SHORT).show();
             if (activeMainSlot != slot) {
                 return;
             }
@@ -10366,7 +10367,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (app == null) {
-                    Toast.makeText(MainActivity.this,
+                    OneStepToast.makeText(MainActivity.this,
                             "无法在 OneStep 打开该应用：" + appLabel, Toast.LENGTH_SHORT).show();
                     return;
                 }
@@ -10400,7 +10401,7 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        Toast.makeText(this, "正在开启通知访问…", Toast.LENGTH_SHORT).show();
+        OneStepToast.makeText(this, "正在开启通知访问…", Toast.LENGTH_SHORT).show();
         mediaRootExecutor.execute(() -> {
             boolean enabled = enableNotificationListenerWithShell(component);
             mainHandler.post(() -> {
@@ -10408,7 +10409,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (!enabled && !isNotificationListenerEnabled(component)) {
-                    Toast.makeText(this, "无法自动开启通知访问，请在系统设置中手动开启",
+                    OneStepToast.makeText(this, "无法自动开启通知访问，请在系统设置中手动开启",
                             Toast.LENGTH_LONG).show();
                     try {
                         startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
@@ -10416,7 +10417,7 @@ public class MainActivity extends Activity {
                     }
                     return;
                 }
-                Toast.makeText(this, "已开启通知访问", Toast.LENGTH_SHORT).show();
+                OneStepToast.makeText(this, "已开启通知访问", Toast.LENGTH_SHORT).show();
                 rebindNotificationListener(component);
             });
         });
@@ -10626,7 +10627,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (bitmap == null) {
-            Toast.makeText(this, "截图失败，请重试", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "截图失败，请重试", Toast.LENGTH_SHORT).show();
             restoreFloatingBallAfterScreenshot();
             return;
         }
@@ -10643,7 +10644,7 @@ public class MainActivity extends Activity {
             }
             screenshotEditorOpen = false;
             ScreenshotEditorActivity.cancelPending();
-            Toast.makeText(this, "无法显示截图编辑器", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "无法显示截图编辑器", Toast.LENGTH_SHORT).show();
             restoreFloatingBallAfterScreenshot();
         }, SCREENSHOT_EDITOR_LAUNCH_TIMEOUT_MS);
     }
@@ -10736,7 +10737,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (exitOneStepPending || isCrossAppRouteUiBusy()) {
-            Toast.makeText(this, "正在切换窗口，请稍后再试", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "正在切换窗口，请稍后再试", Toast.LENGTH_SHORT).show();
             return;
         }
         if (isMainPaneSlot(slot) && (multiWindowMode || slot == activeMainSlot)) {
@@ -10814,7 +10815,7 @@ public class MainActivity extends Activity {
         candidates.addAll(launcherApps);
         candidates.addAll(unlistedEntryApps);
         if (candidates.isEmpty()) {
-            Toast.makeText(this, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
             return;
         }
         candidates.sort((first, second) -> String.CASE_INSENSITIVE_ORDER.compare(
@@ -10906,7 +10907,7 @@ public class MainActivity extends Activity {
             startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException e) {
             Log.w(TAG, "Unable to open app info for " + app.packageName, e);
-            Toast.makeText(this, "无法打开该应用详情", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(this, "无法打开该应用详情", Toast.LENGTH_SHORT).show();
         }
     }
 

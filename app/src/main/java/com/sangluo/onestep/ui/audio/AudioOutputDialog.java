@@ -22,6 +22,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.sangluo.onestep.feature.audio.AudioOutputController;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.feature.audio.AudioOutputDevice;
 
 import java.util.ArrayList;
@@ -332,7 +333,7 @@ public final class AudioOutputDialog {
 
     private void onDeviceClicked(AudioOutputDevice device) {
         if (commandBusy) {
-            Toast.makeText(activity, "正在切换音频设备…", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "正在切换音频设备…", Toast.LENGTH_SHORT).show();
             return;
         }
         selectedKey = device.key();
@@ -348,7 +349,7 @@ public final class AudioOutputDialog {
 
     private void onPinClicked() {
         if (commandBusy) {
-            Toast.makeText(activity, "正在切换音频设备…", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "正在切换音频设备…", Toast.LENGTH_SHORT).show();
             return;
         }
         setBusy(true);
@@ -360,7 +361,7 @@ public final class AudioOutputDialog {
         AudioOutputDevice selected = findSelected();
         if (selected == null) {
             setBusy(false);
-            Toast.makeText(activity, "请先选择一个音频设备", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "请先选择一个音频设备", Toast.LENGTH_SHORT).show();
             return;
         }
         controller.pin(selected, callback);
@@ -369,7 +370,7 @@ public final class AudioOutputDialog {
     private void onCommandResult(boolean success, String message) {
         setBusy(false);
         if (!activity.isFinishing()) {
-            Toast.makeText(activity, message, success ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG)
+            OneStepToast.makeText(activity, message, success ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG)
                     .show();
         }
         rebuild();

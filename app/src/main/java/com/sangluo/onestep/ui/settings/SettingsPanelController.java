@@ -72,6 +72,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.sangluo.onestep.IRootInputBridgeService;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.OneStepApplication;
 import com.sangluo.onestep.R;
 import com.sangluo.onestep.constant.CommonConstant;
@@ -467,7 +468,7 @@ public final class SettingsPanelController {
                 } catch (Throwable ignored) { }
             }
             final boolean applied = ok;
-            activity.runOnUiThread(() -> Toast.makeText(activity,
+            activity.runOnUiThread(() -> OneStepToast.makeText(activity,
                     applied ? "已更新，重新触发识屏生效" : "写入失败，请确认模块有 Root/Shizuku 权限",
                     Toast.LENGTH_SHORT).show());
         }, "onestep-xiaobu-setting").start();
@@ -590,12 +591,12 @@ public final class SettingsPanelController {
             try {
                 value = Integer.parseInt(editText.getText().toString().trim());
             } catch (NumberFormatException e) {
-                Toast.makeText(activity, "请输入 " + HDMI_DENSITY_MIN + " - "
+                OneStepToast.makeText(activity, "请输入 " + HDMI_DENSITY_MIN + " - "
                         + HDMI_DENSITY_MAX + " 之间的整数", Toast.LENGTH_SHORT).show();
                 return;
             }
             if (value < HDMI_DENSITY_MIN || value > HDMI_DENSITY_MAX) {
-                Toast.makeText(activity, "数值必须在 " + HDMI_DENSITY_MIN + " - "
+                OneStepToast.makeText(activity, "数值必须在 " + HDMI_DENSITY_MIN + " - "
                         + HDMI_DENSITY_MAX + " 之间", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -1260,7 +1261,7 @@ public final class SettingsPanelController {
 
     private void openExternalLink(String url) {
         if (TextUtils.isEmpty(url)) {
-            Toast.makeText(activity, "链接暂未设置", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "链接暂未设置", Toast.LENGTH_SHORT).show();
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
@@ -1269,7 +1270,7 @@ public final class SettingsPanelController {
         try {
             activity.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException e) {
-            Toast.makeText(activity, "找不到可打开此链接的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "找不到可打开此链接的应用", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1706,7 +1707,7 @@ public final class SettingsPanelController {
         if (callbacks.rootAuthorizationGranted()) {
             rootAuthorizationGranted = true;
             refreshRootAuthorizationView();
-            Toast.makeText(activity, "ROOT 权限已授权，无需重复授权",
+            OneStepToast.makeText(activity, "ROOT 权限已授权，无需重复授权",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1718,7 +1719,7 @@ public final class SettingsPanelController {
             rootAuthorizationGranted = result == RootAuthorizationResult.GRANTED;
             refreshRootAuthorizationView();
             if (rootAuthorizationGranted) {
-                Toast.makeText(activity, "ROOT 权限已授权", Toast.LENGTH_SHORT).show();
+                OneStepToast.makeText(activity, "ROOT 权限已授权", Toast.LENGTH_SHORT).show();
                 loadZygiskHookSettings();
             } else if (result == RootAuthorizationResult.KERNEL_SU_ACTION_REQUIRED) {
                 hookSettingsNeedsRoot = true;
@@ -1727,7 +1728,7 @@ public final class SettingsPanelController {
             } else {
                 hookSettingsNeedsRoot = true;
                 refreshZygiskHookSettingsViews();
-                Toast.makeText(activity, "ROOT 权限请求失败", Toast.LENGTH_SHORT).show();
+                OneStepToast.makeText(activity, "ROOT 权限请求失败", Toast.LENGTH_SHORT).show();
             }
         }));
     }
@@ -1742,7 +1743,7 @@ public final class SettingsPanelController {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("打开 KernelSU", (dialog, which) -> {
                     if (!callbacks.openKernelSuManager()) {
-                        Toast.makeText(activity, "无法打开 KernelSU 管理器",
+                        OneStepToast.makeText(activity, "无法打开 KernelSU 管理器",
                                 Toast.LENGTH_SHORT).show();
                     }
                 }));
@@ -1778,7 +1779,7 @@ public final class SettingsPanelController {
                 hookSettingsNeedsRoot = !rootAuthorizationGranted;
                 refreshRootAuthorizationView();
                 refreshZygiskHookSettingsViews();
-                Toast.makeText(activity, TextUtils.isEmpty(error)
+                OneStepToast.makeText(activity, TextUtils.isEmpty(error)
                                 ? "读取 Hook 设置失败" : error,
                         Toast.LENGTH_SHORT).show();
                 return;
@@ -1831,7 +1832,7 @@ public final class SettingsPanelController {
                         hookSettingsNeedsRoot = !rootAuthorizationGranted;
                         refreshRootAuthorizationView();
                         refreshZygiskHookSettingsViews();
-                        Toast.makeText(activity, TextUtils.isEmpty(error)
+                        OneStepToast.makeText(activity, TextUtils.isEmpty(error)
                                         ? "保存 Hook 设置失败" : error,
                                 Toast.LENGTH_SHORT).show();
                         return;
@@ -1841,7 +1842,7 @@ public final class SettingsPanelController {
                     hookSettingsReadFailed = false;
                     hookSettingsNeedsRoot = false;
                     refreshZygiskHookSettingsViews();
-                    Toast.makeText(activity, "已保存，重启后生效",
+                    OneStepToast.makeText(activity, "已保存，重启后生效",
                             Toast.LENGTH_SHORT).show();
                 }));
     }
@@ -1917,7 +1918,7 @@ public final class SettingsPanelController {
                 .setMessage("Hook 设置将在重启后生效。")
                 .setNegativeButton("稍后", null)
                 .setPositiveButton("立即重启", (dialog, which) -> {
-                    Toast.makeText(activity, "正在重启", Toast.LENGTH_SHORT).show();
+                    OneStepToast.makeText(activity, "正在重启", Toast.LENGTH_SHORT).show();
                     callbacks.rebootDevice();
                 }));
     }
@@ -2010,7 +2011,7 @@ public final class SettingsPanelController {
                                 ((AlertDialog) dialog).getListView().setItemChecked(
                                         currentCheckedItem, true);
                             }
-                            Toast.makeText(activity,
+                            OneStepToast.makeText(activity,
                                     "不允许选择系统桌面，请选择其它桌面软件",
                                     Toast.LENGTH_SHORT).show();
                             return;
@@ -2048,7 +2049,7 @@ public final class SettingsPanelController {
 
     private void showTopAppListDialog() {
         if (topAppCandidates.isEmpty()) {
-            Toast.makeText(activity, "未找到可显示的系统桌面应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "未找到可显示的系统桌面应用", Toast.LENGTH_SHORT).show();
             return;
         }
         TopAppListAdapter adapter = new TopAppListAdapter(
@@ -2281,7 +2282,7 @@ public final class SettingsPanelController {
                 || tryOpenSettings(Settings.ACTION_SETTINGS)) {
             return;
         }
-        Toast.makeText(activity, "无法打开系统桌面设置", Toast.LENGTH_SHORT).show();
+        OneStepToast.makeText(activity, "无法打开系统桌面设置", Toast.LENGTH_SHORT).show();
     }
 
     private boolean hasHyperOsThirdPartyHomeRestriction() {
@@ -2328,7 +2329,7 @@ public final class SettingsPanelController {
             } else if (result == RootAuthorizationResult.KERNEL_SU_ACTION_REQUIRED) {
                 showKernelSuAuthorizationDialog();
             } else {
-                Toast.makeText(activity, "需要 ROOT 权限才能绕过 HyperOS 桌面限制",
+                OneStepToast.makeText(activity, "需要 ROOT 权限才能绕过 HyperOS 桌面限制",
                         Toast.LENGTH_SHORT).show();
             }
         }));
@@ -2355,7 +2356,7 @@ public final class SettingsPanelController {
             } else if (result == RootAuthorizationResult.KERNEL_SU_ACTION_REQUIRED) {
                 showKernelSuAuthorizationDialog();
             } else {
-                Toast.makeText(activity, "需要 ROOT 权限才能启用 HyperOS 第三方桌面手势",
+                OneStepToast.makeText(activity, "需要 ROOT 权限才能启用 HyperOS 第三方桌面手势",
                         Toast.LENGTH_SHORT).show();
             }
         }));
@@ -2363,7 +2364,7 @@ public final class SettingsPanelController {
 
     private void runHyperOsGestureNavigationEnable() {
         callbacks.enableHyperOsGestureNavigation((success, message) ->
-                activity.runOnUiThread(() -> Toast.makeText(
+                activity.runOnUiThread(() -> OneStepToast.makeText(
                         activity,
                         TextUtils.isEmpty(message)
                                 ? success ? "已启用全面屏手势" : "全面屏手势启用失败"
@@ -2375,7 +2376,7 @@ public final class SettingsPanelController {
         syncState();
         List<LauncherApp> candidates = callbacks.defaultHomeCandidates();
         if (candidates == null || candidates.isEmpty()) {
-            Toast.makeText(activity, "未找到可用的桌面应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, "未找到可用的桌面应用", Toast.LENGTH_SHORT).show();
             return;
         }
         ComponentName currentHome = resolveCurrentHome();
@@ -2407,14 +2408,14 @@ public final class SettingsPanelController {
                             }
                         }
                         adapter.notifyDataSetChanged();
-                        Toast.makeText(activity,
+                        OneStepToast.makeText(activity,
                                 "请先将内置桌面设置为OneStep桌面",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
                     dialog.dismiss();
                     callbacks.setDefaultHome(app, (success, message) ->
-                            activity.runOnUiThread(() -> Toast.makeText(
+                            activity.runOnUiThread(() -> OneStepToast.makeText(
                                     activity,
                                     TextUtils.isEmpty(message)
                                             ? success ? "已设置默认桌面" : "设置默认桌面失败"
@@ -2501,7 +2502,7 @@ public final class SettingsPanelController {
                 .setSingleChoiceItems(adapter, checked, (dialog, which) -> {
                     int count = MIN_SIDE_WINDOWS + which;
                     if (!canUseSideWindowCount(count)) {
-                        Toast.makeText(activity, "不支持该小窗口数量",
+                        OneStepToast.makeText(activity, "不支持该小窗口数量",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }

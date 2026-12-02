@@ -29,6 +29,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.sangluo.onestep.data.apps.AppSearchPolicy;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.apps.PinyinTransliterator;
 import com.sangluo.onestep.model.LauncherApp;
 
@@ -113,7 +114,7 @@ public final class AppSearchPickerDialog {
                             List<String> selectedKeys, int maxCount,
                             Listener listener, Runnable onDismissed) {
         if (context == null || candidates == null || candidates.isEmpty()) {
-            Toast.makeText(context, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(context, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
             if (onDismissed != null) {
                 onDismissed.run();
             }
@@ -385,7 +386,7 @@ public final class AppSearchPickerDialog {
             String key = row.app.instanceKey();
             if (!selectedKeys.contains(key) && selectedKeys.size() >= maxCount) {
                 row.checked = false;
-                Toast.makeText(context, "最多只能选择 " + maxCount + " 个应用",
+                OneStepToast.makeText(context, "最多只能选择 " + maxCount + " 个应用",
                         Toast.LENGTH_SHORT).show();
                 int index = visibleRows.indexOf(row);
                 if (index >= 0) {

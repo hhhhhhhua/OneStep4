@@ -73,6 +73,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.widget.ViewPager2;
 
 import com.sangluo.onestep.data.settings.OneStepSettings;
+import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.feature.embedding.EmbeddedAppHost;
@@ -954,7 +955,7 @@ public final class TopPanelController implements AutoCloseable {
         }
         LauncherApp app = callbacks.createLauncherApp(packageName);
         if (app == null) {
-            Toast.makeText(activity, unavailableMessage, Toast.LENGTH_SHORT).show();
+            OneStepToast.makeText(activity, unavailableMessage, Toast.LENGTH_SHORT).show();
             return;
         }
         callbacks.addOrFocusApp(app);
