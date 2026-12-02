@@ -44,6 +44,33 @@ public class ScreenshotSelectionPolicyTest {
     }
 
     @Test
+    public void draftSeedsATinySquareAtTheAnchor() {
+        assertArrayEquals(new float[]{100f, 100f, 116f, 116f},
+                ScreenshotSelectionPolicy.draft(100f, 100f, 100f, 100f,
+                        16f, 1000f, 800f), DELTA);
+    }
+
+    @Test
+    public void draftFollowsTheFingerInAnyDirection() {
+        assertArrayEquals(new float[]{100f, 100f, 300f, 250f},
+                ScreenshotSelectionPolicy.draft(100f, 100f, 300f, 250f,
+                        16f, 1000f, 800f), DELTA);
+        assertArrayEquals(new float[]{100f, 100f, 300f, 250f},
+                ScreenshotSelectionPolicy.draft(300f, 250f, 100f, 100f,
+                        16f, 1000f, 800f), DELTA);
+        assertArrayEquals(new float[]{100f, 100f, 300f, 250f},
+                ScreenshotSelectionPolicy.draft(300f, 100f, 100f, 250f,
+                        16f, 1000f, 800f), DELTA);
+    }
+
+    @Test
+    public void draftStaysOnScreenNearTheEdges() {
+        assertArrayEquals(new float[]{984f, 784f, 1000f, 800f},
+                ScreenshotSelectionPolicy.draft(990f, 790f, 1000f, 800f,
+                        16f, 1000f, 800f), DELTA);
+    }
+
+    @Test
     public void moveKeepsSizeAndStaysOnScreen() {
         float[] moved = ScreenshotSelectionPolicy.move(
                 new float[]{100f, 100f, 300f, 300f}, 50f, -50f, 1000f, 1000f);

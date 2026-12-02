@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
+import android.graphics.RectF;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,25 +23,124 @@ public abstract class ScreenshotAnnotation {
     /** A run of text anchored by its first baseline. */
     public static final class TextAnnotation extends ScreenshotAnnotation {
         private static final float LINE_SPACING = 1.25f;
+        private static final String PLACEHOLDER = "文本";
 
-        private final float x;
-        private final float y;
-        private final float textSizePx;
-        private final int color;
-        private final String text;
+        private float x;
+        private float y;
+        private float textSizePx;
+        private float rotationDegrees;
+        private int color;
+        private String text;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         public TextAnnotation(float x, float y, float textSizePx, int color, String text) {
+            this(x, y, textSizePx, 0f, color, text);
+        }
+
+        public TextAnnotation(float x, float y, float textSizePx, float rotationDegrees,
+                              int color, String text) {
             this.x = x;
             this.y = y;
             this.textSizePx = Math.max(1f, textSizePx);
+            this.rotationDegrees = rotationDegrees;
             this.color = color;
             this.text = text == null ? "" : text;
+            configurePaint();
+        }
+
+        private void configurePaint() {
             paint.setColor(color);
-            paint.setTextSize(this.textSizePx);
+            paint.setTextSize(textSizePx);
             paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             paint.setShadowLayer(Math.max(1f, textSizePx * 0.08f), 0f,
                     Math.max(1f, textSizePx * 0.05f), 0xaa000000);
+        }
+
+        public float getX() {
+            return x;
+        }
+
+        public float getY() {
+            return y;
+        }
+
+        public float getTextSizePx() {
+            return textSizePx;
+        }
+
+        public float getRotationDegrees() {
+            return rotationDegrees;
+        }
+
+        public int getColor() {
+            return color;
+        }
+
+        public String getText() {
+            return text;
+        }
+
+        public boolean hasText() {
+            return text != null && !text.trim().isEmpty();
+        }
+
+        public void setPosition(float x, float y) {
+            this.x = x;
+            this.y = y;
+        }
+
+        public void setTextSizePx(float textSizePx) {
+            this.textSizePx = Math.max(1f, textSizePx);
+            configurePaint();
+        }
+
+        public void setRotationDegrees(float rotationDegrees) {
+            this.rotationDegrees = rotationDegrees;
+        }
+
+        public void setColor(int color) {
+            this.color = color;
+            paint.setColor(color);
+        }
+
+        public void setText(String text) {
+            this.text = text == null ? "" : text;
+        }
+
+        public float lineHeight() {
+            return textSizePx * LINE_SPACING;
+        }
+
+        public int lineCount() {
+            return Math.max(1, text.split("\n", -1).length);
+        }
+
+        /**
+         * Unrotated text block relative to the anchor:
+         * {@code {0, ascent, width, descent + (lines-1) * lineHeight}}.
+         */
+        public void localBounds(RectF out) {
+            Paint.FontMetrics metrics = paint.getFontMetrics();
+            out.set(0f, metrics.ascent, measureWidth(),
+                    metrics.descent + Math.max(0, lineCount() - 1) * lineHeight());
+        }
+
+        /** Maps a point in the unrotated text block to view coordinates. */
+        public void mapLocalPoint(float localX, float localY, float[] out) {
+            double radians = Math.toRadians(rotationDegrees);
+            float cos = (float) Math.cos(radians);
+            float sin = (float) Math.sin(radians);
+            out[0] = x + localX * cos - localY * sin;
+            out[1] = y + localX * sin + localY * cos;
+        }
+
+        private float measureWidth() {
+            String[] lines = (text.isEmpty() ? PLACEHOLDER : text).split("\n", -1);
+            float width = 1f;
+            for (String line : lines) {
+                width = Math.max(width, paint.measureText(line));
+            }
+            return width;
         }
 
         @Override
@@ -48,11 +148,30 @@ public abstract class ScreenshotAnnotation {
             if (text.isEmpty()) {
                 return;
             }
+            drawText(canvas, text, color);
+        }
+
+        /** Preview drawing while the text editor is open; empty text shows a hint. */
+        public void drawPreview(Canvas canvas) {
+            if (hasText()) {
+                drawText(canvas, text, color);
+                return;
+            }
+            int alpha = (color >>> 24) == 0 ? 0x66 : Math.min(0x66, color >>> 24);
+            drawText(canvas, PLACEHOLDER, (color & 0x00ffffff) | (alpha << 24));
+        }
+
+        private void drawText(Canvas canvas, String value, int drawColor) {
+            paint.setColor(drawColor);
             float lineHeight = textSizePx * LINE_SPACING;
-            String[] lines = text.split("\n", -1);
+            String[] lines = value.split("\n", -1);
+            canvas.save();
+            canvas.rotate(rotationDegrees, x, y);
             for (int index = 0; index < lines.length; index++) {
                 canvas.drawText(lines[index], x, y + lineHeight * index, paint);
             }
+            canvas.restore();
+            paint.setColor(color);
         }
     }
 
@@ -202,3 +321,4 @@ public abstract class ScreenshotAnnotation {
         }
     }
 }
+

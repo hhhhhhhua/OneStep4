@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -967,6 +968,13 @@ public final class FloatingBallController {
         }
     }
 
+    /** Display that hosts this OneStep window (virtual display or HDMI). */
+    private int activityDisplayId() {
+        Display display = activity != null
+                ? activity.getWindowManager().getDefaultDisplay() : null;
+        return display == null ? Display.DEFAULT_DISPLAY : display.getDisplayId();
+    }
+
     private void cancelLongPress() {
         if (longPressRunnable != null && ball != null) {
             ball.removeCallbacks(longPressRunnable);
@@ -983,7 +991,7 @@ public final class FloatingBallController {
     }
 
     private void expand(boolean locked) {
-        DeviceUtil.ensureLocalImePolicy(0);
+        DeviceUtil.ensureLocalImePolicy(activityDisplayId());
         if (isExpanded() || overlay == null) {
             return;
         }

@@ -75,8 +75,13 @@ public class DeviceUtil {
     /**
      * The extended display defaults to the fallback IME policy, which draws the keyboard on
      * the phone (display 0). Switch it to local so text input appears on this display.
+     *
+     * <p>The root input bridge treats {@code 0} as "the default/virtual display". Only a
+     * physical external (HDMI) display needs its own id; virtual displays such as the
+     * OneStep slot must keep using {@code 0}.</p>
      */
     public static void ensureLocalImePolicy(int displayId) {
+        int targetDisplayId = imePolicyDisplayId(displayId);
         new Thread(() -> {
             try {
                 IRootInputBridgeService service =
@@ -86,17 +91,62 @@ public class DeviceUtil {
                     service = ShizukuServiceUtil.getRootInputBridgeService();
                 }
                 if (service == null) {
-                    Log.w(TAG, "IME policy bridge unavailable for display " + displayId);
+                    Log.w(TAG, "IME policy bridge unavailable for display " + targetDisplayId);
                     return;
                 }
                 String response = service.handleCommand(bridgeToken(),
-                        "imePolicy " + displayId + " " + DISPLAY_IME_POLICY_LOCAL);
-                Log.i(TAG, "Display IME policy display=" + displayId
-                        + " response=" + response);
+                        "imePolicy " + targetDisplayId + " " + DISPLAY_IME_POLICY_LOCAL);
+                Log.i(TAG, "Display IME policy requested=" + displayId
+                        + " applied display=" + targetDisplayId + " response=" + response);
             } catch (RemoteException | RuntimeException error) {
-                Log.w(TAG, "Cannot apply local IME policy for display " + displayId, error);
+                Log.w(TAG, "Cannot apply local IME policy for display " + targetDisplayId,
+                        error);
             }
         }, "onestep-screenshot-ime-policy").start();
+    }
+
+    /**
+     * Display id the IME policy command should target: the phone/default ({@code 0}) for
+     * the built-in and virtual displays, the real id only for a physical HDMI display.
+     */
+    static int imePolicyDisplayId(int displayId) {
+        if (displayId <= Display.DEFAULT_DISPLAY) {
+            return Display.DEFAULT_DISPLAY;
+        }
+        try {
+            Context context = AweSomeUtil.getAnyContext();
+            Display display = context == null
+                    ? null : ExtDisplayUtil.getDisplayObj(context, displayId);
+            if (display == null || !isPhysicalExternalDisplay(display)) {
+                return Display.DEFAULT_DISPLAY;
+            }
+            return displayId;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Cannot resolve display type for " + displayId, error);
+            return Display.DEFAULT_DISPLAY;
+        }
+    }
+
+    private static boolean isPhysicalExternalDisplay(Display display) {
+        String uniqueId = ExtDisplayUtil.getDisplayUniqueId(display);
+        if (uniqueId != null && uniqueId.startsWith("virtual:")) {
+            return false;
+        }
+        String name = display.getName();
+        if (name != null && name.contains("OneStepSlot")) {
+            return false;
+        }
+        try {
+            Object type = ReflectUtil.invokeMethodVal(Display.class, "getType", display);
+            if (type instanceof Integer) {
+                return (Integer) type == ExtDisplayUtil.TYPE_EXTERNAL;
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Cannot read display type for " + display.getDisplayId(), error);
+        }
+        // "local:" is the unique-id prefix of physical displays; internal display 0 was
+        // already filtered out above.
+        return uniqueId != null && uniqueId.startsWith("local:");
     }
 
 

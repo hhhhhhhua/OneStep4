@@ -8,7 +8,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -22,6 +24,10 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.sangluo.onestep.data.settings.OneStepSettingsStore;
+import com.sangluo.onestep.ui.color.ColorPickerDialog;
+import com.sangluo.onestep.utils.DeviceUtil;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +45,10 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
     private static final String TAG = "OneStepScreenshot";
     private static final float INPUT_PANEL_WIDTH_DP = 300f;
     private static final float INPUT_PANEL_TOP_DP = 32f;
+    private static final int[] TEXT_COLORS = {
+            0xffffffff, 0xff000000, 0xffff3b30, 0xffff9500, 0xffffd60a,
+            0xff34c759, 0xff32d0d0, 0xff0a84ff, 0xffaf52de, 0xffff2d55
+    };
 
     private final Activity activity;
     private final Bitmap source;
@@ -60,8 +70,11 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
 
     private LinearLayout inputPanel;
     private EditText inputField;
-    private float pendingTextX;
-    private float pendingTextY;
+    private final List<View> colorSwatchViews = new ArrayList<>();
+    private TextView customColorButton;
+    private int pendingTextColor = Color.WHITE;
+    private final OneStepSettingsStore settingsStore;
+    private final List<Integer> recentTextColors = new ArrayList<>();
 
     public ScreenshotController(Activity activity, Bitmap source, int displayId,
                                 float[] mainSlotBounds, Listener listener) {
@@ -69,6 +82,7 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         this.source = source;
         this.displayId = displayId;
         this.listener = listener;
+        this.settingsStore = new OneStepSettingsStore(activity);
         DisplayMetrics metrics = screenMetrics();
         this.initialWidth = metrics.widthPixels;
         this.initialHeight = metrics.heightPixels;
@@ -178,16 +192,22 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         if (closed) {
             return;
         }
-        pendingTextX = x;
-        pendingTextY = y;
+        // Text input appears on this window's display; in fallback mode the IME would
+        // be drawn on the phone instead (HDMI and extended displays).
+        DeviceUtil.ensureLocalImePolicy(displayId);
+        editorView.beginTextInput(x, y, pendingTextColor);
         showTextPanel();
     }
 
     // -------------------------------------------------------------- text input
 
     private void showTextPanel() {
-        hideTextPanel();
+        dismissTextPanel(false);
         editorView.setInputBlocked(true);
+        colorSwatchViews.clear();
+        customColorButton = null;
+        recentTextColors.clear();
+        recentTextColors.addAll(settingsStore.loadScreenshotTextColors());
         inputPanel = new LinearLayout(activity);
         inputPanel.setOrientation(LinearLayout.VERTICAL);
         inputPanel.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -211,6 +231,25 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         inputField.setPadding(0, 0, 0, 0);
         inputPanel.addView(inputField, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        inputField.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable text) {
+                editorView.updatePendingText(text == null ? "" : text.toString());
+            }
+        });
+
+        LinearLayout.LayoutParams colorsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        colorsLp.topMargin = dp(8);
+        inputPanel.addView(createColorRow(), colorsLp);
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -269,11 +308,20 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
             return;
         }
         String text = inputField.getText().toString();
-        hideTextPanel();
-        editorView.addText(pendingTextX, pendingTextY, text);
+        if (text.trim().isEmpty()) {
+            dismissTextPanel(true);
+            return;
+        }
+        rememberTextColor(pendingTextColor);
+        editorView.commitPendingText(text);
+        dismissTextPanel(false);
     }
 
     private void hideTextPanel() {
+        dismissTextPanel(true);
+    }
+
+    private void dismissTextPanel(boolean cancel) {
         if (inputField != null) {
             InputMethodManager imm =
                     (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -286,8 +334,155 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         }
         inputPanel = null;
         inputField = null;
+        customColorButton = null;
+        colorSwatchViews.clear();
         editorView.setInputBlocked(false);
+        if (cancel) {
+            editorView.cancelPendingText();
+        }
         root.requestFocus();
+    }
+
+    // --------------------------------------------------------------- text colors
+
+    private View createColorRow() {
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout firstRow = new LinearLayout(activity);
+        firstRow.setOrientation(LinearLayout.HORIZONTAL);
+        firstRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout secondRow = new LinearLayout(activity);
+        secondRow.setOrientation(LinearLayout.HORIZONTAL);
+        secondRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        if (!recentTextColors.isEmpty()) {
+            LinearLayout recentRow = new LinearLayout(activity);
+            recentRow.setOrientation(LinearLayout.HORIZONTAL);
+            recentRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView recentLabel = new TextView(activity);
+            recentLabel.setText("最近");
+            recentLabel.setTextColor(0x99ffffff);
+            recentLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelParams.rightMargin = dp(6);
+            recentRow.addView(recentLabel, labelParams);
+            for (int color : recentTextColors) {
+                recentRow.addView(createColorSwatch(color), recentColorSwatchParams());
+            }
+            LinearLayout.LayoutParams recentParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            recentParams.bottomMargin = dp(6);
+            container.addView(recentRow, recentParams);
+        }
+
+        for (int index = 0; index < TEXT_COLORS.length; index++) {
+            View swatch = createColorSwatch(TEXT_COLORS[index]);
+            if (index < 5) {
+                firstRow.addView(swatch, colorSwatchParams());
+            } else {
+                secondRow.addView(swatch, colorSwatchParams());
+            }
+        }
+
+        customColorButton = new TextView(activity);
+        customColorButton.setText("调色板");
+        customColorButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        customColorButton.setGravity(Gravity.CENTER);
+        customColorButton.setPadding(dp(6), 0, dp(6), 0);
+        customColorButton.setOnClickListener(view -> openColorPicker());
+        LinearLayout.LayoutParams customParams = new LinearLayout.LayoutParams(
+                0, dp(26), 1f);
+        customParams.leftMargin = dp(6);
+        firstRow.addView(customColorButton, customParams);
+
+        container.addView(firstRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams secondParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secondParams.topMargin = dp(6);
+        container.addView(secondRow, secondParams);
+        updateColorSelection();
+        return container;
+    }
+
+    private View createColorSwatch(int color) {
+        View swatch = new View(activity);
+        swatch.setTag(color);
+        swatch.setOnClickListener(view -> selectTextColor(color));
+        colorSwatchViews.add(swatch);
+        return swatch;
+    }
+
+    private LinearLayout.LayoutParams colorSwatchParams() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(26), dp(26));
+        params.rightMargin = dp(8);
+        return params;
+    }
+
+    private LinearLayout.LayoutParams recentColorSwatchParams() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(24), dp(24));
+        params.rightMargin = dp(4);
+        return params;
+    }
+
+    private void rememberTextColor(int color) {
+        List<Integer> updated = ScreenshotTextColorHistory.push(recentTextColors, color,
+                ScreenshotTextColorHistory.MAX_RECENT_COLORS);
+        recentTextColors.clear();
+        recentTextColors.addAll(updated);
+        settingsStore.saveScreenshotTextColors(recentTextColors);
+    }
+
+    private void openColorPicker() {
+        if (inputField != null) {
+            InputMethodManager imm = (InputMethodManager) activity.getSystemService(
+                    Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(inputField.getWindowToken(), 0);
+            }
+        }
+        ColorPickerDialog.show(activity, pendingTextColor, this::selectTextColor);
+    }
+
+    private void selectTextColor(int color) {
+        pendingTextColor = color | 0xff000000;
+        editorView.setPendingTextColor(pendingTextColor);
+        updateColorSelection();
+    }
+
+    private void updateColorSelection() {
+        for (View swatch : colorSwatchViews) {
+            Object tag = swatch.getTag();
+            int color = tag instanceof Integer ? (Integer) tag : Color.WHITE;
+            GradientDrawable background = new GradientDrawable();
+            background.setShape(GradientDrawable.OVAL);
+            background.setColor(color);
+            boolean selected = (color | 0xff000000) == pendingTextColor;
+            background.setStroke(selected ? dp(2) : dp(1),
+                    selected ? 0xffffffff : 0x44ffffff);
+            swatch.setBackground(background);
+        }
+        if (customColorButton != null) {
+            boolean custom = !isCommonColor(pendingTextColor);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(custom ? 0x334f8cff : 0x1affffff);
+            background.setCornerRadius(dp(13));
+            background.setStroke(custom ? dp(2) : dp(1),
+                    custom ? 0xff4f8cff : 0x44ffffff);
+            customColorButton.setBackground(background);
+            customColorButton.setTextColor(custom ? 0xffffffff : 0xccffffff);
+        }
+    }
+
+    private boolean isCommonColor(int color) {
+        for (int common : TEXT_COLORS) {
+            if ((common | 0xff000000) == color) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ export

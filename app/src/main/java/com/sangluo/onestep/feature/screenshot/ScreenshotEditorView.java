@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -62,6 +63,11 @@ public final class ScreenshotEditorView extends View {
     private static final float HANDLE_HIT_DP = 20f;
     private static final float HANDLE_RADIUS_DP = 5f;
     private static final float TEXT_SIZE_SP = 18f;
+    private static final float CREATE_MIN_SIZE_DP = 16f;
+    private static final float TEXT_HANDLE_HIT_DP = 24f;
+    private static final float TEXT_ROTATE_OFFSET_DP = 30f;
+    private static final float TEXT_MIN_SIZE_DP = 10f;
+    private static final float TEXT_MAX_SIZE_DP = 160f;
     private static final float MODE_CHIP_WIDTH_DP = 64f;
     private static final float MODE_CHIP_HEIGHT_DP = 32f;
     private static final float MODE_CHIP_GAP_DP = 6f;
@@ -88,9 +94,18 @@ public final class ScreenshotEditorView extends View {
     private final Paint modeBarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint modeChipPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint modeLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textFramePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textHandlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textHandleStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF drawingRect = new RectF();
     private final RectF modeBarRect = new RectF();
+    private final RectF textLocalBounds = new RectF();
     private final Path glyphPath = new Path();
+    private final Path textFramePath = new Path();
+    private final float[] textCorners = new float[8];
+    private final float[] textScalePoint = new float[2];
+    private final float[] textRotatePoint = new float[2];
+    private final float[] textTopPoint = new float[2];
 
     private Bitmap source;
     private final float displayScale;
@@ -112,6 +127,17 @@ public final class ScreenshotEditorView extends View {
     private ScreenshotCaptureMode captureMode = ScreenshotCaptureMode.FULL_SCREEN;
     private float[] mainSlotBounds;
     private int pressedMode = -1;
+    private ScreenshotAnnotation.TextAnnotation pendingText;
+    private boolean textEditing;
+    private int textDragMode = TEXT_DRAG_NONE;
+    private float textDownX;
+    private float textDownY;
+    private float textStartX;
+    private float textStartY;
+    private float textStartSize;
+    private float textStartRotation;
+    private float textStartAngle;
+    private float textStartDistance;
 
     private int dragMode = DRAG_NONE;
     private int laidOutItemCount = -1;
@@ -121,6 +147,8 @@ public final class ScreenshotEditorView extends View {
     private float lastY;
     private float downX;
     private float downY;
+    private float createAnchorX;
+    private float createAnchorY;
     private float[] selectionAtDown;
     private ScreenshotAnnotation activeAnnotation;
 
@@ -128,6 +156,11 @@ public final class ScreenshotEditorView extends View {
     private static final int DRAG_MOVE = 1;
     private static final int DRAG_RESIZE = 2;
     private static final int DRAG_DRAW = 3;
+    private static final int DRAG_CREATE = 4;
+    private static final int TEXT_DRAG_NONE = 0;
+    private static final int TEXT_DRAG_MOVE = 1;
+    private static final int TEXT_DRAG_SCALE = 2;
+    private static final int TEXT_DRAG_ROTATE = 3;
 
     public ScreenshotEditorView(Context context, Bitmap source, float displayScale) {
         super(context);
@@ -167,6 +200,16 @@ public final class ScreenshotEditorView extends View {
         modeLabelPaint.setTextAlign(Paint.Align.CENTER);
         modeLabelPaint.setTextSize(sp(12));
         modeLabelPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        textFramePaint.setStyle(Paint.Style.STROKE);
+        textFramePaint.setStrokeWidth(dp(1.5f));
+        textFramePaint.setColor(0xff4f8cff);
+        textFramePaint.setPathEffect(new DashPathEffect(
+                new float[]{dp(6f), dp(4f)}, 0f));
+        textHandlePaint.setStyle(Paint.Style.FILL);
+        textHandlePaint.setColor(0xff4f8cff);
+        textHandleStrokePaint.setStyle(Paint.Style.STROKE);
+        textHandleStrokePaint.setStrokeWidth(dp(2f));
+        textHandleStrokePaint.setColor(Color.WHITE);
         setContentDescription("截图编辑");
     }
 
@@ -220,15 +263,56 @@ public final class ScreenshotEditorView extends View {
         this.inputBlocked = inputBlocked;
     }
 
-    /** Adds a committed text annotation at the requested baseline anchor. */
-    public void addText(float x, float y, String text) {
-        if (text == null || text.trim().isEmpty()) {
+    /** Starts the live text box at a baseline anchor chosen by the user. */
+    public void beginTextInput(float x, float y, int color) {
+        pendingText = new ScreenshotAnnotation.TextAnnotation(
+                x, y, sp(TEXT_SIZE_SP), 0f, color, "");
+        textEditing = true;
+        textDragMode = TEXT_DRAG_NONE;
+        invalidate();
+    }
+
+    public void updatePendingText(String text) {
+        if (pendingText == null) {
             return;
         }
-        annotations.add(new ScreenshotAnnotation.TextAnnotation(
-                x, y, sp(TEXT_SIZE_SP), TEXT_COLOR, text));
-        tool = Tool.NONE;
+        pendingText.setText(text);
         invalidate();
+    }
+
+    public void setPendingTextColor(int color) {
+        if (pendingText == null) {
+            return;
+        }
+        pendingText.setColor(color);
+        invalidate();
+    }
+
+    /** Commits the live box, keeping its size, rotation and color. */
+    public void commitPendingText(String text) {
+        if (pendingText == null) {
+            return;
+        }
+        pendingText.setText(text);
+        if (pendingText.hasText()) {
+            annotations.add(pendingText);
+            tool = Tool.NONE;
+        }
+        pendingText = null;
+        textEditing = false;
+        textDragMode = TEXT_DRAG_NONE;
+        invalidate();
+    }
+
+    public void cancelPendingText() {
+        pendingText = null;
+        textEditing = false;
+        textDragMode = TEXT_DRAG_NONE;
+        invalidate();
+    }
+
+    public boolean isTextEditing() {
+        return textEditing;
     }
 
     public void undo() {
@@ -352,6 +436,7 @@ public final class ScreenshotEditorView extends View {
         drawScrim(canvas);
         drawAnnotations(canvas);
         drawSelection(canvas);
+        drawPendingText(canvas);
         drawModeBar(canvas);
         drawToolbar(canvas);
         drawCloseButton(canvas);
@@ -402,6 +487,64 @@ public final class ScreenshotEditorView extends View {
     private void drawHandle(Canvas canvas, float x, float y, float radius) {
         canvas.drawCircle(x, y, radius + dp(1), selectionPaint);
         canvas.drawCircle(x, y, radius, handlePaint);
+    }
+
+    /** Live text box: preview text plus the scale/rotate frame while typing. */
+    private void drawPendingText(Canvas canvas) {
+        if (!textEditing || pendingText == null) {
+            return;
+        }
+        canvas.save();
+        canvas.clipRect(selection[0], selection[1], selection[2], selection[3]);
+        pendingText.drawPreview(canvas);
+        canvas.restore();
+
+        computeTextFramePoints();
+        textFramePath.reset();
+        textFramePath.moveTo(textCorners[0], textCorners[1]);
+        textFramePath.lineTo(textCorners[2], textCorners[3]);
+        textFramePath.lineTo(textCorners[4], textCorners[5]);
+        textFramePath.lineTo(textCorners[6], textCorners[7]);
+        textFramePath.close();
+        canvas.drawPath(textFramePath, textFramePaint);
+
+        canvas.drawLine(textTopPoint[0], textTopPoint[1],
+                textRotatePoint[0], textRotatePoint[1], textFramePaint);
+        drawTextHandle(canvas, textScalePoint);
+        drawTextHandle(canvas, textRotatePoint);
+    }
+
+    private void drawTextHandle(Canvas canvas, float[] point) {
+        canvas.drawCircle(point[0], point[1], dp(7), textHandlePaint);
+        canvas.drawCircle(point[0], point[1], dp(7), textHandleStrokePaint);
+    }
+
+    private void computeTextFramePoints() {
+        if (pendingText == null) {
+            return;
+        }
+        pendingText.localBounds(textLocalBounds);
+        float left = textLocalBounds.left;
+        float top = textLocalBounds.top;
+        float right = textLocalBounds.right;
+        float bottom = textLocalBounds.bottom;
+        pendingText.mapLocalPoint(left, top, textTopPoint);
+        textCorners[0] = textTopPoint[0];
+        textCorners[1] = textTopPoint[1];
+        pendingText.mapLocalPoint(right, top, textTopPoint);
+        textCorners[2] = textTopPoint[0];
+        textCorners[3] = textTopPoint[1];
+        pendingText.mapLocalPoint(right, bottom, textTopPoint);
+        textCorners[4] = textTopPoint[0];
+        textCorners[5] = textTopPoint[1];
+        pendingText.mapLocalPoint(left, bottom, textTopPoint);
+        textCorners[6] = textTopPoint[0];
+        textCorners[7] = textTopPoint[1];
+
+        pendingText.mapLocalPoint(right, bottom, textScalePoint);
+        pendingText.mapLocalPoint(textLocalBounds.centerX(), top, textTopPoint);
+        pendingText.mapLocalPoint(textLocalBounds.centerX(),
+                top - dp(TEXT_ROTATE_OFFSET_DP), textRotatePoint);
     }
 
     /** Capture-mode chips, centred above the crop rectangle. */
@@ -592,6 +735,9 @@ public final class ScreenshotEditorView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (textEditing) {
+            return handleTextTouch(event);
+        }
         if (selection == null || exporting || inputBlocked) {
             return true;
         }
@@ -613,6 +759,120 @@ public final class ScreenshotEditorView extends View {
             default:
                 return true;
         }
+    }
+
+    private boolean handleTextTouch(MotionEvent event) {
+        if (pendingText == null) {
+            return true;
+        }
+        float x = event.getX();
+        float y = event.getY();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                return handleTextDown(x, y);
+            case MotionEvent.ACTION_MOVE:
+                handleTextMove(x, y);
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                textDragMode = TEXT_DRAG_NONE;
+                invalidate();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean handleTextDown(float x, float y) {
+        computeTextFramePoints();
+        float anchorX = pendingText.getX();
+        float anchorY = pendingText.getY();
+        if (hitTextPoint(textScalePoint, x, y)) {
+            textDragMode = TEXT_DRAG_SCALE;
+            textStartSize = pendingText.getTextSizePx();
+            textStartDistance = Math.max(1f, distance(anchorX, anchorY, x, y));
+        } else if (hitTextPoint(textRotatePoint, x, y)) {
+            textDragMode = TEXT_DRAG_ROTATE;
+            textStartRotation = pendingText.getRotationDegrees();
+            textStartAngle = (float) Math.atan2(y - anchorY, x - anchorX);
+        } else if (isInsideTextQuad(x, y)) {
+            textDragMode = TEXT_DRAG_MOVE;
+            textStartX = pendingText.getX();
+            textStartY = pendingText.getY();
+            textDownX = x;
+            textDownY = y;
+        } else {
+            textDragMode = TEXT_DRAG_NONE;
+        }
+        invalidate();
+        return true;
+    }
+
+    private void handleTextMove(float x, float y) {
+        if (pendingText == null || textDragMode == TEXT_DRAG_NONE) {
+            return;
+        }
+        float anchorX = pendingText.getX();
+        float anchorY = pendingText.getY();
+        if (textDragMode == TEXT_DRAG_MOVE) {
+            pendingText.setPosition(textStartX + x - textDownX,
+                    textStartY + y - textDownY);
+        } else if (textDragMode == TEXT_DRAG_SCALE) {
+            float size = textStartSize * distance(anchorX, anchorY, x, y)
+                    / textStartDistance;
+            pendingText.setTextSizePx(Math.max(dp(TEXT_MIN_SIZE_DP),
+                    Math.min(dp(TEXT_MAX_SIZE_DP), size)));
+        } else if (textDragMode == TEXT_DRAG_ROTATE) {
+            float angle = (float) Math.atan2(y - anchorY, x - anchorX);
+            float rotation = textStartRotation
+                    + (float) Math.toDegrees(angle - textStartAngle);
+            pendingText.setRotationDegrees(normalizeDegrees(rotation));
+        }
+        invalidate();
+    }
+
+    private boolean isInsideTextQuad(float x, float y) {
+        computeTextFramePoints();
+        return pointInPolygon(textCorners, x, y);
+    }
+
+    private static boolean pointInPolygon(float[] corners, float x, float y) {
+        int count = 4;
+        boolean inside = false;
+        for (int i = 0, j = count - 1; i < count; j = i++) {
+            float xi = corners[i * 2];
+            float yi = corners[i * 2 + 1];
+            float xj = corners[j * 2];
+            float yj = corners[j * 2 + 1];
+            if (((yi > y) != (yj > y))
+                    && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+                inside = !inside;
+            }
+        }
+        return inside;
+    }
+
+    private boolean hitTextPoint(float[] point, float x, float y) {
+        float dx = x - point[0];
+        float dy = y - point[1];
+        float radius = dp(TEXT_HANDLE_HIT_DP);
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    private static float distance(float x1, float y1, float x2, float y2) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private static float normalizeDegrees(float degrees) {
+        float result = degrees % 360f;
+        if (result > 180f) {
+            result -= 360f;
+        } else if (result < -180f) {
+            result += 360f;
+        }
+        return result;
     }
 
     private boolean handleDown(float x, float y) {
@@ -663,7 +923,16 @@ public final class ScreenshotEditorView extends View {
             selectionAtDown = selection.clone();
             return true;
         }
-        if (!ScreenshotSelectionPolicy.contains(selection, x, y)) {
+        // Preset selections (全屏 / 主slot) are starting points: dragging from one of
+        // them refines a free region instead of moving the preset rectangle. Pressing
+        // outside an existing region also starts a new one.
+        boolean presetSelection = tool == Tool.NONE
+                && (captureMode == ScreenshotCaptureMode.FULL_SCREEN
+                || captureMode == ScreenshotCaptureMode.MAIN_SLOT);
+        if (presetSelection
+                || !ScreenshotSelectionPolicy.contains(selection, x, y)) {
+            // A fresh press draws a new region: the tiny square starts at the finger.
+            startRegionCreate(x, y);
             return true;
         }
         if (tool != Tool.NONE && isNearSelectionBorder(x, y, dp(16))) {
@@ -707,7 +976,12 @@ public final class ScreenshotEditorView extends View {
     }
 
     private void handleMove(float x, float y) {
-        if (dragMode == DRAG_MOVE && selectionAtDown != null) {
+        if (dragMode == DRAG_CREATE) {
+            selection = ScreenshotSelectionPolicy.draft(createAnchorX, createAnchorY,
+                    x, y, dp(CREATE_MIN_SIZE_DP), getWidth(), getHeight());
+            layoutToolbar(getWidth(), getHeight());
+            invalidate();
+        } else if (dragMode == DRAG_MOVE && selectionAtDown != null) {
             markRegionMode();
             selection = ScreenshotSelectionPolicy.move(selectionAtDown,
                     x - downX, y - downY, getWidth(), getHeight());
@@ -762,10 +1036,23 @@ public final class ScreenshotEditorView extends View {
         if (dragMode == DRAG_DRAW && activeAnnotation != null) {
             addPointToActive(x, y);
         }
-        if (dragMode == DRAG_MOVE || dragMode == DRAG_RESIZE) {
+        if (dragMode == DRAG_MOVE || dragMode == DRAG_RESIZE
+                || dragMode == DRAG_CREATE) {
             layoutToolbar(getWidth(), getHeight());
         }
         resetGesture();
+        invalidate();
+    }
+
+    /** Starts a new region drag whose tiny square is anchored at {@code (x, y)}. */
+    private void startRegionCreate(float x, float y) {
+        createAnchorX = x;
+        createAnchorY = y;
+        selection = ScreenshotSelectionPolicy.draft(x, y, x, y,
+                dp(CREATE_MIN_SIZE_DP), getWidth(), getHeight());
+        captureMode = ScreenshotCaptureMode.REGION;
+        dragMode = DRAG_CREATE;
+        layoutToolbar(getWidth(), getHeight());
         invalidate();
     }
 

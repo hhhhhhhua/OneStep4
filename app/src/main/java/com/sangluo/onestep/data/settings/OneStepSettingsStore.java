@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.text.TextUtils;
 
+import com.sangluo.onestep.feature.screenshot.ScreenshotTextColorHistory;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -66,6 +68,7 @@ public final class OneStepSettingsStore {
     private static final String PREF_AUDIO_OUTPUT_PIN_TYPE_NAME = "audio_output_pin_type_name";
     private static final String PREF_AUDIO_OUTPUT_PIN_ADDRESS = "audio_output_pin_address";
     private static final String PREF_AUDIO_OUTPUT_PIN_NAME = "audio_output_pin_name";
+    private static final String PREF_SCREENSHOT_TEXT_COLORS = "screenshot_text_colors";
 
     private final SharedPreferences preferences;
     private final SharedPreferences directBootPreferences;
@@ -374,6 +377,19 @@ public final class OneStepSettingsStore {
                 .remove(PREF_AUDIO_OUTPUT_PIN_TYPE_NAME)
                 .remove(PREF_AUDIO_OUTPUT_PIN_ADDRESS)
                 .remove(PREF_AUDIO_OUTPUT_PIN_NAME)
+                .apply();
+    }
+
+    public List<Integer> loadScreenshotTextColors() {
+        return ScreenshotTextColorHistory.decode(
+                preferences.getString(PREF_SCREENSHOT_TEXT_COLORS, ""),
+                ScreenshotTextColorHistory.MAX_RECENT_COLORS);
+    }
+
+    public void saveScreenshotTextColors(List<Integer> colors) {
+        preferences.edit()
+                .putString(PREF_SCREENSHOT_TEXT_COLORS,
+                        ScreenshotTextColorHistory.encode(colors))
                 .apply();
     }
 

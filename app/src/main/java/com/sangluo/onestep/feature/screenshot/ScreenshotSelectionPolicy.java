@@ -56,6 +56,30 @@ public final class ScreenshotSelectionPolicy {
         return new float[]{left, top, right, bottom};
     }
 
+    /**
+     * Rectangle drafted from {@code (anchorX, anchorY)} to the finger. The result is
+     * normalized so dragging in any direction works, keeps at least {@code minSizePx}
+     * on both axes and stays on screen. With a zero-size drag it seeds a tiny square
+     * whose top-left is the anchor.
+     */
+    public static float[] draft(float anchorX, float anchorY, float x, float y,
+                                float minSizePx, float screenWidth, float screenHeight) {
+        float screenW = Math.max(0f, screenWidth);
+        float screenH = Math.max(0f, screenHeight);
+        float min = Math.min(Math.max(1f, minSizePx), Math.min(screenW, screenH));
+        float ax = clamp(anchorX, 0f, screenW);
+        float ay = clamp(anchorY, 0f, screenH);
+        float px = clamp(x, 0f, screenW);
+        float py = clamp(y, 0f, screenH);
+        float width = Math.min(screenW, Math.max(min, Math.abs(px - ax)));
+        float height = Math.min(screenH, Math.max(min, Math.abs(py - ay)));
+        float left = px >= ax ? ax : ax - width;
+        float top = py >= ay ? ay : ay - height;
+        left = Math.max(0f, Math.min(Math.max(0f, screenW - width), left));
+        top = Math.max(0f, Math.min(Math.max(0f, screenH - height), top));
+        return new float[]{left, top, left + width, top + height};
+    }
+
     /** Moves the rectangle by a delta while keeping it fully on screen. */
     public static float[] move(float[] bounds, float dx, float dy,
                                float screenWidth, float screenHeight) {
