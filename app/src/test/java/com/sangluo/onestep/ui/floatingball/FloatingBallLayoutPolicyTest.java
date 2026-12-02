@@ -53,6 +53,19 @@ public class FloatingBallLayoutPolicyTest {
     }
 
     @Test
+    public void screenOcrAndKillControlsSitBelowTheSwitch() {
+        float switchCenterY = 300f;
+        float itemRadius = 20f;
+        float expected = switchCenterY + itemRadius
+                * FloatingBallLayoutPolicy.SATELLITE_DOWN_OFFSET_ITEM_RADII;
+
+        assertEquals(expected, FloatingBallLayoutPolicy.ocrCenterY(
+                switchCenterY, itemRadius, 800f), DELTA);
+        assertEquals(expected, FloatingBallLayoutPolicy.killCenterY(
+                switchCenterY, itemRadius, 800f), DELTA);
+    }
+
+    @Test
     public void screenshotControlSitsAboveTheScreenRecognitionControl() {
         float switchCenterX = 200f;
         float switchCenterY = 300f;
@@ -118,7 +131,8 @@ public class FloatingBallLayoutPolicyTest {
                 FloatingBallLayoutPolicy.taskManagerCenterX(
                         switchCenterX, itemRadius), DELTA);
         assertEquals(switchCenterY + itemRadius
-                        * FloatingBallLayoutPolicy.TASK_MANAGER_OFFSET_ITEM_RADII,
+                        * (FloatingBallLayoutPolicy.TASK_MANAGER_OFFSET_ITEM_RADII
+                        + FloatingBallLayoutPolicy.SATELLITE_DOWN_OFFSET_ITEM_RADII),
                 FloatingBallLayoutPolicy.taskManagerCenterY(
                         switchCenterY, itemRadius, 800f), DELTA);
         assertEquals(FloatingBallLayoutPolicy.backgroundCenterX(
@@ -147,7 +161,8 @@ public class FloatingBallLayoutPolicyTest {
                 FloatingBallLayoutPolicy.notificationCenterX(
                         switchCenterX, itemRadius), DELTA);
         assertEquals(switchCenterY + itemRadius
-                        * FloatingBallLayoutPolicy.NOTIFICATION_OFFSET_ITEM_RADII,
+                        * (FloatingBallLayoutPolicy.NOTIFICATION_OFFSET_ITEM_RADII
+                        + FloatingBallLayoutPolicy.SATELLITE_DOWN_OFFSET_ITEM_RADII),
                 FloatingBallLayoutPolicy.notificationCenterY(
                         switchCenterY, itemRadius, 800f), DELTA);
     }
@@ -157,7 +172,9 @@ public class FloatingBallLayoutPolicyTest {
         float itemRadius = 20f;
         float edge = itemRadius * FloatingBallLayoutPolicy.SATELLITE_EDGE_ITEM_RADII;
 
-        assertEquals(itemRadius * FloatingBallLayoutPolicy.NOTIFICATION_OFFSET_ITEM_RADII,
+        assertEquals(itemRadius
+                        * (FloatingBallLayoutPolicy.NOTIFICATION_OFFSET_ITEM_RADII
+                        + FloatingBallLayoutPolicy.SATELLITE_DOWN_OFFSET_ITEM_RADII),
                 FloatingBallLayoutPolicy.notificationCenterY(
                         0f, itemRadius, 800f), DELTA);
         assertEquals(800f - edge, FloatingBallLayoutPolicy.notificationCenterY(

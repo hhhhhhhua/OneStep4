@@ -30,6 +30,12 @@ public final class FloatingBallLayoutPolicy {
     public static final float TASK_MANAGER_OFFSET_ITEM_RADII = 2.15f;
     /** Minimum distance a satellite keeps from the screen edge, in item radii. */
     public static final float SATELLITE_EDGE_ITEM_RADII = 1.15f;
+    /**
+     * Extra downward shift of the controls that sit at or below the switch. The apps
+     * beside the switch sit almost level with it, so without the shift these controls
+     * are drawn on top of them.
+     */
+    public static final float SATELLITE_DOWN_OFFSET_ITEM_RADII = 3.2f;
 
     private FloatingBallLayoutPolicy() {
     }
@@ -83,19 +89,33 @@ public final class FloatingBallLayoutPolicy {
     }
 
     /**
-     * Horizontal centre of the 识屏 control: on the switch's horizontal line, to its
-     * right, outside the ring slots so it never costs an app position.
+     * Horizontal centre of the 识屏 control: to the switch's right, outside the ring
+     * slots so it never costs an app position.
      */
     public static float ocrCenterX(float switchCenterX, float itemRadiusPx) {
         return switchCenterX + itemRadiusPx * OCR_OFFSET_ITEM_RADII;
     }
 
+    /** Vertical centre of the 识屏 control, shifted down to clear the adjacent ring apps. */
+    public static float ocrCenterY(float switchCenterY, float itemRadiusPx,
+                                   float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                SATELLITE_DOWN_OFFSET_ITEM_RADII);
+    }
+
     /**
-     * Horizontal centre of the 杀死应用 control: on the switch's horizontal line, to its
-     * left, mirroring the 识屏 control so neither costs an app position.
+     * Horizontal centre of the 杀死应用 control: to the switch's left, mirroring the
+     * 识屏 control so neither costs an app position.
      */
     public static float killCenterX(float switchCenterX, float itemRadiusPx) {
         return switchCenterX - itemRadiusPx * KILL_OFFSET_ITEM_RADII;
+    }
+
+    /** Vertical centre of the 杀死应用 control, shifted down to clear the adjacent ring apps. */
+    public static float killCenterY(float switchCenterY, float itemRadiusPx,
+                                    float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                SATELLITE_DOWN_OFFSET_ITEM_RADII);
     }
 
     public static float screenshotCenterX(float switchCenterX, float itemRadiusPx) {
@@ -109,10 +129,8 @@ public final class FloatingBallLayoutPolicy {
      */
     public static float screenshotCenterY(float switchCenterY, float itemRadiusPx,
                                           float heightPx) {
-        float edge = itemRadiusPx * SATELLITE_EDGE_ITEM_RADII;
-        float maxY = Math.max(edge, heightPx - edge);
-        float target = switchCenterY - itemRadiusPx * SCREENSHOT_OFFSET_ITEM_RADII;
-        return Math.max(edge, Math.min(maxY, target));
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                -SCREENSHOT_OFFSET_ITEM_RADII);
     }
 
     /**
@@ -126,10 +144,8 @@ public final class FloatingBallLayoutPolicy {
     /** Vertical centre of the 放入后台 control, clamped to the screen top edge. */
     public static float backgroundCenterY(float switchCenterY, float itemRadiusPx,
                                           float heightPx) {
-        float edge = itemRadiusPx * SATELLITE_EDGE_ITEM_RADII;
-        float maxY = Math.max(edge, heightPx - edge);
-        float target = switchCenterY - itemRadiusPx * BACKGROUND_OFFSET_ITEM_RADII;
-        return Math.max(edge, Math.min(maxY, target));
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                -BACKGROUND_OFFSET_ITEM_RADII);
     }
 
     /**
@@ -143,10 +159,8 @@ public final class FloatingBallLayoutPolicy {
     /** Vertical centre of the 任务管理 control, clamped to the screen bottom edge. */
     public static float taskManagerCenterY(float switchCenterY, float itemRadiusPx,
                                            float heightPx) {
-        float edge = itemRadiusPx * SATELLITE_EDGE_ITEM_RADII;
-        float maxY = Math.max(edge, heightPx - edge);
-        float target = switchCenterY + itemRadiusPx * TASK_MANAGER_OFFSET_ITEM_RADII;
-        return Math.max(edge, Math.min(maxY, target));
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                TASK_MANAGER_OFFSET_ITEM_RADII + SATELLITE_DOWN_OFFSET_ITEM_RADII);
     }
 
     /**
@@ -163,9 +177,19 @@ public final class FloatingBallLayoutPolicy {
      */
     public static float notificationCenterY(float switchCenterY, float itemRadiusPx,
                                             float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                NOTIFICATION_OFFSET_ITEM_RADII + SATELLITE_DOWN_OFFSET_ITEM_RADII);
+    }
+
+    /**
+     * Satellite centre below/above the switch by {@code offsetItemRadii} item radii,
+     * kept inside the screen with the same edge margin as every other satellite.
+     */
+    private static float satelliteY(float switchCenterY, float itemRadiusPx,
+                                    float heightPx, float offsetItemRadii) {
         float edge = itemRadiusPx * SATELLITE_EDGE_ITEM_RADII;
         float maxY = Math.max(edge, heightPx - edge);
-        float target = switchCenterY + itemRadiusPx * NOTIFICATION_OFFSET_ITEM_RADII;
+        float target = switchCenterY + itemRadiusPx * offsetItemRadii;
         return Math.max(edge, Math.min(maxY, target));
     }
 

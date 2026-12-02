@@ -1043,10 +1043,12 @@ public final class FloatingBallController {
         ringCenters = FloatingBallLayoutPolicy.computeCenters(
                 geometry[0], geometry[1], geometry[2], items.size());
         ocrCenterX = FloatingBallLayoutPolicy.ocrCenterX(ringCenters[0], itemRadiusPx);
-        ocrCenterY = ringCenters[1];
+        ocrCenterY = FloatingBallLayoutPolicy.ocrCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         ocrHighlighted = false;
         killCenterX = FloatingBallLayoutPolicy.killCenterX(ringCenters[0], itemRadiusPx);
-        killCenterY = ringCenters[1];
+        killCenterY = FloatingBallLayoutPolicy.killCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         killHighlighted = false;
         screenshotCenterX = FloatingBallLayoutPolicy.screenshotCenterX(
                 ringCenters[0], itemRadiusPx);

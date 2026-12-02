@@ -379,12 +379,13 @@ public final class FloatingBallOverlayView extends View {
     }
 
     /**
-     * 识屏 control: always drawn on the switch's horizontal line, to its right, in
-     * both layers, so it never takes a ring app slot.
+     * 识屏 control: drawn to the switch's right and below it, in both layers, so it
+     * never takes a ring app slot and never covers the apps beside the switch.
      */
     private void drawScreenOcr(Canvas canvas, float switchCx, float switchCy) {
         float cx = FloatingBallLayoutPolicy.ocrCenterX(switchCx, itemRadiusPx);
-        float cy = switchCy;
+        float cy = FloatingBallLayoutPolicy.ocrCenterY(
+                switchCy, itemRadiusPx, getHeight());
         float baseRadius = itemRadiusPx * 0.86f;
         float drawRadius = ocrHighlighted ? baseRadius * 1.12f : baseRadius;
 
@@ -403,11 +404,12 @@ public final class FloatingBallOverlayView extends View {
 
     /**
      * 杀死应用 control: the 识屏 control's mirror on the switch's left, in both layers,
-     * so it never takes a ring app slot.
+     * so it never takes a ring app slot and never covers the apps beside the switch.
      */
     private void drawKill(Canvas canvas, float switchCx, float switchCy) {
         float cx = FloatingBallLayoutPolicy.killCenterX(switchCx, itemRadiusPx);
-        float cy = switchCy;
+        float cy = FloatingBallLayoutPolicy.killCenterY(
+                switchCy, itemRadiusPx, getHeight());
         float baseRadius = itemRadiusPx * 0.86f;
         float drawRadius = killHighlighted ? baseRadius * 1.12f : baseRadius;
 
