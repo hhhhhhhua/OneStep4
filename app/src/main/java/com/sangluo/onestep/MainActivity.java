@@ -398,7 +398,6 @@ public class MainActivity extends Activity {
                                 } else {
                                     that.enterOneStepMode(true);
                                 }
-                                one_step_mode_flag = !one_step_mode_flag;
                             }else if(Objects.equals(key_type, "KEY_F1")){
                                 // 释放设备绑定
                                 Log.d(TAG, "全局 KEY_F1 触发成功！释放设备绑定: ");
@@ -431,7 +430,6 @@ public class MainActivity extends Activity {
                                         } else {
                                             that.enterOneStepMode(true);
                                         }
-                                        one_step_mode_flag = !one_step_mode_flag;
                                     }
                                 }
                             }
@@ -1021,6 +1019,9 @@ public class MainActivity extends Activity {
         initializeHostedLandscapeOrientationForwarding();
         prewarmRootInputBridge();
         renderWindows();
+        // Open in OneStep mode first, with the side slots on the left; fullscreen is
+        // only entered by an explicit gesture.
+        enterOneStepMode(true);
         mainHandler.post(this::requestDesktopHomeInMain);
         initMediaMonitoring();
         initAmapNavigationMonitoring();
@@ -3670,6 +3671,7 @@ public class MainActivity extends Activity {
     }
 
     private void enterOneStepMode(boolean sideFromLeft) {
+        one_step_mode_flag = true;
         suppressEmbeddedStarts = false;
         mainOnLeft = !sideFromLeft;
         updateTopNavigationControls();
@@ -3701,6 +3703,7 @@ public class MainActivity extends Activity {
         if (!multiWindowMode) {
             return;
         }
+        one_step_mode_flag = false;
         activateEdgeMainPaneForFullscreen();
         boolean refreshMainSizeForFullscreen = needsMainSizeRefresh(
                 workspace == null ? 0 : workspace.getWidth(),
