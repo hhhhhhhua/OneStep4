@@ -25,9 +25,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.sangluo.onestep.OneStepApplication;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.ui.color.ColorPickerDialog;
 import com.sangluo.onestep.utils.DeviceUtil;
+import com.sangluo.onestep.utils.ExtDisplayUtil;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -194,6 +196,8 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         }
         // Text input appears on this window's display; in fallback mode the IME would
         // be drawn on the phone instead (HDMI and extended displays).
+//        Boolean b = ExtDisplayUtil.judgeIsExternal(OneStepApplication.getContext(), displayId);
+//        DeviceUtil.ensureLocalImePolicy(b ? displayId : 0);
         DeviceUtil.ensureLocalImePolicy(displayId);
         editorView.beginTextInput(x, y, pendingTextColor);
         showTextPanel();

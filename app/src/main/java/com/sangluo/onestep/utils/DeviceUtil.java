@@ -81,7 +81,7 @@ public class DeviceUtil {
      * OneStep slot must keep using {@code 0}.</p>
      */
     public static void ensureLocalImePolicy(int displayId) {
-        int targetDisplayId = imePolicyDisplayId(displayId);
+        int targetDisplayId = displayId;
         new Thread(() -> {
             try {
                 IRootInputBridgeService service =

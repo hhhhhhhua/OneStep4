@@ -148,6 +148,12 @@ public class ExtDisplayUtil {
         return null;
     }
 
+    public static Boolean judgeIsExternal(Context context, int displayId){
+        Display displayObj = ExtDisplayUtil.getDisplayObj(context, displayId);
+        int mType = (int)ReflectUtil.invokeMethodVal(Display.class, "getType", displayObj);
+        return mType == TYPE_EXTERNAL;
+    }
+
     public static String disyPlaytypeToString(int type) {
         switch (type) {
             case TYPE_UNKNOWN:

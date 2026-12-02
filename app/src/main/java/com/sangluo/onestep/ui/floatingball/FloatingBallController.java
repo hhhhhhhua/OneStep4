@@ -23,10 +23,12 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 
 import com.sangluo.onestep.MediaNotificationListenerService;
+import com.sangluo.onestep.OneStepApplication;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 import com.sangluo.onestep.feature.notification.NotificationPanelView;
 import com.sangluo.onestep.model.LauncherApp;
 import com.sangluo.onestep.utils.DeviceUtil;
+import com.sangluo.onestep.utils.ExtDisplayUtil;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -991,7 +993,9 @@ public final class FloatingBallController {
     }
 
     private void expand(boolean locked) {
-        DeviceUtil.ensureLocalImePolicy(activityDisplayId());
+        int displayId = activityDisplayId();
+        Boolean b = ExtDisplayUtil.judgeIsExternal(OneStepApplication.getContext(), displayId);
+        DeviceUtil.ensureLocalImePolicy(displayId);
         if (isExpanded() || overlay == null) {
             return;
         }
