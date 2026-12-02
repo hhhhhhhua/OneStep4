@@ -3,10 +3,12 @@ package com.sangluo.onestep.ui.audio;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
@@ -16,11 +18,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.sangluo.onestep.R;
 import com.sangluo.onestep.feature.audio.AudioOutputController;
 import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.feature.audio.AudioOutputDevice;
@@ -43,17 +48,26 @@ public final class AudioOutputDialog {
     private static final int ROW_STROKE_SELECTED = 0x664f8cff;
     private static final int ACCENT = 0xff4f8cff;
     private static final int WARNING = 0xffffb020;
+    private static final float UNMUTE_PERCENT = 5f;
     private static final Typeface BOLD_TYPEFACE =
             Typeface.create("sans-serif-medium", Typeface.BOLD);
 
     private final Activity activity;
     private final AudioOutputController controller;
+    private final AudioManager audioManager;
     private final AudioOutputController.Listener listener = this::rebuild;
 
     private AlertDialog dialog;
     private LinearLayout deviceList;
     private TextView pinStateView;
     private TextView statusView;
+    private ImageView muteButton;
+    private SeekBar volumeSeekBar;
+    private TextView volumeValueView;
+    private int maxVolume = 15;
+    private int muteRestoreVolume = -1;
+    private boolean mutedByButton;
+    private boolean volumeTracking;
     private final List<AudioOutputDevice> devices = new ArrayList<>();
     private String selectedKey;
     private boolean pinSelected;
@@ -63,6 +77,7 @@ public final class AudioOutputDialog {
     private AudioOutputDialog(Activity activity, AudioOutputController controller) {
         this.activity = activity;
         this.controller = controller;
+        this.audioManager = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public static void show(Activity activity, AudioOutputController controller) {
@@ -142,6 +157,10 @@ public final class AudioOutputDialog {
         hintLp.topMargin = dp(4);
         root.addView(hint, hintLp);
 
+        LinearLayout.LayoutParams volumeLp = matchWrap();
+        volumeLp.topMargin = dp(10);
+        root.addView(buildVolumeRow(), volumeLp);
+
         ScrollView scroll = new ScrollView(activity);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -207,6 +226,172 @@ public final class AudioOutputDialog {
         return params;
     }
 
+    // ------------------------------------------------------------------- volume
+
+    private LinearLayout buildVolumeRow() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+        row.setBackground(roundedBackground(ROW_FILL, 0));
+
+        maxVolume = audioManager == null ? 15
+                : Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+
+        muteButton = new ImageView(activity);
+        muteButton.setScaleType(ImageView.ScaleType.CENTER);
+        muteButton.setClickable(true);
+        muteButton.setFocusable(true);
+        muteButton.setBackground(roundedBackground(0x1affffff, 0));
+        muteButton.setOnClickListener(v -> toggleMute());
+        row.addView(muteButton, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        volumeSeekBar = new SeekBar(activity);
+        volumeSeekBar.setMax(maxVolume);
+        volumeSeekBar.setSplitTrack(false);
+        volumeSeekBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        volumeSeekBar.setThumbTintList(ColorStateList.valueOf(TEXT_PRIMARY));
+        volumeSeekBar.setProgressBackgroundTintList(ColorStateList.valueOf(0x33ffffff));
+        volumeSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    applyUserVolume(progress);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                volumeTracking = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                volumeTracking = false;
+                syncVolumeUi();
+            }
+        });
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        seekLp.leftMargin = dp(8);
+        seekLp.rightMargin = dp(8);
+        row.addView(volumeSeekBar, seekLp);
+
+        volumeValueView = new TextView(activity);
+        volumeValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        volumeValueView.setTypeface(BOLD_TYPEFACE);
+        volumeValueView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        volumeValueView.setMinWidth(dp(36));
+        row.addView(volumeValueView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private void applyUserVolume(int progress) {
+        if (audioManager == null) {
+            return;
+        }
+        int volume = Math.max(0, Math.min(maxVolume, progress));
+        if (audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            try {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_UNMUTE, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        mutedByButton = false;
+        // A slider parked at the far left is the mute state; unmuting then starts at 5%.
+        muteRestoreVolume = volume > 0 ? volume : -1;
+        try {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0);
+        } catch (RuntimeException ignored) {
+        }
+        updateVolumeViews(volume <= 0, volume);
+    }
+
+    private void toggleMute() {
+        if (audioManager == null) {
+            return;
+        }
+        int volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (!isMutedNow(volume)) {
+            muteRestoreVolume = Math.max(1, Math.min(maxVolume, volume));
+            mutedByButton = true;
+            try {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_MUTE, 0);
+                if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+                }
+            } catch (RuntimeException ignored) {
+            }
+            volumeSeekBar.setProgress(0);
+            updateVolumeViews(true, 0);
+            return;
+        }
+        try {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_UNMUTE, 0);
+        } catch (RuntimeException ignored) {
+        }
+        // Unmuting after a button mute returns to the stored level; unmuting after the
+        // slider was dragged to zero starts at 5% of the range.
+        int restore = mutedByButton && muteRestoreVolume > 0
+                ? muteRestoreVolume
+                : volume > 0 ? volume : volumeFromPercent(UNMUTE_PERCENT);
+        restore = Math.max(1, Math.min(maxVolume, restore));
+        mutedByButton = false;
+        muteRestoreVolume = restore;
+        try {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0);
+        } catch (RuntimeException ignored) {
+        }
+        volumeSeekBar.setProgress(restore);
+        updateVolumeViews(false, restore);
+    }
+
+    private boolean isMutedNow(int volume) {
+        return mutedByButton || volume <= 0
+                || audioManager.isStreamMute(AudioManager.STREAM_MUSIC);
+    }
+
+    private int volumeFromPercent(float percent) {
+        return Math.max(1, Math.min(maxVolume,
+                Math.round(maxVolume * percent / 100f)));
+    }
+
+    private void syncVolumeUi() {
+        if (audioManager == null || volumeSeekBar == null) {
+            return;
+        }
+        maxVolume = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        if (volumeSeekBar.getMax() != maxVolume) {
+            volumeSeekBar.setMax(maxVolume);
+        }
+        int volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        boolean muted = isMutedNow(volume);
+        if (!volumeTracking) {
+            volumeSeekBar.setProgress(muted ? 0 : Math.min(maxVolume, Math.max(0, volume)));
+        }
+        updateVolumeViews(muted, muted ? 0 : volume);
+    }
+
+    private void updateVolumeViews(boolean muted, int volume) {
+        if (muteButton != null) {
+            muteButton.setImageResource(muted
+                    ? R.drawable.ic_audio_output_muted : R.drawable.top_nav_audio_output);
+            muteButton.setImageTintList(ColorStateList.valueOf(
+                    muted ? TEXT_TERTIARY : TEXT_PRIMARY));
+            muteButton.setContentDescription(muted ? "取消静音" : "静音");
+        }
+        if (volumeValueView != null) {
+            int percent = muted ? 0 : Math.round(
+                    Math.min(maxVolume, Math.max(0, volume)) * 100f / maxVolume);
+            volumeValueView.setText(muted ? "静音" : percent + "%");
+            volumeValueView.setTextColor(muted ? TEXT_SECONDARY : TEXT_TERTIARY);
+        }
+    }
+
     // ------------------------------------------------------------------ rebuild
 
     private void rebuild() {
@@ -244,6 +429,7 @@ public final class AudioOutputDialog {
         }
         updatePinView();
         updateStatusView(pinned);
+        syncVolumeUi();
     }
 
     private View buildDeviceRow(AudioOutputDevice device, AudioOutputDevice current) {
