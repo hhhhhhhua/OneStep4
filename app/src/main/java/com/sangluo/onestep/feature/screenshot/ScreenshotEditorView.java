@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
@@ -61,6 +62,10 @@ public final class ScreenshotEditorView extends View {
     private static final float CLOSE_RADIUS_DP = 16f;
     private static final float CLOSE_MARGIN_DP = 20f;
     private static final float HANDLE_HIT_DP = 20f;
+    /** Finger travel still counted as a tap (and thus part of a double tap). */
+    private static final float TAP_SLOP_DP = 20f;
+    private static final long DOUBLE_TAP_TIMEOUT_MS = 500L;
+    private static final String TAG = "OneStepScreenshot";
     private static final float HANDLE_RADIUS_DP = 5f;
     private static final float TEXT_SIZE_SP = 18f;
     private static final float CREATE_MIN_SIZE_DP = 16f;
@@ -149,6 +154,14 @@ public final class ScreenshotEditorView extends View {
     private float downY;
     private float createAnchorX;
     private float createAnchorY;
+    private long lastTapTime;
+    private long currentEventTime;
+    private float lastTapX;
+    private float lastTapY;
+    private float[] selectionBeforeDown;
+    private ScreenshotCaptureMode captureModeBeforeDown;
+    private float[] lastTapSelection;
+    private ScreenshotCaptureMode lastTapCaptureMode;
     private float[] selectionAtDown;
     private ScreenshotAnnotation activeAnnotation;
 
@@ -157,6 +170,7 @@ public final class ScreenshotEditorView extends View {
     private static final int DRAG_RESIZE = 2;
     private static final int DRAG_DRAW = 3;
     private static final int DRAG_CREATE = 4;
+    private static final int DRAG_TAP = 5;
     private static final int TEXT_DRAG_NONE = 0;
     private static final int TEXT_DRAG_MOVE = 1;
     private static final int TEXT_DRAG_SCALE = 2;
@@ -735,6 +749,7 @@ public final class ScreenshotEditorView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        currentEventTime = event.getEventTime();
         if (textEditing) {
             return handleTextTouch(event);
         }
@@ -880,6 +895,8 @@ public final class ScreenshotEditorView extends View {
         downY = y;
         lastX = x;
         lastY = y;
+        selectionBeforeDown = selection == null ? null : selection.clone();
+        captureModeBeforeDown = captureMode;
         pressedItem = -1;
         pressedMode = -1;
         dragMode = DRAG_NONE;
@@ -921,6 +938,12 @@ public final class ScreenshotEditorView extends View {
             dragMode = DRAG_RESIZE;
             activeCorner = corner;
             selectionAtDown = selection.clone();
+            return true;
+        }
+        if (tool == Tool.NONE && isDoubleTap(x, y)) {
+            // Defer: a release copies; dragging instead starts a fresh region.
+            dragMode = DRAG_TAP;
+            invalidate();
             return true;
         }
         // Preset selections (全屏 / 主slot) are starting points: dragging from one of
@@ -976,6 +999,24 @@ public final class ScreenshotEditorView extends View {
     }
 
     private void handleMove(float x, float y) {
+        if (dragMode == DRAG_TAP) {
+            if (distance(downX, downY, x, y) > dp(TAP_SLOP_DP)) {
+                // The second press turned into a drag: refine a region from it.
+                lastTapTime = 0L;
+                lastTapSelection = null;
+                startRegionCreate(downX, downY);
+                selection = ScreenshotSelectionPolicy.draft(downX, downY, x, y,
+                        dp(CREATE_MIN_SIZE_DP), getWidth(), getHeight());
+                layoutToolbar(getWidth(), getHeight());
+                invalidate();
+            }
+            return;
+        }
+        if (dragMode != DRAG_NONE && distance(downX, downY, x, y) > dp(TAP_SLOP_DP)) {
+            // A real drag is not part of a double tap.
+            lastTapTime = 0L;
+            lastTapSelection = null;
+        }
         if (dragMode == DRAG_CREATE) {
             selection = ScreenshotSelectionPolicy.draft(createAnchorX, createAnchorY,
                     x, y, dp(CREATE_MIN_SIZE_DP), getWidth(), getHeight());
@@ -1033,8 +1074,35 @@ public final class ScreenshotEditorView extends View {
             performItem(item);
             return;
         }
+        if (dragMode == DRAG_TAP) {
+            float[] copySelection = lastTapSelection == null
+                    ? null : lastTapSelection.clone();
+            ScreenshotCaptureMode copyMode = lastTapCaptureMode;
+            lastTapTime = 0L;
+            lastTapSelection = null;
+            lastTapCaptureMode = null;
+            if (copySelection != null) {
+                selection = copySelection;
+                if (copyMode != null) {
+                    captureMode = copyMode;
+                }
+                layoutToolbar(getWidth(), getHeight());
+                invalidate();
+            }
+            resetGesture();
+            Log.i(TAG, "Double tap copy mode=" + captureMode);
+            if (listener != null) {
+                listener.onCopyRequested();
+            }
+            return;
+        }
         if (dragMode == DRAG_DRAW && activeAnnotation != null) {
             addPointToActive(x, y);
+        }
+        if (tool == Tool.NONE
+                && (dragMode == DRAG_MOVE || dragMode == DRAG_CREATE)
+                && distance(x, y, downX, downY) <= dp(TAP_SLOP_DP)) {
+            registerTap(x, y);
         }
         if (dragMode == DRAG_MOVE || dragMode == DRAG_RESIZE
                 || dragMode == DRAG_CREATE) {
@@ -1042,6 +1110,34 @@ public final class ScreenshotEditorView extends View {
         }
         resetGesture();
         invalidate();
+    }
+
+    private boolean isDoubleTap(float x, float y) {
+        return captureMode == ScreenshotCaptureMode.REGION
+                && lastTapSelection != null
+                && currentEventTime - lastTapTime <= DOUBLE_TAP_TIMEOUT_MS
+                && distance(lastTapX, lastTapY, x, y) <= dp(TAP_SLOP_DP)
+                && ScreenshotSelectionPolicy.contains(lastTapSelection, x, y);
+    }
+
+    /** Remembers a tap in region mode so a quick second tap copies the image. */
+    private void registerTap(float x, float y) {
+        if (captureModeBeforeDown != ScreenshotCaptureMode.REGION
+                || selectionBeforeDown == null
+                || !ScreenshotSelectionPolicy.contains(selectionBeforeDown, x, y)) {
+            // 双击复制只对自由区域截图生效，全屏/主slot 预设下保持原有交互。
+            lastTapTime = 0L;
+            lastTapSelection = null;
+            lastTapCaptureMode = null;
+            return;
+        }
+        lastTapTime = currentEventTime;
+        lastTapX = x;
+        lastTapY = y;
+        Log.i(TAG, "Region tap at " + Math.round(x) + "," + Math.round(y));
+        lastTapSelection = selectionBeforeDown == null
+                ? (selection == null ? null : selection.clone()) : selectionBeforeDown.clone();
+        lastTapCaptureMode = captureModeBeforeDown;
     }
 
     /** Starts a new region drag whose tiny square is anchored at {@code (x, y)}. */

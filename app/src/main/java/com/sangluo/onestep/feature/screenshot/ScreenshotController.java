@@ -523,7 +523,7 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
                 editorView.setExporting(false);
                 if (result) {
                     OneStepToast.makeText(activity,
-                            toGallery ? "已保存到相册" : "已复制到剪贴板",
+                            toGallery ? "已保存到相册" : "已保存到剪贴板",
                             Toast.LENGTH_SHORT).show();
                     close();
                 } else {
