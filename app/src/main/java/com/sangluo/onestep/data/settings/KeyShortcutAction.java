@@ -13,7 +13,9 @@ public enum KeyShortcutAction {
     MUTE("静音"),
     SCREEN_POWER("手机息屏/亮屏"),
     TOGGLE_SHORTCUTS("禁用/启用快捷键"),
-    BIND_DEVICE("绑定/解绑外设到主 slot");
+    BIND_DEVICE("绑定/解绑外设到主 slot"),
+    WINDOW_MAIN_SLOT("主 slot 窗口化运行"),
+    TOGGLE_NOTE("打开/小化记笔记");
 
     public final String label;
 

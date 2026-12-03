@@ -34,7 +34,12 @@ public final class OneStepWindowView extends FrameLayout {
 
         boolean movedPastSideDismissThreshold(float dx, float dy);
 
+        /** Swipe opposite to the dismiss gesture: re-open the app in the floating window. */
+        boolean movedPastSideFloatingThreshold(float dx, float dy);
+
         void dismissSideWindow(int slot);
+
+        void openSideWindowAsFloating(int slot);
 
         void settleSideWindowBack(OneStepWindowView windowView);
 
@@ -321,6 +326,9 @@ public final class OneStepWindowView extends FrameLayout {
         if (sideTouchMoved && callbacks.canDismissSlot(slot)
                 && callbacks.movedPastSideDismissThreshold(dx, dy)) {
             callbacks.dismissSideWindow(slot);
+        } else if (sideTouchMoved && callbacks.canDismissSlot(slot)
+                && callbacks.movedPastSideFloatingThreshold(dx, dy)) {
+            callbacks.openSideWindowAsFloating(slot);
         } else if (!sideTouchMoved) {
             performClick();
         } else {

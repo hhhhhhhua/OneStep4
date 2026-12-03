@@ -50,6 +50,8 @@ public final class FloatingBallOverlayView extends View {
     private static final int BACKGROUND_ACTION_DARK = 0xff5b49c9;
     private static final int TASK_MANAGER_LIGHT = 0xff8bc34a;
     private static final int TASK_MANAGER_DARK = 0xff4c7a1f;
+    private static final int NOTE_BACKGROUND_LIGHT = 0xffe0618a;
+    private static final int NOTE_BACKGROUND_DARK = 0xffa83360;
     private static final int ITEM_STROKE = 0x55ffffff;
     private static final int HIGHLIGHT_STROKE = 0xffffffff;
     private static final int ACTIVE_MAIN_STROKE = 0xff34c759;
@@ -80,8 +82,11 @@ public final class FloatingBallOverlayView extends View {
     private final Paint backgroundActionGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint taskManagerBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint taskManagerGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint noteBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint noteGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF labelRect = new RectF();
     private final RectF screenshotBodyRect = new RectF();
+    private final RectF notePageRect = new RectF();
     private final Path bellPath = new Path();
 
     private List<FloatingBallItem> items = Collections.emptyList();
@@ -97,6 +102,7 @@ public final class FloatingBallOverlayView extends View {
     private boolean notificationHighlighted;
     private boolean backgroundActionHighlighted;
     private boolean taskManagerHighlighted;
+    private boolean noteHighlighted;
     private float progress;
     private boolean interactive;
     private ValueAnimator animator;
@@ -167,6 +173,11 @@ public final class FloatingBallOverlayView extends View {
         taskManagerGlyphPaint.setStrokeWidth(dp(1.9f));
         taskManagerGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
         taskManagerGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
+        noteGlyphPaint.setStyle(Paint.Style.STROKE);
+        noteGlyphPaint.setColor(Color.WHITE);
+        noteGlyphPaint.setStrokeWidth(dp(1.7f));
+        noteGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
+        noteGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
     }
 
     public void setTouchListener(TouchListener listener) {
@@ -188,6 +199,7 @@ public final class FloatingBallOverlayView extends View {
         this.notificationHighlighted = false;
         this.backgroundActionHighlighted = false;
         this.taskManagerHighlighted = false;
+        this.noteHighlighted = false;
         invalidate();
     }
 
@@ -247,6 +259,14 @@ public final class FloatingBallOverlayView extends View {
         invalidate();
     }
 
+    public void setNoteHighlighted(boolean highlighted) {
+        if (noteHighlighted == highlighted) {
+            return;
+        }
+        noteHighlighted = highlighted;
+        invalidate();
+    }
+
     public void setInteractive(boolean interactive) {
         this.interactive = interactive;
         setClickable(interactive);
@@ -272,6 +292,7 @@ public final class FloatingBallOverlayView extends View {
                 notificationHighlighted = false;
                 backgroundActionHighlighted = false;
                 taskManagerHighlighted = false;
+                noteHighlighted = false;
                 invalidate();
             }
         });
@@ -339,6 +360,7 @@ public final class FloatingBallOverlayView extends View {
             drawNotification(canvas, centers[0], centers[1]);
             drawBackgroundAction(canvas, centers[0], centers[1]);
             drawTaskManager(canvas, centers[0], centers[1]);
+            drawNote(canvas, centers[0], centers[1]);
         }
         canvas.restoreToCount(layer);
 
@@ -545,6 +567,44 @@ public final class FloatingBallOverlayView extends View {
     }
 
     /**
+     * 记笔记 control: between the 任务管理 and 通知 controls, in both layers, so it
+     * never takes a ring app slot.
+     */
+    private void drawNote(Canvas canvas, float switchCx, float switchCy) {
+        float cx = FloatingBallLayoutPolicy.noteCenterX(switchCx);
+        float cy = FloatingBallLayoutPolicy.noteCenterY(
+                switchCy, itemRadiusPx, getHeight());
+        float baseRadius = itemRadiusPx * 0.86f;
+        float drawRadius = noteHighlighted ? baseRadius * 1.12f : baseRadius;
+
+        noteBackgroundPaint.setShader(new LinearGradient(
+                cx - drawRadius, cy - drawRadius, cx + drawRadius, cy + drawRadius,
+                NOTE_BACKGROUND_LIGHT, NOTE_BACKGROUND_DARK, Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, drawRadius, noteBackgroundPaint);
+        noteBackgroundPaint.setShader(null);
+        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        if (noteHighlighted) {
+            canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
+        }
+        drawNoteGlyph(canvas, cx, cy, drawRadius);
+    }
+
+    /** Note page glyph: rounded sheet with three ruled lines. */
+    private void drawNoteGlyph(Canvas canvas, float cx, float cy, float radius) {
+        float halfWidth = radius * 0.34f;
+        notePageRect.set(cx - halfWidth, cy - radius * 0.42f,
+                cx + halfWidth, cy + radius * 0.42f);
+        canvas.drawRoundRect(notePageRect, radius * 0.10f, radius * 0.10f, noteGlyphPaint);
+        float inset = radius * 0.15f;
+        canvas.drawLine(cx - halfWidth + inset, cy - radius * 0.17f,
+                cx + halfWidth - inset, cy - radius * 0.17f, noteGlyphPaint);
+        canvas.drawLine(cx - halfWidth + inset, cy + radius * 0.02f,
+                cx + halfWidth - inset, cy + radius * 0.02f, noteGlyphPaint);
+        canvas.drawLine(cx - halfWidth + inset, cy + radius * 0.21f,
+                cx + halfWidth - inset, cy + radius * 0.21f, noteGlyphPaint);
+    }
+
+    /**
      * 通知 control: below the 识屏 control, on the right, in both layers, so it never
      * takes a ring app slot.
      */
@@ -636,6 +696,7 @@ public final class FloatingBallOverlayView extends View {
                 : notificationHighlighted ? "通知"
                 : backgroundActionHighlighted ? "放入后台"
                 : taskManagerHighlighted ? "任务管理"
+                : noteHighlighted ? "记笔记"
                 : highlightedItem != null && !TextUtils.isEmpty(highlightedItem.label())
                         ? highlightedItem.label() : layerLabel;
         if (TextUtils.isEmpty(text)) {

@@ -12,6 +12,18 @@ public final class OneStepSettings {
     public static final int FLOATING_BALL_SIZE_DP = 56;
     public static final int FLOATING_BALL_OPACITY_MIN = 20;
     public static final int FLOATING_BALL_OPACITY_MAX = 100;
+    /** Windows-style floating window defaults. */
+    /** How many Windows-style floating windows can be open at the same time. */
+    public static final int MAX_FLOATING_WINDOWS = 3;
+    public static final int VIRTUAL_WINDOW_TITLE_BAR_DP = 36;
+    public static final int VIRTUAL_WINDOW_MIN_WIDTH_DP = 280;
+    public static final int VIRTUAL_WINDOW_MIN_HEIGHT_DP = 200;
+    public static final int VIRTUAL_WINDOW_CHIP_SIZE_DP = 57;
+    public static final int VIRTUAL_WINDOW_EDGE_MARGIN_DP = 12;
+    public static final float VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO = 0.46f;
+    public static final float VIRTUAL_WINDOW_DEFAULT_HEIGHT_RATIO = 0.72f;
+    public static final float VIRTUAL_WINDOW_DEFAULT_X_RATIO = 0.27f;
+    public static final float VIRTUAL_WINDOW_DEFAULT_Y_RATIO = 0.14f;
     public static final int TOP_NAV_HEIGHT_DEFAULT_DP = 66;
     public static final int TOP_NAV_CONTENT_HEIGHT_DP = 42;
     public static final int TOP_NAV_VERTICAL_MARGIN_DEFAULT_DP = 12;

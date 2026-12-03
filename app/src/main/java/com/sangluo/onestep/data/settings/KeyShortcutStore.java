@@ -19,6 +19,7 @@ public final class KeyShortcutStore {
     private static final String PREF_BINDINGS = "bindings";
     private static final String PREF_SHORTCUTS_ENABLED = "shortcuts_enabled";
     private static final String PREF_TOGGLE_KEY_MIGRATED = "toggle_key_migrated";
+    private static final String PREF_FLOATING_WINDOW_KEYS_MIGRATED = "floating_window_keys_migrated";
 
     private final SharedPreferences preferences;
 
@@ -52,6 +53,7 @@ public final class KeyShortcutStore {
             shortcuts.clear();
         }
         migrateToggleShortcut(shortcuts);
+        migrateFloatingWindowShortcuts(shortcuts);
         return shortcuts;
     }
 
@@ -81,6 +83,44 @@ public final class KeyShortcutStore {
         preferences.edit().putBoolean(PREF_TOGGLE_KEY_MIGRATED, true).apply();
     }
 
+    /**
+     * Existing installs saved their bindings before the floating-window actions existed;
+     * add the default RCTRL+W / RCTRL+ENTER bindings once so the shortcuts work right after
+     * upgrading. A binding the user already assigned is never overwritten.
+     */
+    private void migrateFloatingWindowShortcuts(List<KeyShortcut> shortcuts) {
+        if (preferences.getBoolean(PREF_FLOATING_WINDOW_KEYS_MIGRATED, false)) {
+            return;
+        }
+        boolean changed = addMissingShortcut(shortcuts,
+                KeyShortcutAction.WINDOW_MAIN_SLOT, "RCTRL+KEY_W");
+        changed |= addMissingShortcut(shortcuts,
+                KeyShortcutAction.TOGGLE_NOTE, "RCTRL+KEY_ENTER");
+        if (changed) {
+            save(shortcuts);
+        }
+        preferences.edit().putBoolean(PREF_FLOATING_WINDOW_KEYS_MIGRATED, true).apply();
+    }
+
+    private static boolean addMissingShortcut(List<KeyShortcut> shortcuts,
+                                              KeyShortcutAction action, String keySpec) {
+        boolean hasAction = false;
+        boolean keyTaken = false;
+        for (KeyShortcut shortcut : shortcuts) {
+            if (shortcut.action == action) {
+                hasAction = true;
+            }
+            if (keySpec.equals(shortcut.keySpec)) {
+                keyTaken = true;
+            }
+        }
+        if (hasAction || keyTaken) {
+            return false;
+        }
+        shortcuts.add(new KeyShortcut(keySpec, action));
+        return true;
+    }
+
     /** Factory bindings, present when nothing has been configured yet. */
     private static List<KeyShortcut> createDefaultShortcuts() {
         List<KeyShortcut> defaults = new ArrayList<>();
@@ -95,6 +135,8 @@ public final class KeyShortcutStore {
         defaults.add(new KeyShortcut("RCTRL+KEY_BACKSLASH", KeyShortcutAction.MUTE));
         defaults.add(new KeyShortcut("RCTRL+KEY_F3", KeyShortcutAction.SCREEN_POWER));
         defaults.add(new KeyShortcut("RCTRL+KEY_BACKSPACE", KeyShortcutAction.BACK));
+        defaults.add(new KeyShortcut("RCTRL+KEY_W", KeyShortcutAction.WINDOW_MAIN_SLOT));
+        defaults.add(new KeyShortcut("RCTRL+KEY_ENTER", KeyShortcutAction.TOGGLE_NOTE));
         return defaults;
     }
 

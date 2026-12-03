@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 
 import com.sangluo.onestep.feature.screenshot.ScreenshotTextColorHistory;
+import com.sangluo.onestep.ui.virtualwindow.VirtualWindowState;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -345,6 +346,88 @@ public final class OneStepSettingsStore {
                 .putString(PREF_FLOATING_BALL_POSITION,
                         clampRatio(xRatio) + "," + clampRatio(yRatio))
                 .apply();
+    }
+
+    /** Saved floating-window state for one app on one display, or null when never adjusted. */
+    public VirtualWindowState loadVirtualWindowState(int displayId, String packageKey) {
+        String encoded = preferences.getString(virtualWindowKey(displayId, packageKey), null);
+        if (TextUtils.isEmpty(encoded)) {
+            return null;
+        }
+        try {
+            JSONObject root = new JSONObject(encoded);
+            VirtualWindowState state = new VirtualWindowState();
+            state.xRatio = clampRatio((float) root.optDouble("x", 0.1));
+            state.yRatio = clampRatio((float) root.optDouble("y", 0.1));
+            state.widthRatio = clampSizeRatio((float) root.optDouble("w", 0.5));
+            state.heightRatio = clampSizeRatio((float) root.optDouble("h", 0.5));
+            state.aspectIndex = clampAspectIndex(root.optInt("aspect", 0));
+            state.landscape = root.optBoolean("landscape", true);
+            state.maximized = root.optBoolean("maximized", false);
+            state.minimized = root.optBoolean("minimized", false);
+            state.dockedEdge = root.optInt("edge", VirtualWindowState.EDGE_RIGHT)
+                    == VirtualWindowState.EDGE_LEFT
+                    ? VirtualWindowState.EDGE_LEFT : VirtualWindowState.EDGE_RIGHT;
+            state.dockedYRatio = clampRatio((float) root.optDouble("dockY", 0.5));
+            state.dockedXRatio = (float) root.optDouble("dockX", -1);
+            state.restoreXRatio = clampRatio((float) root.optDouble("restoreX", 0.1));
+            state.restoreYRatio = clampRatio((float) root.optDouble("restoreY", 0.1));
+            state.restoreWidthRatio = clampSizeRatio((float) root.optDouble("restoreW", 0.5));
+            state.restoreHeightRatio = clampSizeRatio((float) root.optDouble("restoreH", 0.5));
+            state.restoreMaximized = root.optBoolean("restoreMaximized", false);
+            return state;
+        } catch (JSONException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    public void saveVirtualWindowState(int displayId, String packageKey,
+                                       VirtualWindowState state) {
+        if (state == null) {
+            return;
+        }
+        try {
+            JSONObject root = new JSONObject()
+                    .put("version", 1)
+                    .put("x", clampRatio(state.xRatio))
+                    .put("y", clampRatio(state.yRatio))
+                    .put("w", clampSizeRatio(state.widthRatio))
+                    .put("h", clampSizeRatio(state.heightRatio))
+                    .put("aspect", clampAspectIndex(state.aspectIndex))
+                    .put("landscape", state.landscape)
+                    .put("maximized", state.maximized)
+                    .put("minimized", state.minimized)
+                    .put("edge", state.dockedEdge)
+                    .put("dockY", clampRatio(state.dockedYRatio))
+                    .put("dockX", state.dockedXRatio)
+                    .put("restoreX", clampRatio(state.restoreXRatio))
+                    .put("restoreY", clampRatio(state.restoreYRatio))
+                    .put("restoreW", clampSizeRatio(state.restoreWidthRatio))
+                    .put("restoreH", clampSizeRatio(state.restoreHeightRatio))
+                    .put("restoreMaximized", state.restoreMaximized);
+            preferences.edit()
+                    .putString(virtualWindowKey(displayId, packageKey), root.toString())
+                    .apply();
+        } catch (JSONException e) {
+            throw new IllegalStateException("Unable to encode virtual window state", e);
+        }
+    }
+
+    private String virtualWindowKey(int displayId, String packageKey) {
+        String key = TextUtils.isEmpty(packageKey) ? "default" : packageKey;
+        return "virtual_window_" + displayId + "_" + key;
+    }
+
+    private static int clampAspectIndex(int index) {
+        return index < VirtualWindowState.ASPECT_FREE || index > VirtualWindowState.ASPECT_16_10
+                ? VirtualWindowState.ASPECT_FREE : index;
+    }
+
+    private static float clampSizeRatio(float value) {
+        if (Float.isNaN(value) || Float.isInfinite(value)) {
+            return 0.5f;
+        }
+        return Math.max(0.1f, Math.min(1f, value));
     }
 
     public int loadPinnedAudioOutputType() {

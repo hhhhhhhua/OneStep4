@@ -182,6 +182,38 @@ public class FloatingBallLayoutPolicyTest {
     }
 
     @Test
+    public void noteControlSitsBetweenTheTaskManagerAndNotificationControls() {
+        float switchCenterX = 200f;
+        float switchCenterY = 300f;
+        float itemRadius = 20f;
+        float expectedY = switchCenterY + itemRadius
+                * (FloatingBallLayoutPolicy.NOTE_OFFSET_ITEM_RADII
+                + FloatingBallLayoutPolicy.SATELLITE_DOWN_OFFSET_ITEM_RADII);
+
+        assertEquals(switchCenterX,
+                FloatingBallLayoutPolicy.noteCenterX(switchCenterX), DELTA);
+        assertEquals(expectedY, FloatingBallLayoutPolicy.noteCenterY(
+                switchCenterY, itemRadius, 800f), DELTA);
+        assertEquals(FloatingBallLayoutPolicy.taskManagerCenterY(
+                        switchCenterY, itemRadius, 800f),
+                FloatingBallLayoutPolicy.noteCenterY(
+                        switchCenterY, itemRadius, 800f), DELTA);
+        assertEquals(FloatingBallLayoutPolicy.notificationCenterY(
+                        switchCenterY, itemRadius, 800f),
+                FloatingBallLayoutPolicy.noteCenterY(
+                        switchCenterY, itemRadius, 800f), DELTA);
+    }
+
+    @Test
+    public void noteControlStaysInsideTheScreen() {
+        float itemRadius = 20f;
+        float edge = itemRadius * FloatingBallLayoutPolicy.SATELLITE_EDGE_ITEM_RADII;
+
+        assertEquals(800f - edge, FloatingBallLayoutPolicy.noteCenterY(
+                900f, itemRadius, 800f), DELTA);
+    }
+
+    @Test
     public void hitTestReturnsNearestSlotInsideTheHitArea() {
         float[] centers = FloatingBallLayoutPolicy.computeCenters(100f, 100f, 100f, 4);
 

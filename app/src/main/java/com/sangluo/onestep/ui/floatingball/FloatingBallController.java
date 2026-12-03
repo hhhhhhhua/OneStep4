@@ -129,6 +129,9 @@ public final class FloatingBallController {
         /** Opens the running-app task manager. */
         void onShowTaskManager();
 
+        /** Opens the note app as a floating window on the HDMI display. */
+        void onTakeNote();
+
         boolean hasNotificationAccess();
 
         void onRequestNotificationAccess();
@@ -211,6 +214,10 @@ public final class FloatingBallController {
     private boolean taskManagerHighlighted;
     private float taskManagerCenterX;
     private float taskManagerCenterY;
+    /** Screen-positioned 记笔记 control, between 任务管理 and 通知. */
+    private boolean noteHighlighted;
+    private float noteCenterX;
+    private float noteCenterY;
 
     private final MediaNotificationListenerService.NotificationUpdateListener
             notificationUpdateListener = this::onNotificationsChanged;
@@ -572,6 +579,7 @@ public final class FloatingBallController {
         notificationHighlighted = false;
         backgroundActionHighlighted = false;
         taskManagerHighlighted = false;
+        noteHighlighted = false;
         if (overlay != null) {
             setOverlayInteractive(false);
             overlay.setHighlight(-1);
@@ -581,6 +589,7 @@ public final class FloatingBallController {
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
+            overlay.setNoteHighlighted(false);
             overlay.playCollapse();
         }
         if (ball != null) {
@@ -624,6 +633,7 @@ public final class FloatingBallController {
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
+            overlay.setNoteHighlighted(false);
         }
         setSuppressed(true);
         if (overlay != null) {
@@ -940,6 +950,9 @@ public final class FloatingBallController {
                 } else if (taskManagerHighlighted) {
                     collapse();
                     callbacks.onShowTaskManager();
+                } else if (noteHighlighted) {
+                    collapse();
+                    callbacks.onTakeNote();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {
@@ -1070,6 +1083,10 @@ public final class FloatingBallController {
         taskManagerCenterY = FloatingBallLayoutPolicy.taskManagerCenterY(
                 ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         taskManagerHighlighted = false;
+        noteCenterX = FloatingBallLayoutPolicy.noteCenterX(ringCenters[0]);
+        noteCenterY = FloatingBallLayoutPolicy.noteCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
+        noteHighlighted = false;
         overlay.setRing(items, layerLabel(), geometry[0], geometry[1], geometry[2],
                 itemRadiusPx);
         overlay.setHighlight(-1);
@@ -1162,8 +1179,9 @@ public final class FloatingBallController {
         boolean onNotification = isNotificationHit(touchX, touchY);
         boolean onBackgroundAction = isBackgroundActionHit(touchX, touchY);
         boolean onTaskManager = isTaskManagerHit(touchX, touchY);
+        boolean onNote = isNoteHit(touchX, touchY);
         if ((onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager) && index >= 0) {
+                || onTaskManager || onNote) && index >= 0) {
             // The satellites sit close to the ring near 12 o'clock; nearest wins.
             float ringDistance = distanceSquared(touchX, touchY,
                     ringCenters[index * 2], ringCenters[index * 2 + 1]);
@@ -1179,9 +1197,11 @@ public final class FloatingBallController {
                     backgroundActionCenterX, backgroundActionCenterY) < ringDistance;
             onTaskManager = onTaskManager && distanceSquared(touchX, touchY,
                     taskManagerCenterX, taskManagerCenterY) < ringDistance;
+            onNote = onNote && distanceSquared(touchX, touchY,
+                    noteCenterX, noteCenterY) < ringDistance;
         }
         if (onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager) {
+                || onTaskManager || onNote) {
             float bestDistance = Float.MAX_VALUE;
             boolean bestOcr = false;
             boolean bestKill = false;
@@ -1189,6 +1209,7 @@ public final class FloatingBallController {
             boolean bestNotification = false;
             boolean bestBackgroundAction = false;
             boolean bestTaskManager = false;
+            boolean bestNote = false;
             if (onOcr) {
                 bestDistance = distanceSquared(touchX, touchY, ocrCenterX, ocrCenterY);
                 bestOcr = true;
@@ -1245,6 +1266,7 @@ public final class FloatingBallController {
                 float distance = distanceSquared(touchX, touchY,
                         taskManagerCenterX, taskManagerCenterY);
                 if (distance < bestDistance) {
+                    bestDistance = distance;
                     bestOcr = false;
                     bestKill = false;
                     bestScreenshot = false;
@@ -1253,12 +1275,25 @@ public final class FloatingBallController {
                     bestTaskManager = true;
                 }
             }
+            if (onNote) {
+                float distance = distanceSquared(touchX, touchY, noteCenterX, noteCenterY);
+                if (distance < bestDistance) {
+                    bestOcr = false;
+                    bestKill = false;
+                    bestScreenshot = false;
+                    bestNotification = false;
+                    bestBackgroundAction = false;
+                    bestTaskManager = false;
+                    bestNote = true;
+                }
+            }
             onOcr = bestOcr;
             onKill = bestKill;
             onScreenshot = bestScreenshot;
             onNotification = bestNotification;
             onBackgroundAction = bestBackgroundAction;
             onTaskManager = bestTaskManager;
+            onNote = bestNote;
             index = -1;
         }
         setOcrHighlighted(onOcr);
@@ -1267,6 +1302,7 @@ public final class FloatingBallController {
         setNotificationHighlighted(onNotification);
         setBackgroundActionHighlighted(onBackgroundAction);
         setTaskManagerHighlighted(onTaskManager);
+        setNoteHighlighted(onNote);
         setHighlight(index);
     }
 
@@ -1321,6 +1357,12 @@ public final class FloatingBallController {
         float threshold = itemRadiusPx + hitSlopPx;
         return distanceSquared(touchX, touchY, taskManagerCenterX,
                 taskManagerCenterY) <= threshold * threshold;
+    }
+
+    private boolean isNoteHit(float touchX, float touchY) {
+        float threshold = itemRadiusPx + hitSlopPx;
+        return distanceSquared(touchX, touchY, noteCenterX,
+                noteCenterY) <= threshold * threshold;
     }
 
     private void setOcrHighlighted(boolean highlighted) {
@@ -1410,6 +1452,22 @@ public final class FloatingBallController {
         taskManagerHighlighted = highlighted;
         if (overlay != null) {
             overlay.setTaskManagerHighlighted(highlighted);
+        }
+        if (highlighted) {
+            cancelDwell();
+            if (ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+    }
+
+    private void setNoteHighlighted(boolean highlighted) {
+        if (noteHighlighted == highlighted) {
+            return;
+        }
+        noteHighlighted = highlighted;
+        if (overlay != null) {
+            overlay.setNoteHighlighted(highlighted);
         }
         if (highlighted) {
             cancelDwell();
@@ -1528,6 +1586,9 @@ public final class FloatingBallController {
                 } else if (taskManagerHighlighted) {
                     collapse();
                     callbacks.onShowTaskManager();
+                } else if (noteHighlighted) {
+                    collapse();
+                    callbacks.onTakeNote();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {

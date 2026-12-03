@@ -1,0 +1,553 @@
+package com.sangluo.onestep.ui.virtualwindow;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.TextView;
+
+import com.sangluo.onestep.R;
+import com.sangluo.onestep.data.settings.OneStepSettings;
+
+/**
+ * Windows-style floating window chrome: title bar with aspect menu, minimise,
+ * maximise/restore and close, three resize grips, and the minimised edge chip.
+ * The controller owns geometry; this view only converts touches into deltas.
+ */
+public final class VirtualWindowView extends FrameLayout {
+    public interface Callbacks {
+        void onWindowTouched();
+
+        void onDragBy(float dx, float dy);
+
+        void onDragEnd();
+
+        void onResizeBy(int handle, float dx, float dy);
+
+        void onResizeEnd();
+
+        void onMinimizeClicked();
+
+        void onMaximizeClicked();
+
+        void onCloseClicked();
+
+        void onAspectSelected(int aspectIndex);
+
+        void onOrientationToggled();
+
+        void onChipDragBy(float dx, float dy);
+
+        void onChipDragEnd();
+
+        void onChipClicked();
+
+        /** Title-bar action: move the app into an empty side slot. */
+        void onMoveToSlotClicked();
+    }
+
+    private static final int CARD_COLOR = 0xf21f2328;
+    private static final int CARD_STROKE = 0x33ffffff;
+    private static final int INTERACTION_OUTLINE_COLOR = 0xffffffff;
+    private static final int TITLE_BAR_COLOR = 0xf22b3038;
+    private static final int CONTENT_COLOR = 0xff000000;
+    private static final int TITLE_TEXT_COLOR = 0xffeef1f5;
+    private static final int BUTTON_TEXT_COLOR = 0xffcdd3dc;
+    private static final int CLOSE_TEXT_COLOR = 0xffff6b62;
+    private static final float CARD_RADIUS_DP = 14f;
+
+    private final Callbacks callbacks;
+    private final GradientDrawable cardBackground;
+    private final GradientDrawable titleBarBackground;
+    private final GradientDrawable contentBackground;
+    private final GradientDrawable interactionOutline;
+    private final LinearLayout titleBar;
+    private final ImageView iconView;
+    private final TextView titleView;
+    private final TextView aspectButton;
+    private final TextView maximizeButton;
+    private final FrameLayout contentContainer;
+    private final FrameLayout chipView;
+    private final ImageView chipIcon;
+    private final View gripView;
+    private final View rightHandle;
+    private final View bottomHandle;
+    private final View cornerHandle;
+
+    private final int handleHitPx;
+    private final int touchSlopPx;
+
+    private boolean minimized;
+    private int chipDockEdge = -1;
+    private PopupWindow aspectPopup;
+
+    private float lastRawX;
+    private float lastRawY;
+    private float downRawX;
+    private float downRawY;
+    private boolean chipDragging;
+
+    public VirtualWindowView(Context context, Callbacks callbacks) {
+        super(context);
+        this.callbacks = callbacks;
+        handleHitPx = dp(22);
+        touchSlopPx = ViewConfiguration.get(context).getScaledTouchSlop();
+
+        setClipChildren(false);
+        setElevation(dp(10));
+        cardBackground = new GradientDrawable();
+        cardBackground.setColor(CARD_COLOR);
+        cardBackground.setCornerRadius(dp(CARD_RADIUS_DP));
+        cardBackground.setStroke(Math.max(1, dp(1)), CARD_STROKE);
+        setBackground(cardBackground);
+
+        // Drawn as the view foreground so it sits above the title bar and content.
+        interactionOutline = new GradientDrawable();
+        interactionOutline.setColor(Color.TRANSPARENT);
+        interactionOutline.setCornerRadius(dp(CARD_RADIUS_DP));
+        interactionOutline.setStroke(0, INTERACTION_OUTLINE_COLOR);
+        setForeground(interactionOutline);
+
+        // --- title bar -------------------------------------------------------
+        titleBar = new LinearLayout(context);
+        titleBar.setOrientation(LinearLayout.HORIZONTAL);
+        titleBar.setGravity(Gravity.CENTER_VERTICAL);
+        titleBar.setPadding(dp(10), 0, dp(6), 0);
+        titleBarBackground = new GradientDrawable();
+        titleBarBackground.setColor(TITLE_BAR_COLOR);
+        titleBarBackground.setCornerRadii(new float[]{dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP), 0, 0, 0, 0});
+        titleBar.setBackground(titleBarBackground);
+        titleBar.setOnTouchListener(new DragTouchListener(true));
+
+        iconView = new ImageView(context);
+        LinearLayout.LayoutParams iconLp =
+                new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.rightMargin = dp(6);
+        titleBar.addView(iconView, iconLp);
+
+        titleView = new TextView(context);
+        titleView.setTextColor(TITLE_TEXT_COLOR);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleBar.addView(titleView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        aspectButton = createBarButton("自由", BUTTON_TEXT_COLOR);
+        aspectButton.setPadding(dp(6), dp(4), dp(6), dp(4));
+        aspectButton.setOnClickListener(v -> showAspectMenu());
+        titleBar.addView(aspectButton, wrapContent());
+
+        ImageView slotButton = new ImageView(context);
+        slotButton.setImageResource(R.drawable.add);
+        slotButton.setPadding(dp(4), dp(4), dp(4), dp(4));
+        slotButton.setContentDescription("放入侧边窗口");
+        slotButton.setClickable(true);
+        slotButton.setOnClickListener(v -> callbacks.onMoveToSlotClicked());
+        titleBar.addView(slotButton, squareButton());
+
+        TextView minimizeButton = createBarButton("—", BUTTON_TEXT_COLOR);
+        minimizeButton.setOnClickListener(v -> callbacks.onMinimizeClicked());
+        titleBar.addView(minimizeButton, squareButton());
+
+        maximizeButton = createBarButton("□", BUTTON_TEXT_COLOR);
+        maximizeButton.setOnClickListener(v -> callbacks.onMaximizeClicked());
+        titleBar.addView(maximizeButton, squareButton());
+
+        TextView closeButton = createBarButton("✕", CLOSE_TEXT_COLOR);
+        closeButton.setOnClickListener(v -> callbacks.onCloseClicked());
+        titleBar.addView(closeButton, squareButton());
+
+        addView(titleBar, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP),
+                Gravity.TOP));
+
+        // --- content ---------------------------------------------------------
+        contentContainer = new FrameLayout(context);
+        contentContainer.setBackgroundColor(CONTENT_COLOR);
+        contentBackground = new GradientDrawable();
+        contentBackground.setColor(CONTENT_COLOR);
+        contentBackground.setCornerRadii(new float[]{0, 0, 0, 0,
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP)});
+        contentContainer.setBackground(contentBackground);
+        contentContainer.setClipToOutline(true);
+        LayoutParams contentLp = new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        contentLp.topMargin = dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP);
+        addView(contentContainer, contentLp);
+
+        // --- resize grips ----------------------------------------------------
+        gripView = new View(context);
+        GradientDrawable grip = new GradientDrawable();
+        grip.setColor(BUTTON_TEXT_COLOR);
+        grip.setCornerRadius(dp(2));
+        gripView.setBackground(grip);
+        gripView.setAlpha(0.55f);
+        LayoutParams gripLp = new LayoutParams(dp(14), dp(3), Gravity.BOTTOM | Gravity.END);
+        gripLp.rightMargin = dp(4);
+        gripLp.bottomMargin = dp(4);
+        addView(gripView, gripLp);
+
+        rightHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_RIGHT);
+        LayoutParams rightLp = new LayoutParams(handleHitPx, ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.END | Gravity.TOP);
+        rightLp.topMargin = dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP);
+        rightLp.bottomMargin = handleHitPx;
+        addView(rightHandle, rightLp);
+
+        bottomHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM);
+        addView(bottomHandle, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                handleHitPx, Gravity.BOTTOM));
+
+        cornerHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT);
+        addView(cornerHandle, new LayoutParams(handleHitPx, handleHitPx,
+                Gravity.BOTTOM | Gravity.END));
+
+        // --- minimised chip: the app icon alone, no background -----------------
+        chipView = new FrameLayout(context);
+        chipIcon = new ImageView(context);
+        chipView.addView(chipIcon, new LayoutParams(dp(30), dp(30), Gravity.CENTER));
+        chipView.setVisibility(GONE);
+        int chipSize = dp(OneStepSettings.VIRTUAL_WINDOW_CHIP_SIZE_DP);
+        addView(chipView, new LayoutParams(
+                chipSize, chipSize, Gravity.END | Gravity.CENTER_VERTICAL));
+        setOnTouchListener(new DragTouchListener(false));
+    }
+
+    // ------------------------------------------------------------- public API
+
+    public void setAppIcon(Drawable icon) {
+        iconView.setImageDrawable(icon);
+        chipIcon.setImageDrawable(icon);
+    }
+
+    public void setAppTitle(String title) {
+        titleView.setText(TextUtils.isEmpty(title) ? "" : title);
+    }
+
+    public void attachContent(View content) {
+        contentContainer.removeAllViews();
+        if (content == null) {
+            return;
+        }
+        android.view.ViewParent parent = content.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(content);
+        }
+        contentContainer.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    public void setAspectLabel(String label) {
+        aspectButton.setText(label);
+    }
+
+    public void setMinimized(boolean minimized) {
+        this.minimized = minimized;
+        dismissAspectMenu();
+        titleBar.setVisibility(minimized ? GONE : VISIBLE);
+        contentContainer.setVisibility(minimized ? GONE : VISIBLE);
+        gripView.setVisibility(minimized ? GONE : VISIBLE);
+        rightHandle.setVisibility(minimized ? GONE : VISIBLE);
+        bottomHandle.setVisibility(minimized ? GONE : VISIBLE);
+        cornerHandle.setVisibility(minimized ? GONE : VISIBLE);
+        chipView.setVisibility(minimized ? VISIBLE : GONE);
+        // Minimised shows the bare app icon: no card, no black circle behind it.
+        setBackground(minimized ? null : cardBackground);
+        setElevation(dp(minimized ? 16 : 10));
+    }
+
+    /** Aligns the bare icon against the screen edge it is docked to. */
+    public void setChipDockEdge(int edge) {
+        int normalized = edge == VirtualWindowState.EDGE_LEFT
+                ? VirtualWindowState.EDGE_LEFT : VirtualWindowState.EDGE_RIGHT;
+        if (normalized == chipDockEdge) {
+            return;
+        }
+        chipDockEdge = normalized;
+        // chipView fills the minimised window, so align the icon itself.
+        LayoutParams lp = (LayoutParams) chipIcon.getLayoutParams();
+        lp.gravity = (chipDockEdge == VirtualWindowState.EDGE_LEFT
+                ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
+        chipIcon.setLayoutParams(lp);
+    }
+
+    /**
+     * White outline while the frame is dragged/resized: the content is only scaled during
+     * the gesture, so the outline is what shows exactly how large the window will be.
+     */
+    private void setInteractionOutline(boolean active) {
+        interactionOutline.setStroke(active ? Math.max(2, dp(2)) : 0,
+                INTERACTION_OUTLINE_COLOR);
+        invalidate();
+    }
+
+    public void setMaximized(boolean maximized) {
+        maximizeButton.setText(maximized ? "❐" : "□");
+        // Square every layer when maximised so no background peeks through the corners.
+        float radius = maximized ? 0 : dp(CARD_RADIUS_DP);
+        cardBackground.setCornerRadius(radius);
+        titleBarBackground.setCornerRadii(new float[]{
+                radius, radius, radius, radius, 0, 0, 0, 0});
+        contentBackground.setCornerRadii(new float[]{
+                0, 0, 0, 0, radius, radius, radius, radius});
+        interactionOutline.setCornerRadius(radius);
+    }
+
+    public boolean isMinimized() {
+        return minimized;
+    }
+
+    public FrameLayout getContentContainer() {
+        return contentContainer;
+    }
+
+    public void dismissAspectMenu() {
+        if (aspectPopup != null && aspectPopup.isShowing()) {
+            aspectPopup.dismiss();
+        }
+        aspectPopup = null;
+    }
+
+    // --------------------------------------------------------------- gestures
+
+    private final class DragTouchListener implements OnTouchListener {
+        private final boolean titleBarDrag;
+
+        DragTouchListener(boolean titleBarDrag) {
+            this.titleBarDrag = titleBarDrag;
+        }
+
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            if (minimized) {
+                return handleChipTouch(event);
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    callbacks.onWindowTouched();
+                    dismissAspectMenu();
+                    if (titleBarDrag) {
+                        setInteractionOutline(true);
+                    }
+                    lastRawX = event.getRawX();
+                    lastRawY = event.getRawY();
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - lastRawX;
+                    float dy = event.getRawY() - lastRawY;
+                    lastRawX = event.getRawX();
+                    lastRawY = event.getRawY();
+                    if (titleBarDrag) {
+                        callbacks.onDragBy(dx, dy);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (titleBarDrag) {
+                        setInteractionOutline(false);
+                        callbacks.onDragEnd();
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+    }
+
+    private boolean handleChipTouch(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                callbacks.onWindowTouched();
+                lastRawX = event.getRawX();
+                lastRawY = event.getRawY();
+                downRawX = event.getRawX();
+                downRawY = event.getRawY();
+                chipDragging = false;
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getRawX() - lastRawX;
+                float dy = event.getRawY() - lastRawY;
+                if (!chipDragging
+                        && (Math.abs(event.getRawX() - downRawX) > touchSlopPx
+                        || Math.abs(event.getRawY() - downRawY) > touchSlopPx)) {
+                    chipDragging = true;
+                }
+                lastRawX = event.getRawX();
+                lastRawY = event.getRawY();
+                if (chipDragging) {
+                    callbacks.onChipDragBy(dx, dy);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+                if (chipDragging) {
+                    callbacks.onChipDragEnd();
+                } else {
+                    callbacks.onChipClicked();
+                }
+                chipDragging = false;
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (chipDragging) {
+                    callbacks.onChipDragEnd();
+                }
+                chipDragging = false;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private View createHandle(int handle) {
+        View handleView = new View(getContext());
+        handleView.setOnTouchListener(new OnTouchListener() {
+            private float lastX;
+            private float lastY;
+
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        callbacks.onWindowTouched();
+                        setInteractionOutline(true);
+                        lastX = event.getRawX();
+                        lastY = event.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - lastX;
+                        float dy = event.getRawY() - lastY;
+                        lastX = event.getRawX();
+                        lastY = event.getRawY();
+                        callbacks.onResizeBy(handle, dx, dy);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        setInteractionOutline(false);
+                        callbacks.onResizeEnd();
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+        return handleView;
+    }
+
+    // ------------------------------------------------------------ aspect menu
+
+    private void showAspectMenu() {
+        if (aspectPopup != null && aspectPopup.isShowing()) {
+            aspectPopup.dismiss();
+            aspectPopup = null;
+            return;
+        }
+        LinearLayout menu = new LinearLayout(getContext());
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setPadding(dp(6), dp(6), dp(6), dp(6));
+        GradientDrawable menuBackground = new GradientDrawable();
+        menuBackground.setColor(0xf22b3038);
+        menuBackground.setCornerRadius(dp(12));
+        menuBackground.setStroke(Math.max(1, dp(1)), CARD_STROKE);
+        menu.setBackground(menuBackground);
+
+        addMenuRow(menu, "自由", VirtualWindowState.ASPECT_FREE);
+        addMenuRow(menu, "16:9", VirtualWindowState.ASPECT_16_9);
+        addMenuRow(menu, "4:3", VirtualWindowState.ASPECT_4_3);
+        addMenuRow(menu, "16:10", VirtualWindowState.ASPECT_16_10);
+
+        View divider = new View(getContext());
+        divider.setBackgroundColor(0x22ffffff);
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        dividerLp.topMargin = dp(4);
+        dividerLp.bottomMargin = dp(4);
+        menu.addView(divider, dividerLp);
+
+        TextView orientation = createMenuRow("切换横屏/竖屏");
+        orientation.setOnClickListener(v -> {
+            dismissAspectMenu();
+            callbacks.onOrientationToggled();
+        });
+        menu.addView(orientation);
+
+        aspectPopup = new PopupWindow(menu, dp(150),
+                ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        aspectPopup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        aspectPopup.setOutsideTouchable(true);
+        aspectPopup.setElevation(dp(8));
+        aspectPopup.showAsDropDown(aspectButton, 0, dp(6), Gravity.END);
+    }
+
+    private void addMenuRow(LinearLayout menu, String label, int aspectIndex) {
+        TextView row = createMenuRow(label);
+        row.setOnClickListener(v -> {
+            dismissAspectMenu();
+            callbacks.onAspectSelected(aspectIndex);
+        });
+        menu.addView(row);
+    }
+
+    private TextView createMenuRow(String label) {
+        TextView row = new TextView(getContext());
+        row.setText(label);
+        row.setTextColor(TITLE_TEXT_COLOR);
+        row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(9), dp(12), dp(9));
+        row.setBackground(makeRowBackground());
+        row.setClickable(true);
+        return row;
+    }
+
+    private android.graphics.drawable.StateListDrawable makeRowBackground() {
+        android.graphics.drawable.StateListDrawable states =
+                new android.graphics.drawable.StateListDrawable();
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setColor(0x33ffffff);
+        pressed.setCornerRadius(dp(8));
+        states.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        states.addState(new int[]{}, new GradientDrawable());
+        return states;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private TextView createBarButton(String text, int color) {
+        TextView button = new TextView(getContext());
+        button.setText(text);
+        button.setTextColor(color);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        button.setGravity(Gravity.CENTER);
+        button.setClickable(true);
+        return button;
+    }
+
+    private LinearLayout.LayoutParams wrapContent() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private LinearLayout.LayoutParams squareButton() {
+        return new LinearLayout.LayoutParams(dp(30), dp(28));
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

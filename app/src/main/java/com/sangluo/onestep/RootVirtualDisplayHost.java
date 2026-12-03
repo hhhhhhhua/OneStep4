@@ -143,6 +143,7 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.CORNER_TRIGGER_S
 import static com.sangluo.onestep.data.settings.OneStepSettings.DEFAULT_SIDE_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.DESKTOP_PAGE_COLUMNS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.DESKTOP_PAGE_ROWS;
+import static com.sangluo.onestep.data.settings.OneStepSettings.MAX_FLOATING_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.MAX_SIDE_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.MIN_SIDE_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_ICON_SCALE_DEFAULT;
@@ -205,6 +206,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         void showRootAuthorizationHint();
         void swapWithMain(int slot);
         int dp(float value);
+        /** The configured "设置dpi" layout density, the reference for floating windows. */
+        int configuredDisplayDensityDpi();
         Set<String> recordedSensorUidOverrides();
         void recordSensorUidOverride(String packageName);
         void clearSensorUidOverrideRecord(String packageName);
@@ -225,11 +228,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private static final String TAG = "OneStep40";
+    /** True when this host backs the floating window instead of a main/side slot. */
+    private final boolean floatingMode;
+    private final boolean floatingRestartOnLaunch;
     private static volatile Boolean cachedSuCommandAvailable;
     private static final int ROOT_COMMAND_TIMEOUT_SECONDS = 8;
     private static final int LONG_PRESS_SWAP_MS = 450;
     private static final int DEFAULT_DISPLAY_ID = 0;
-    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2;
+    /** Main pane + second main + side slots, plus every floating-window slot. */
+    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2 + MAX_FLOATING_WINDOWS;
     private static final int WINDOW_SURFACE_RESTING_LAYER_BASE = -10_000;
     private static final int ROOT_INPUT_BRIDGE_CONNECT_LOG_THROTTLE_MS = 2000;
     private static final int ROOT_INPUT_BRIDGE_START_THROTTLE_MS = 800;
@@ -399,14 +406,39 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private int requestedSensorLandscapeRotation = -1;
     private boolean sensorLandscapeRotationApplied;
     private boolean bridgePrewarmOnly;
+    /** True while the floating window is dragged/resized: display updates wait for release. */
+    private boolean containerResizeSuspended;
     private String unavailableReason = "";
     RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks) {
-        this(owner, context, slot, callbacks, false);
+        this(owner, context, slot, callbacks, false, false);
     }
 
     RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks,
                            boolean bridgePrewarmOnly) {
+        this(owner, context, slot, callbacks, bridgePrewarmOnly, false);
+    }
+
+    /**
+     * @param floatingMode hosts the app inside the Windows-style floating window: touches are
+     *                     always injected, the display follows the window's own size and the
+     *                     main-slot launch routing / sensor isolation stays untouched.
+     */
+    RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks,
+                           boolean bridgePrewarmOnly, boolean floatingMode) {
+        this(owner, context, slot, callbacks, bridgePrewarmOnly, floatingMode, true);
+    }
+
+    /**
+     * @param restartOnLaunch when true a floating launch force-stops the app first so a
+     *                        running task does not swallow the intent; pass false when the
+     *                        caller already removed the task and wants the process kept.
+     */
+    RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks,
+                           boolean bridgePrewarmOnly, boolean floatingMode,
+                           boolean restartOnLaunch) {
         this.owner = owner;
+        this.floatingMode = floatingMode;
+        this.floatingRestartOnLaunch = restartOnLaunch;
         this.callbacks = callbacks;
         this.slot = slot;
         this.bridgePrewarmOnly = bridgePrewarmOnly;
@@ -658,6 +690,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return hostView;
     }
 
+    private void setLiveAppVisibleSafely(boolean visible) {
+        if (slot >= 0 && slot < windowViews.length) {
+            OneStepWindowView view = windowViews[slot];
+            if (view != null) {
+                view.setLiveAppVisible(visible);
+            }
+        }
+    }
+
     @Override
     public boolean canStartBeforeLayout() {
         return true;
@@ -729,6 +770,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             }
             if (displayId < 0) {
                 pendingApp = app;
+                Log.i(TAG, "Defer app start until virtual display ready: slot=" + slot
+                        + ", package=" + app.packageName);
                 hostedTaskId = -1;
                 unavailableReason = "虚拟显示初始化中";
                 surfaceView.setVisibility(View.VISIBLE);
@@ -758,7 +801,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 keepVisibleDuringValidation)) {
             beginHostedSurfaceReveal(app);
         }
-        if (!reusingHostedApp && callbacks.isMainPaneSlot(slot)) {
+        if (!reusingHostedApp && (floatingMode || callbacks.isMainPaneSlot(slot))) {
             ensureDisplayImeLocalPolicyAsync("main display app launch " + app.packageName);
         }
         boolean b = continueHostedAppStart(app, launcherIntent, routedLaunchIntent,
@@ -771,7 +814,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (MainActivity.embeddedHosts.length > 0){
             for (int i = 0; i < MainActivity.embeddedHosts.length; i++) {
                 EmbeddedAppHost embeddedHost = MainActivity.embeddedHosts[i];
-                RootVirtualDisplayHost rootVirtualDisplayHost = (RootVirtualDisplayHost)embeddedHost;
+                if (!(embeddedHost instanceof RootVirtualDisplayHost)) {
+                    continue;
+                }
+                RootVirtualDisplayHost rootVirtualDisplayHost = (RootVirtualDisplayHost) embeddedHost;
                 int displayId = rootVirtualDisplayHost.getDisplayId();
                 String shellCmd = "cmd window set-ignore-orientation-request -d "+ displayId +" true";
                 persistentRootShell.run(shellCmd, 10);
@@ -788,7 +834,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             unavailableReason = "启动已取消";
             return false;
         }
-        if (app.isCurrentUser() && !bridgePrewarmOnly) {
+        if (app.isCurrentUser() && !bridgePrewarmOnly && !floatingMode) {
             syncHostedSensorIsolationAsync(app.packageName);
         }
         if (reusingHostedApp) {
@@ -863,6 +909,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (componentName != null) {
             String command = buildDisplayStartCommand(
                     requestedLaunchIntent, componentName, app);
+            if (floatingMode && floatingRestartOnLaunch) {
+                // A running task stays on its old display when am start targets another
+                // one ("delivered to currently running top-most instance"), leaving the
+                // window black. Restart the app so it really launches here.
+                command = "am force-stop " + shellQuote(app.packageName) + "; " + command;
+            }
             launchRequestedPackage = app.packageName;
             launchRequestedUserId = app.userId();
             launchRequestedDisplayId = displayId;
@@ -1109,8 +1161,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     launchRequestedUserId = -1;
                     launchRequestedDisplayId = -1;
                     boolean live = start(app);
-                    windowViews[slot].setLiveAppVisible(
-                            live && !isHostedSurfaceRevealPending(app));
+                    setLiveAppVisibleSafely(live && !isHostedSurfaceRevealPending(app));
                     if (!live) {
                         unavailableReason = "应用任务已结束，重新启动失败";
                     }
@@ -1308,6 +1359,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
     }
 
+    /** Defers virtual display rebuilds while an interactive drag/resize is in progress. */
+    public void suspendContainerResize(boolean suspended) {
+        containerResizeSuspended = suspended;
+    }
+
     @Override
     public void refreshContainerSize() {
         refreshContainerSize(false);
@@ -1321,6 +1377,13 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         int viewWidth = surfaceView.getWidth();
         int viewHeight = surfaceView.getHeight();
         if (!hasVirtualDisplay() || displayId < 0 || viewWidth <= 0 || viewHeight <= 0) {
+            return;
+        }
+        if (containerResizeSuspended) {
+            // The finger is still down: keep the current buffer and let the compositor
+            // scale it. The display is rebuilt once the gesture finishes.
+            keepVirtualDisplaySurfaceSize(
+                    surfaceView.getHolder(), viewWidth, viewHeight);
             return;
         }
         if (callbacks.isWindowFrameAnimationRunning()) {
@@ -1712,15 +1775,28 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         launchRequestedDisplayId = -1;
         cancelHostedSurfaceReveal();
         applyHostedSurfaceAlpha(0f, false);
-        windowViews[slot].setLiveAppVisible(false);
+        setLiveAppVisibleSafely(false);
     }
 
     @Override
     public void closeApp(LauncherApp app, Runnable onClosed) {
+        closeAppInternal(app, onClosed, false);
+    }
+
+    /**
+     * Removes the hosted task without force-stopping the package: the process (and any
+     * in-memory state the app keeps there) survives so the app can be re-hosted in a
+     * side slot or a floating window.
+     */
+    public void closeAppKeepingProcess(LauncherApp app, Runnable onClosed) {
+        closeAppInternal(app, onClosed, true);
+    }
+
+    private void closeAppInternal(LauncherApp app, Runnable onClosed, boolean keepProcess) {
         final String targetPackage = app == null || TextUtils.isEmpty(app.packageName)
                 ? getHostedPackageName() : app.packageName;
-        final boolean forceStopPackage = DismissedAppClosePolicy.shouldForceStop(
-                app != null && app.isHomeEntry());
+        final boolean forceStopPackage = !keepProcess
+                && DismissedAppClosePolicy.shouldForceStop(app != null && app.isHomeEntry());
         final int targetUserId = app == null
                 ? android.os.Process.myUserHandle().hashCode()
                 : app.userId();
@@ -1752,8 +1828,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                                     + " exit=" + result.exitCode);
                         }
                     } else {
-                        Log.i(TAG, "Keep HOME package running after dismissal: "
-                                + targetPackage);
+                        Log.i(TAG, "Keep package running after dismissal: " + targetPackage);
                     }
                 }
                 resetSensorServiceUidOverrideAsync();
@@ -1832,7 +1907,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             return;
         }
         if (!hasVirtualDisplay()) {
+            // releaseVirtualDisplay() clears pendingApp while creating the display, so
+            // remember the deferred launch first and start it once the display exists.
+            LauncherApp deferredApp = pendingApp;
             createVirtualDisplay(holder, viewWidth, viewHeight);
+            startDeferredAppIfReady(deferredApp);
         } else {
             if (surfaceDetached) {
                 attachVirtualDisplaySurface(holder);
@@ -1843,6 +1922,21 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             if (viewWidth != lastViewWidth || viewHeight != lastViewHeight) {
                 refreshVirtualDisplaySize(holder, viewWidth, viewHeight, false);
             }
+        }
+    }
+
+    /** Starts an app whose launch was deferred until the virtual display existed. */
+    private void startDeferredAppIfReady(LauncherApp deferredApp) {
+        if (deferredApp == null || displayId <= DEFAULT_DISPLAY_ID) {
+            return;
+        }
+        pendingApp = null;
+        Log.i(TAG, "Start deferred app after virtual display ready: slot=" + slot
+                + ", display=" + displayId + ", package=" + deferredApp.packageName);
+        if (!start(deferredApp)) {
+            Log.w(TAG, "Deferred app start rejected: slot=" + slot
+                    + ", package=" + deferredApp.packageName
+                    + ", reason=" + getUnavailableReason());
         }
     }
 
@@ -1903,8 +1997,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 touchDownTime = event.getEventTime();
                 touchDownWallTime = toWallTimeMillis(touchDownTime);
                 touchMoved = false;
-                touchStartedOnMain = callbacks.isMainPaneSlot(slot)
-                        && callbacks.activateMainSlot(slot);
+                touchStartedOnMain = floatingMode
+                        || (callbacks.isMainPaneSlot(slot) && callbacks.activateMainSlot(slot));
                 touchSequenceSuppressed = false;
                 touchFocusRequestGeneration = 0;
                 activeTouchTraceId = 0L;
@@ -2286,7 +2380,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     boolean currentRequest = motion.focusRequestGeneration
                             == focusRequestGeneration
                             && motion.displayId == displayId
-                            && slot == callbacks.activeMainSlot()
+                            && (floatingMode || slot == callbacks.activeMainSlot())
                             && !callbacks.isActivityDestroyed();
                     boolean focused = currentRequest && rootInputBridgeClient.focusHostedDisplay(
                             getRootInputBridgeToken(), motion.displayId);
@@ -2406,7 +2500,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             displayImePolicyExecutor.execute(() -> {
                 boolean currentRequest = requestGeneration == focusRequestGeneration
                         && targetDisplayId == displayId
-                        && slot == callbacks.activeMainSlot()
+                        && (floatingMode || slot == callbacks.activeMainSlot())
                         && !callbacks.isActivityDestroyed();
                 boolean focused = currentRequest && targetDisplayId > DEFAULT_DISPLAY_ID
                         && rootInputBridgeClient.focusHostedDisplay(getRootInputBridgeToken(), targetDisplayId);
@@ -3221,7 +3315,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         hostedSurfaceRevealDisplayId = displayId;
         hostedSurfaceRevealGeneration++;
         applyHostedSurfaceAlpha(0f, false);
-        windowViews[slot].setLiveAppVisible(false);
+        setLiveAppVisibleSafely(false);
     }
 
     private void scheduleHostedSurfaceReveal(LauncherApp app, int targetDisplayId) {
@@ -3251,7 +3345,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         hostedSurfaceRevealedCallback = null;
         hostedSurfaceRevealCallbackInstanceKey = null;
         applyHostedSurfaceAlpha(1f, false);
-        windowViews[slot].setLiveAppVisible(true);
+        setLiveAppVisibleSafely(true);
         if (onRevealed != null) {
             onRevealed.run();
         }
@@ -3442,7 +3536,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 ? "" : ", homeSupportFallback=" + homeSupportFailure));
         configureNativeDisplayOrientationAsync(displayId, "initialize virtual display");
         ensureRootInputBridgeStarted();
-        if (callbacks.isMainPaneSlot(slot)) {
+        if (floatingMode || callbacks.isMainPaneSlot(slot)) {
             ensureDisplayImeLocalPolicyAsync("initialize virtual display");
         }
     }
@@ -3534,6 +3628,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             createVirtualDisplay(holder, viewWidth, viewHeight);
             return;
         }
+        if (containerResizeSuspended) {
+            keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
+            return;
+        }
         boolean targetDualMainLayout = callbacks.isDualMainLayout();
         boolean leavingDualMainLayout = displayUsesDualMainLayout
                 && !targetDualMainLayout;
@@ -3617,6 +3715,14 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      * symptom). The active main keeps its own frame because its resident app reflows on resize.
      */
     private Rect resolveReferenceRectForSlot() {
+        if (floatingMode) {
+            int width = surfaceView.getWidth();
+            int height = surfaceView.getHeight();
+            if (width > 0 && height > 0) {
+                return new Rect(0, 0, width, height);
+            }
+            return getReferenceRenderRect();
+        }
         int activeMainSlot = callbacks.activeMainSlot();
         boolean isActiveMain = activeMainSlot >= 0 && activeMainSlot == slot;
         if (!isActiveMain) {
@@ -3629,7 +3735,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private Rect resolveOwnAspectRect() {
-        if (!callbacks.isMainPaneSlot(slot) || embeddedSlotClosing[slot]) {
+        if ((!floatingMode && !callbacks.isMainPaneSlot(slot)) || embeddedSlotClosing[slot]) {
             return null;
         }
         int viewWidth = surfaceView.getWidth();
@@ -3691,6 +3797,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         // rounded view size made main/side swaps oscillate by a few pixels and relaunch apps.
         int referenceWidth = Math.max(1, referenceRect.width());
         int referenceHeight = Math.max(1, referenceRect.height());
+        if (floatingMode) {
+            // Render the floating window 1:1 with its surface at the configured "设置dpi":
+            // text stays exactly full-screen sized while the window shows a smaller logical
+            // viewport and the hosted app reflows into it.
+            int[] floatingDimensions = VirtualDisplaySizePolicy.capLongEdge(
+                    referenceWidth, referenceHeight, getHostDisplayMaxLongEdge());
+            return new VirtualDisplaySpec(floatingDimensions[0], floatingDimensions[1],
+                    calculateFloatingDensityDpi());
+        }
         int virtualWidth = referenceWidth;
         int virtualHeight = referenceHeight;
         float qualityScale = calculateMinimumQualityScale(virtualWidth, virtualHeight);
@@ -3723,6 +3838,19 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         virtualWidth = cappedDimensions[0];
         virtualHeight = cappedDimensions[1];
         return new VirtualDisplaySpec(virtualWidth, virtualHeight, densityDpi);
+    }
+
+    /**
+     * Density for the floating window's virtual display: the configured "设置dpi", used
+     * as-is so the window never scales the hosted UI. Read on every bounds change, so a
+     * density change in the settings applies the next time the window resizes.
+     */
+    private int calculateFloatingDensityDpi() {
+        int referenceDensity = callbacks.configuredDisplayDensityDpi();
+        if (referenceDensity <= 0) {
+            referenceDensity = owner.getResources().getDisplayMetrics().densityDpi;
+        }
+        return VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(referenceDensity);
     }
 
     private int getHostDisplayMaxLongEdge() {
@@ -4160,7 +4288,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         ensureRootInputBridgeStarted();
         if (hasVirtualDisplay()) {
             syncLaunchRoutingSource();
-            if (callbacks.isMainPaneSlot(slot)) {
+            if (floatingMode || callbacks.isMainPaneSlot(slot)) {
                 ensureDisplayImeLocalPolicyAsync("ROOT authorization granted");
             }
             scheduleHostedTaskResolution("ROOT authorization granted");
@@ -4205,6 +4333,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void syncLaunchRoutingSource() {
+        if (floatingMode) {
+            return;
+        }
         boolean active = slot == callbacks.activeMainSlot()
                 && displayId > DEFAULT_DISPLAY_ID
                 && slot >= 0 && slot < MAX_WINDOWS

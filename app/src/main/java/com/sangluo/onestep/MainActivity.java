@@ -28,6 +28,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -128,6 +129,8 @@ import com.sangluo.onestep.ui.settings.AppSearchPickerDialog;
 import com.sangluo.onestep.ui.settings.SettingsPanelController;
 import com.sangluo.onestep.ui.settings.ShortcutKeyCapture;
 import com.sangluo.onestep.ui.tasks.TaskManagerDialog;
+import com.sangluo.onestep.ui.virtualwindow.VirtualDisplayContent;
+import com.sangluo.onestep.ui.virtualwindow.VirtualWindowController;
 import com.sangluo.onestep.ui.topbar.TopPanelController;
 import com.sangluo.onestep.ui.widget.AppShortcutView;
 import com.sangluo.onestep.ui.widget.FixedViewportFrameLayout;
@@ -219,6 +222,11 @@ public class MainActivity extends Activity {
     static WeakReference<MainActivity> defaultDisplayInstance =
             new WeakReference<>(null);
     private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2;
+    /** First of the consecutive slot indices owned by the Windows-style floating windows. */
+    static final int FLOATING_SLOT = MAX_WINDOWS;
+    private static final int FLOATING_SLOT_COUNT = OneStepSettings.MAX_FLOATING_WINDOWS;
+    /** Every per-slot array covers the layout slots plus every floating-window slot. */
+    private static final int SLOT_CAPACITY = MAX_WINDOWS + FLOATING_SLOT_COUNT;
     private static final int REQUEST_PICK_BACKGROUND = 42;
     private static final int REQUEST_EXPORT_LOG_STORAGE = 43;
     private static final int TOP_MEDIA_AREA_MIN_HEIGHT_DP = 116;
@@ -240,6 +248,16 @@ public class MainActivity extends Activity {
     private static final int MAIN_PANE_SWAP_ICON_HORIZONTAL_PADDING_DP = 10;
     private static final int MAIN_PANE_SWAP_ICON_VERTICAL_PADDING_DP = 12;
     private static final int MEDIA_ROOT_COMMAND_TIMEOUT_SECONDS = 8;
+    /** App opened by the floating-ball 记笔记 control. */
+    private static final String NOTE_APP_PACKAGE = "md.obsidian";
+    private static final String NOTE_APP_ACTIVITY = "md.obsidian.MainActivity";
+    /** OEM freeform windowing mode used by the 记笔记 floating window. */
+    private static final int NOTE_FLOATING_WINDOWING_MODE = 100;
+    /** 记笔记 floating window size and centre, as fractions of the target display. */
+    private static final float NOTE_WINDOW_WIDTH_RATIO = 0.36f;
+    private static final float NOTE_WINDOW_HEIGHT_RATIO = 0.92f;
+    private static final float NOTE_WINDOW_CENTER_X_RATIO = 0.5f;
+    private static final float NOTE_WINDOW_CENTER_Y_RATIO = 0.5f;
     private static final String TASK_STACK_LIST_COMMAND =
             "cmd activity stack list 2>/dev/null || am stack list";
     private static final long SCREENSHOT_SETTLE_DELAY_MS = 48L;
@@ -300,11 +318,11 @@ public class MainActivity extends Activity {
             "android.permission.ASSOCIATE_INPUT_DEVICE_TO_DISPLAY"
     };
 
-    private final LauncherApp[] windowApps = new LauncherApp[MAX_WINDOWS];
-    final OneStepWindowView[] windowViews = new OneStepWindowView[MAX_WINDOWS];
-    public static final EmbeddedAppHost[] embeddedHosts = new EmbeddedAppHost[MAX_WINDOWS];
-    private final int[] embeddedSyncGenerations = new int[MAX_WINDOWS];
-    private final boolean[] embeddedSlotClosing = new boolean[MAX_WINDOWS];
+    private final LauncherApp[] windowApps = new LauncherApp[SLOT_CAPACITY];
+    final OneStepWindowView[] windowViews = new OneStepWindowView[SLOT_CAPACITY];
+    public static final EmbeddedAppHost[] embeddedHosts = new EmbeddedAppHost[SLOT_CAPACITY];
+    private final int[] embeddedSyncGenerations = new int[SLOT_CAPACITY];
+    private final boolean[] embeddedSlotClosing = new boolean[SLOT_CAPACITY];
     private final List<AppShortcutView> shortcutViews = new ArrayList<>();
     private final Set<String> taskBackedAppInstances = new HashSet<>();
     private final List<Integer> sideSlotOrder = new ArrayList<>();
@@ -483,6 +501,12 @@ public class MainActivity extends Activity {
                 break;
             case BIND_DEVICE:
                 togglePeripheralBinding();
+                break;
+            case WINDOW_MAIN_SLOT:
+                openMainSlotAsFloating();
+                break;
+            case TOGGLE_NOTE:
+                toggleNoteWindow();
                 break;
         }
     }
@@ -735,8 +759,18 @@ public class MainActivity extends Activity {
                 }
 
                 @Override
+                public boolean movedPastSideFloatingThreshold(float dx, float dy) {
+                    return MainActivity.this.movedPastSideFloatingThreshold(dx, dy);
+                }
+
+                @Override
                 public void dismissSideWindow(int slot) {
                     MainActivity.this.dismissSideWindow(slot);
+                }
+
+                @Override
+                public void openSideWindowAsFloating(int slot) {
+                    MainActivity.this.openSideWindowAsFloating(slot);
                 }
 
                 @Override
@@ -832,6 +866,18 @@ public class MainActivity extends Activity {
                     MainActivity.this.swapWithMain(slot);
                 }
                 @Override public int dp(float value) { return MainActivity.this.dp(value); }
+                @Override public int configuredDisplayDensityDpi() {
+                    // "设置dpi" is the HDMI/extended-screen layout density: use it as the
+                    // reference only while OneStep itself runs on that display.
+                    Integer hdmiDisplayId =
+                            ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
+                    if (hdmiDisplayId != null && hdmiDensity > 0
+                            && getWindowManager().getDefaultDisplay().getDisplayId()
+                            == hdmiDisplayId) {
+                        return hdmiDensity;
+                    }
+                    return getResources().getDisplayMetrics().densityDpi;
+                }
                 @Override public Set<String> recordedSensorUidOverrides() {
                     return getRecordedSensorUidOverrides();
                 }
@@ -892,6 +938,12 @@ public class MainActivity extends Activity {
     private FrameLayout workspace;
     private View screenContainerBackground;
     private FrameLayout rootContainer;
+    private final VirtualWindowController[] floatingWindowControllers =
+            new VirtualWindowController[FLOATING_SLOT_COUNT];
+    /** How many floating windows are currently on screen (0 means side input is needed). */
+    private int visibleFloatingWindows;
+    /** Floating-window slot the user last interacted with; Back-key target. */
+    private int focusedFloatingSlot = -1;
     private FrameLayout topChromeContainer;
     private LinearLayout topChromeContent;
     private FrameLayout topAppStripRoot;
@@ -2181,7 +2233,10 @@ public class MainActivity extends Activity {
             persistentRootShell.run(cmd);
         }else{
             for(EmbeddedAppHost embeddedHost : embeddedHosts){
-                RootVirtualDisplayHost rootVirtualDisplayHost = (RootVirtualDisplayHost)embeddedHost;
+                if (!(embeddedHost instanceof RootVirtualDisplayHost)) {
+                    continue;
+                }
+                RootVirtualDisplayHost rootVirtualDisplayHost = (RootVirtualDisplayHost) embeddedHost;
                 int displayId = rootVirtualDisplayHost.getDisplayId();
                 rootVirtualDisplayHost.requestSensorLandscapeRotationAsync(targetRotation, "physical device landscape changed");
             }
@@ -2721,6 +2776,15 @@ public class MainActivity extends Activity {
             return;
         }
         releaseDirectBootBridgePrewarmHost();
+        for (int i = 0; i < floatingWindowControllers.length; i++) {
+            VirtualWindowController controller = floatingWindowControllers[i];
+            if (controller != null) {
+                controller.release();
+                floatingWindowControllers[i] = null;
+            }
+        }
+        visibleFloatingWindows = 0;
+        focusedFloatingSlot = -1;
         if (imageDragSessionController != null) {
             imageDragSessionController.cancel();
             imageDragSessionController = null;
@@ -3578,6 +3642,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean isWindowSlotEnabled(int slot) {
+        if (isFloatingWindowSlot(slot)) {
+            return true;
+        }
         if (isMainPaneSlot(slot)) {
             return true;
         }
@@ -8239,6 +8306,9 @@ public class MainActivity extends Activity {
         if (handleOverlayBack()) {
             return;
         }
+        if (sendBackToFloatingWindow()) {
+            return;
+        }
         if (sendBackToActiveMainHost()) {
             return;
         }
@@ -8691,6 +8761,11 @@ public class MainActivity extends Activity {
 
     private void dismissAppWindow(int slot, boolean allowMainPane, boolean backgroundOnly,
                                   Runnable completion) {
+        dismissAppWindow(slot, allowMainPane, backgroundOnly, false, completion);
+    }
+
+    private void dismissAppWindow(int slot, boolean allowMainPane, boolean backgroundOnly,
+                                  boolean keepProcess, Runnable completion) {
         if (slot < 0 || slot >= MAX_WINDOWS || (!allowMainPane && isMainPaneSlot(slot))
                 || (windowApps[slot] == null && !isInternalSettingsSlot(slot)
                 && !isDesktopHomeSlot(slot))
@@ -8731,7 +8806,7 @@ public class MainActivity extends Activity {
         }
         animator.start();
         closeDismissedSlot(slot, dismissedApp, dismissedHost, windowView,
-                dismissStartedUptime, allowMainPane, backgroundOnly, completion);
+                dismissStartedUptime, allowMainPane, backgroundOnly, keepProcess, completion);
     }
 
     private void dismissInternalSettingsSideWindow(int slot) {
@@ -8791,7 +8866,8 @@ public class MainActivity extends Activity {
     private void closeDismissedSlot(int slot, LauncherApp dismissedApp,
                                     EmbeddedAppHost dismissedHost, OneStepWindowView windowView,
                                     long dismissStartedUptime, boolean allowMainPane,
-                                    boolean backgroundOnly, Runnable completion) {
+                                    boolean backgroundOnly, boolean keepProcess,
+                                    Runnable completion) {
         Runnable onClosed = () -> finishDismissedSlotAfterAnimation(slot, dismissedApp,
                 dismissedHost, windowView, dismissStartedUptime, allowMainPane, completion);
         if (dismissedHost == null) {
@@ -8809,7 +8885,12 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            dismissedHost.closeApp(dismissedApp, onClosed);
+            if (keepProcess && dismissedHost instanceof RootVirtualDisplayHost) {
+                ((RootVirtualDisplayHost) dismissedHost)
+                        .closeAppKeepingProcess(dismissedApp, onClosed);
+            } else {
+                dismissedHost.closeApp(dismissedApp, onClosed);
+            }
         } catch (RuntimeException e) {
             Log.w(TAG, "Close dismissed app failed for slot " + slot + ": "
                     + e.getClass().getSimpleName());
@@ -10335,6 +10416,14 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onTakeNote() {
+                if (showFloatingApp(NOTE_APP_PACKAGE, true)) {
+                    return;
+                }
+                openNoteAppFloatingWindow();
+            }
+
+            @Override
             public boolean hasNotificationAccess() {
                 return MediaNotificationListenerService.isAccessGranted(MainActivity.this);
             }
@@ -10442,6 +10531,472 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    /** Lazily builds the controller that owns one floating-window slot. */
+    private VirtualWindowController controllerForFloatingSlot(int slot) {
+        int index = slot - FLOATING_SLOT;
+        if (index < 0 || index >= FLOATING_SLOT_COUNT) {
+            return null;
+        }
+        if (floatingWindowControllers[index] == null) {
+            floatingWindowControllers[index] = new VirtualWindowController(
+                    new VirtualWindowController.Host() {
+                        @Override
+                        public Context context() {
+                            return MainActivity.this;
+                        }
+
+                        @Override
+                        public WindowManager windowManager() {
+                            return getWindowManager();
+                        }
+
+                        @Override
+                        public android.os.IBinder windowToken() {
+                            View decor = getWindow().getDecorView();
+                            return decor == null ? null : decor.getWindowToken();
+                        }
+
+                        @Override
+                        public int areaWidth() {
+                            return getResources().getDisplayMetrics().widthPixels;
+                        }
+
+                        @Override
+                        public int areaHeight() {
+                            return getResources().getDisplayMetrics().heightPixels;
+                        }
+
+                        @Override
+                        public int displayId() {
+                            return getActivityDisplayId();
+                        }
+
+                        @Override
+                        public OneStepSettingsStore settingsStore() {
+                            return settingsStore;
+                        }
+
+                        @Override
+                        public LauncherAppRepository launcherAppRepository() {
+                            return launcherAppRepository;
+                        }
+
+                        @Override
+                        public int dp(float value) {
+                            return MainActivity.this.dp(value);
+                        }
+
+                        @Override
+                        public void onWindowVisibilityChanged(boolean visible) {
+                            if (visible) {
+                                visibleFloatingWindows++;
+                                suspendWindowInputRouting();
+                            } else {
+                                visibleFloatingWindows =
+                                        Math.max(0, visibleFloatingWindows - 1);
+                                if (visibleFloatingWindows == 0) {
+                                    scheduleSideInputProtectionSync();
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onWindowFocused() {
+                            focusedFloatingSlot = slot;
+                        }
+
+                        @Override
+                        public void onOpenFailed(String packageName, String reason) {
+                            Log.w(TAG, "Virtual window unavailable for " + packageName
+                                    + ": " + reason);
+                        }
+
+                        @Override
+                        public void onMoveToSideSlot(String packageName) {
+                            placeFloatingWindowInSideSlot(packageName);
+                        }
+                    },
+                    (context, app, restartApp) -> {
+                        windowApps[slot] = app;
+                        embeddedSyncGenerations[slot] = 0;
+                        embeddedSlotClosing[slot] = false;
+                        RootVirtualDisplayHost floatingHost = new RootVirtualDisplayHost(
+                                MainActivity.this, context, slot,
+                                rootVirtualDisplayCallbacks, false, true, restartApp);
+                        embeddedHosts[slot] = floatingHost;
+                        return new VirtualDisplayContent(floatingHost, () -> {
+                            windowApps[slot] = null;
+                            embeddedHosts[slot] = null;
+                        });
+                    });
+        }
+        return floatingWindowControllers[index];
+    }
+
+    /** Slot index backing the i-th Windows-style floating window. */
+    static int floatingSlotAt(int index) {
+        return FLOATING_SLOT + index;
+    }
+
+    private static boolean isFloatingWindowSlot(int slot) {
+        return slot >= FLOATING_SLOT && slot < FLOATING_SLOT + FLOATING_SLOT_COUNT;
+    }
+
+    /** The open floating window that already runs the app, if any. */
+    private VirtualWindowController findFloatingWindow(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return null;
+        }
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null && controller.isShowing()
+                    && packageName.equals(controller.currentPackage())) {
+                return controller;
+            }
+        }
+        return null;
+    }
+
+    /** Slot backing the open floating window that runs the app, or -1. */
+    private int findFloatingWindowSlot(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return -1;
+        }
+        for (int i = 0; i < floatingWindowControllers.length; i++) {
+            VirtualWindowController controller = floatingWindowControllers[i];
+            if (controller != null && controller.isShowing()
+                    && packageName.equals(controller.currentPackage())) {
+                return floatingSlotAt(i);
+            }
+        }
+        return -1;
+    }
+
+    private int findFreeFloatingWindowSlot() {
+        for (int i = 0; i < floatingWindowControllers.length; i++) {
+            VirtualWindowController controller = floatingWindowControllers[i];
+            if (controller == null || !controller.isShowing()) {
+                return floatingSlotAt(i);
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Opens the app in a Windows-style floating window: reuses the window that already
+     * runs it, otherwise takes a free floating slot. One window per app.
+     */
+    private boolean showFloatingApp(String packageName, boolean restartApp) {
+        if (activityDestroyed || TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        VirtualWindowController existing = findFloatingWindow(packageName);
+        if (existing != null) {
+            return existing.showApp(packageName, restartApp);
+        }
+        int slot = findFreeFloatingWindowSlot();
+        if (slot < 0) {
+            OneStepToast.makeText(this,
+                    "最多同时打开 " + FLOATING_SLOT_COUNT + " 个浮窗",
+                    Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        VirtualWindowController controller = controllerForFloatingSlot(slot);
+        return controller != null && controller.showApp(packageName, restartApp);
+    }
+
+    /** Routes Back to the last-touched floating window, then to any other one. */
+    private boolean sendBackToFloatingWindow() {
+        VirtualWindowController focused = null;
+        int focusedIndex = focusedFloatingSlot - FLOATING_SLOT;
+        if (focusedIndex >= 0 && focusedIndex < floatingWindowControllers.length) {
+            focused = floatingWindowControllers[focusedIndex];
+        }
+        if (focused != null && focused.isShowing() && !focused.isMinimized()
+                && focused.sendBackToHostedApp()) {
+            return true;
+        }
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null && controller != focused && controller.isShowing()
+                    && !controller.isMinimized() && controller.sendBackToHostedApp()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Minimised floating-window action: hand the app over to an empty side slot. The
+     * hosted task is removed but the process is kept, so no force-stop is involved.
+     */
+    private void placeFloatingWindowInSideSlot(String packageName) {
+        if (activityDestroyed) {
+            return;
+        }
+        VirtualWindowController controller = findFloatingWindow(packageName);
+        if (controller == null) {
+            return;
+        }
+        int floatingSlot = findFloatingWindowSlot(packageName);
+        LauncherApp app = floatingSlot >= 0 ? windowApps[floatingSlot] : null;
+        if (app == null && launcherAppRepository != null) {
+            app = launcherAppRepository.loadLauncherApp(packageName);
+        }
+        int slot = findEmptySideSlot();
+        if (app == null || slot < 0) {
+            OneStepToast.makeText(this, "没有空闲的侧边窗口", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final LauncherApp targetApp = app;
+        final int targetSlot = slot;
+        controller.closeWindowForMove(() -> {
+            if (activityDestroyed) {
+                return;
+            }
+            startAppInSlot(targetSlot, targetApp);
+            applyWindowLayout(false);
+            scheduleHostedDisplayFocus("floating window moved to side slot");
+        });
+    }
+
+    /** Swipe opposite to the dismiss direction on a side window. */
+    private boolean movedPastSideFloatingThreshold(float dx, float dy) {
+        int threshold = dp(SIDE_DISMISS_DISTANCE_DP);
+        if (verticalWindowLayout) {
+            return dy < 0 && Math.abs(dy) >= threshold && Math.abs(dy) > Math.abs(dx) * 0.85f;
+        }
+        int direction = -getSideDismissDirection();
+        return dx * direction > 0 && Math.abs(dx) >= threshold
+                && Math.abs(dx) > Math.abs(dy) * 0.85f;
+    }
+
+    /**
+     * Opposing swipe on a side window: release the slot and re-open its app in the
+     * Windows-style floating window. The hosted task is removed, the process is kept.
+     */
+    private void openSideWindowAsFloating(int slot) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || isMainPaneSlot(slot)
+                || embeddedSlotClosing[slot]) {
+            return;
+        }
+        LauncherApp app = windowApps[slot];
+        if (app == null || isDesktopHomeSlot(slot) || isInternalSettingsSlot(slot)
+                || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
+            return;
+        }
+        dismissAppWindow(slot, false, false, true, () -> {
+            if (activityDestroyed) {
+                return;
+            }
+            if (!showFloatingApp(app.packageName, false)) {
+                int fallbackSlot = findEmptySideSlot();
+                if (fallbackSlot >= 0) {
+                    startAppInSlot(fallbackSlot, app);
+                }
+            }
+        });
+    }
+
+    /**
+     * Shortcut 右Ctrl+W: hand the main slot's app over to the Windows-style floating
+     * window. The hosted task is removed (process kept) and the slot is released.
+     */
+    private void openMainSlotAsFloating() {
+        final int slot = activeMainSlot;
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]
+                || isDisplayedMainDesktopSlot(slot) || isInternalSettingsSlot(slot)) {
+            OneStepToast.makeText(this, "主窗口没有可窗口化的应用",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LauncherApp app = windowApps[slot];
+        if (app == null || isSelectedBuiltInDesktop(app)
+                || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
+            OneStepToast.makeText(this, "主窗口没有可窗口化的应用",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        dismissAppWindow(slot, true, false, true, () -> {
+            if (activityDestroyed) {
+                return;
+            }
+            if (!showFloatingApp(app.packageName, false)) {
+                int fallbackSlot = findEmptySideSlot();
+                if (fallbackSlot >= 0) {
+                    startAppInSlot(fallbackSlot, app);
+                }
+            }
+            placeDesktopAfterMainWindowized(slot);
+        });
+    }
+
+    /**
+     * After the main slot's app moved into the floating window, the freed slot becomes
+     * a side slot and a slot that already runs the built-in desktop is swapped into the
+     * main pane. When no slot holds the desktop, it is started in the freed slot.
+     */
+    private void placeDesktopAfterMainWindowized(int freedSlot) {
+        if (activityDestroyed || freedSlot < 0 || freedSlot >= MAX_WINDOWS
+                || windowApps[freedSlot] != null || embeddedSlotClosing[freedSlot]) {
+            return;
+        }
+        int desktopSlot = findDesktopAppSlot();
+        if (desktopSlot >= 0 && desktopSlot != freedSlot) {
+            mainSlotSwitchKeepSideEdge = true;
+            switchMainSlot(desktopSlot, true);
+            return;
+        }
+        ensureDesktopAfterKill(freedSlot);
+    }
+
+    /** True when the app is the built-in desktop chosen in the OneStep settings. */
+    private boolean isSelectedBuiltInDesktop(LauncherApp app) {
+        return !oneStepDesktopSelected && builtInDesktopApp != null
+                && builtInDesktopApp.isSameInstance(app);
+    }
+
+    /**
+     * Shortcut 右Ctrl+Enter: opens the note window, or toggles it between the full window
+     * and the minimised edge chip.
+     */
+    private void toggleNoteWindow() {
+        if (activityDestroyed) {
+            return;
+        }
+        VirtualWindowController controller = findFloatingWindow(NOTE_APP_PACKAGE);
+        if (controller != null) {
+            if (controller.isMinimized()) {
+                controller.restoreFromMinimized();
+            } else {
+                controller.minimize();
+            }
+            return;
+        }
+        if (showFloatingApp(NOTE_APP_PACKAGE, true)) {
+            return;
+        }
+        openNoteAppFloatingWindow();
+    }
+
+    /**
+     * Floating-ball 记笔记: starts the note app as a freeform window on the HDMI
+     * display, mirroring {@code am start ... --windowingMode 100} from a shell.
+     */
+    private void openNoteAppFloatingWindow() {
+        if (activityDestroyed || exitOneStepPending) {
+            return;
+        }
+        ComponentName launchComponent = resolveNoteAppComponent();
+        if (launchComponent == null) {
+            OneStepToast.makeText(this, "未安装 Obsidian，无法记笔记",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Integer hdmiDisplayId = ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
+        int displayId = hdmiDisplayId != null ? hdmiDisplayId : Display.DEFAULT_DISPLAY;
+        if (launchNoteAppWithBounds(launchComponent, displayId,
+                resolveNoteWindowBounds(displayId))) {
+            return;
+        }
+        // Fall back to the shell launch: the OEM freeform window then gets its
+        // default size instead of the configured bounds.
+        String command = "am start -W -n " + launchComponent.flattenToShortString()
+                + " -c android.intent.category.LAUNCHER"
+                + " -a android.intent.action.MAIN"
+                + " -p " + NOTE_APP_PACKAGE
+                + " -f 0x10000000"
+                + " --display " + displayId
+                + " --windowingMode " + NOTE_FLOATING_WINDOWING_MODE;
+        mediaRootExecutor.execute(() -> {
+            ShellCommandResult result = runMainPrivilegedCommand(
+                    command, "open note app floating window", false);
+            if (!result.isSuccess()) {
+                // The persistent su shell can be mid-restart (or have just exited)
+                // when the control is tapped; am start is idempotent, so retry once.
+                result = runMainPrivilegedCommand(
+                        command, "retry open note app floating window", true);
+            }
+            if (result.isSuccess()) {
+                return;
+            }
+            int exitCode = result.exitCode;
+            mainHandler.post(() -> {
+                if (!activityDestroyed) {
+                    Log.w(TAG, "open note app floating window failed: exit=" + exitCode);
+                    OneStepToast.makeText(MainActivity.this, "打开 Obsidian 浮窗失败",
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    /** 记笔记 window bounds in display pixels, derived from the configured ratios. */
+    private Rect resolveNoteWindowBounds(int displayId) {
+        Display display = ExtDisplayUtil.getDisplayObj(getApplicationContext(), displayId);
+        Point size = new Point();
+        if (display != null) {
+            display.getRealSize(size);
+        }
+        if (size.x <= 0 || size.y <= 0) {
+            size.set(getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels);
+        }
+        int width = Math.max(1, Math.round(size.x * NOTE_WINDOW_WIDTH_RATIO));
+        int height = Math.max(1, Math.round(size.y * NOTE_WINDOW_HEIGHT_RATIO));
+        int left = Math.round(size.x * NOTE_WINDOW_CENTER_X_RATIO - width / 2f);
+        int top = Math.round(size.y * NOTE_WINDOW_CENTER_Y_RATIO - height / 2f);
+        left = Math.max(0, Math.min(size.x - width, left));
+        top = Math.max(0, Math.min(size.y - height, top));
+        return new Rect(left, top, left + width, top + height);
+    }
+
+    /**
+     * Launches the note app into a freeform window of the given bounds. Returns false
+     * when the platform refuses the hidden freeform windowing mode, in which case the
+     * caller falls back to the shell launch.
+     */
+    private boolean launchNoteAppWithBounds(ComponentName component, int displayId,
+                                            Rect bounds) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(component)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ActivityOptions options = ActivityOptions.makeBasic();
+            options.setLaunchDisplayId(displayId);
+            options.setLaunchBounds(bounds);
+            try {
+                java.lang.reflect.Method setWindowingMode = ActivityOptions.class
+                        .getMethod("setLaunchWindowingMode", int.class);
+                setWindowingMode.invoke(options, NOTE_FLOATING_WINDOWING_MODE);
+            } catch (ReflectiveOperationException | SecurityException e) {
+                Log.w(TAG, "Freeform windowing mode unavailable for note launch", e);
+                return false;
+            }
+            startActivity(intent, options.toBundle());
+            Log.i(TAG, "Note floating window launched: display=" + displayId
+                    + " bounds=" + bounds.toShortString());
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "In-app note launch rejected, falling back to shell", e);
+            return false;
+        }
+    }
+
+    /** Obsidian's launcher component, or null when the app is not installed. */
+    private ComponentName resolveNoteAppComponent() {
+        PackageManager packageManager = getPackageManager();
+        try {
+            packageManager.getApplicationInfo(
+                    NOTE_APP_PACKAGE, PackageManager.MATCH_DISABLED_COMPONENTS);
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return null;
+        }
+        Intent launchIntent = packageManager.getLaunchIntentForPackage(NOTE_APP_PACKAGE);
+        ComponentName component = launchIntent == null ? null : launchIntent.getComponent();
+        return component != null
+                ? component : new ComponentName(NOTE_APP_PACKAGE, NOTE_APP_ACTIVITY);
     }
 
     private List<TaskManagerDialog.Entry> resolveRunningTaskEntries(

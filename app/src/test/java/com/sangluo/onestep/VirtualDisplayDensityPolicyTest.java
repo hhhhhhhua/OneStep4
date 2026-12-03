@@ -45,6 +45,17 @@ public class VirtualDisplayDensityPolicyTest {
     }
 
     @Test
+    public void floatingWindowKeepsConfiguredDensity() {
+        assertEquals(380, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(380));
+    }
+
+    @Test
+    public void floatingWindowDensityNeverDropsBelowMinimum() {
+        assertEquals(72, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(0));
+        assertEquals(72, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(40));
+    }
+
+    @Test
     public void landscapeTabletExpandsPixelsWithoutChangingDensity() {
         float scale = VirtualDisplayDensityPolicy.calculateTabletPixelScale(
                 1921, 1128, 300, true);
