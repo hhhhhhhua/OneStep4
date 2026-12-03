@@ -481,13 +481,26 @@ public final class FloatingBallController {
      * Only done while idle, since removing the window would cancel an active gesture.</p>
      */
     public void raise() {
-        if (!attached || ball == null || !ballWindowAttached || ballUsesSystemOverlay
-                || state != State.IDLE || suppressed || notificationPanelShown
-                || !callbacks.isEnabled()) {
+        raise(false);
+    }
+
+    /**
+     * Re-attaches the ball so it sorts above windows added later, such as the floating
+     * windows. System-alert overlays are re-added too: same-uid overlays are stacked by
+     * insertion order, so re-adding is what puts the ball back on top.
+     *
+     * @param force skip the idle/throttle guards when a window just appeared above the ball
+     */
+    public void raise(boolean force) {
+        if (!attached || ball == null || !ballWindowAttached
+                || suppressed || notificationPanelShown || !callbacks.isEnabled()) {
+            return;
+        }
+        if (state != State.IDLE && state != State.LOCKED) {
             return;
         }
         long now = SystemClock.uptimeMillis();
-        if (now - lastRaiseUptime < RAISE_THROTTLE_MS) {
+        if (!force && now - lastRaiseUptime < RAISE_THROTTLE_MS) {
             return;
         }
         lastRaiseUptime = now;

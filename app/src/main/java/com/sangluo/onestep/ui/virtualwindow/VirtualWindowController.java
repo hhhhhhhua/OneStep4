@@ -29,6 +29,8 @@ import com.sangluo.onestep.model.LauncherApp;
 public final class VirtualWindowController {
     private static final String TAG = "OneStep40";
     private static final long REAPPLY_RETRY_DELAY_MS = 32L;
+    /** Per-window positional offset applied to the default geometry (cascade). */
+    private static final float CASCADE_OFFSET_RATIO = 0.035f;
 
     public interface Host {
         Context context();
@@ -56,6 +58,23 @@ public final class VirtualWindowController {
 
         /** The user interacted with this window; it becomes the Back-key target. */
         default void onWindowFocused() {
+        }
+
+        /** True while this window is already the topmost floating window. */
+        default boolean isTopFloatingWindow() {
+            return false;
+        }
+
+        /** This window was re-attached so it now stacks above the other floating ones. */
+        default void onWindowRaised() {
+        }
+
+        /**
+         * Zero-based index of this window among the floating windows. Used to cascade
+         * the default position so freshly opened windows do not stack exactly.
+         */
+        default int floatingWindowIndex() {
+            return 0;
         }
 
         /** The content backend could not be created; the caller may fall back. */
@@ -256,6 +275,31 @@ public final class VirtualWindowController {
         closeWindow(false);
     }
 
+    /**
+     * Temporarily detaches the window while a full-screen OneStep page (screenshot
+     * editor, screen OCR) is on top: an application overlay would otherwise cover the
+     * page. The hosted app and its virtual display stay alive.
+     */
+    public void hideForHostedPage() {
+        VirtualWindowView view = windowView;
+        if (view == null || !windowAttached) {
+            return;
+        }
+        detachWindow(view);
+        host.onWindowVisibilityChanged(false);
+    }
+
+    /** Re-attaches a window detached by {@link #hideForHostedPage()}. */
+    public void showAfterHostedPage() {
+        if (windowView == null || windowAttached) {
+            return;
+        }
+        applyBounds();
+        if (windowAttached) {
+            host.onWindowVisibilityChanged(true);
+        }
+    }
+
     /** Sends Back into the hosted app; returns false when no window is open. */
     public boolean sendBackToHostedApp() {
         if (content == null) {
@@ -266,11 +310,38 @@ public final class VirtualWindowController {
     }
 
     /**
-     * Overlay windows cannot be re-stacked without recreating their surfaces, so this
-     * only records that the window was interacted with (Back-key target).
+     * Brings this overlay window above the other floating windows. Same-uid overlay
+     * windows are stacked by insertion order, so the view is detached and re-added.
+     * This runs when a touch gesture ends, never mid-gesture (re-adding the window
+     * would cancel it).
      */
     private void raise() {
         host.onWindowFocused();
+        if (windowView == null || windowParams == null || !windowAttached
+                || host.isTopFloatingWindow()) {
+            return;
+        }
+        WindowManager manager = host.windowManager();
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.removeViewImmediate(windowView);
+            windowAttached = false;
+            manager.addView(windowView, windowParams);
+            windowAttached = true;
+            host.onWindowRaised();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Raise virtual window failed: " + e.getClass().getSimpleName());
+            if (!windowAttached) {
+                try {
+                    manager.addView(windowView, windowParams);
+                    windowAttached = true;
+                    host.onWindowRaised();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------- windows
@@ -515,10 +586,17 @@ public final class VirtualWindowController {
                 : store.loadVirtualWindowState(host.displayId(), packageName);
         if (loaded == null) {
             loaded = new VirtualWindowState();
-            loaded.xRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_X_RATIO;
-            loaded.yRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_Y_RATIO;
             loaded.widthRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO;
             loaded.heightRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_HEIGHT_RATIO;
+            // Cascade by window index so several windows opened one after another stay
+            // individually reachable instead of landing on the exact same rect.
+            float shift = CASCADE_OFFSET_RATIO * Math.max(0, host.floatingWindowIndex());
+            loaded.xRatio = Math.min(
+                    OneStepSettings.VIRTUAL_WINDOW_DEFAULT_X_RATIO + shift,
+                    1f - loaded.widthRatio);
+            loaded.yRatio = Math.min(
+                    OneStepSettings.VIRTUAL_WINDOW_DEFAULT_Y_RATIO + shift,
+                    1f - loaded.heightRatio);
             return loaded;
         }
         if (loaded.minimized) {
@@ -551,6 +629,11 @@ public final class VirtualWindowController {
             new VirtualWindowView.Callbacks() {
                 @Override
                 public void onWindowTouched() {
+                    host.onWindowFocused();
+                }
+
+                @Override
+                public void onWindowTouchFinished() {
                     raise();
                 }
 

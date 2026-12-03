@@ -29,6 +29,9 @@ public final class VirtualWindowView extends FrameLayout {
     public interface Callbacks {
         void onWindowTouched();
 
+        /** The touch gesture ended; the controller may raise the window above others. */
+        void onWindowTouchFinished();
+
         void onDragBy(float dx, float dy);
 
         void onDragEnd();
@@ -68,6 +71,19 @@ public final class VirtualWindowView extends FrameLayout {
     private static final float CARD_RADIUS_DP = 14f;
 
     private final Callbacks callbacks;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            callbacks.onWindowTouched();
+        }
+        boolean handled = super.dispatchTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            callbacks.onWindowTouchFinished();
+        }
+        return handled;
+    }
     private final GradientDrawable cardBackground;
     private final GradientDrawable titleBarBackground;
     private final GradientDrawable contentBackground;

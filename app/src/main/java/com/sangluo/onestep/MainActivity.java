@@ -191,6 +191,7 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.canUseSideWindow
 import static com.sangluo.onestep.data.settings.OneStepSettings.isSupportedGridLayout;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeAllowedSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeCornerTriggerSensitivity;
+import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeFloatingWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeHdmiDensity;
 import static com.sangluo.onestep.data.settings.OneStepSettings.oneStepTriggerAreaSizeDp;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
@@ -944,6 +945,12 @@ public class MainActivity extends Activity {
     private int visibleFloatingWindows;
     /** Floating-window slot the user last interacted with; Back-key target. */
     private int focusedFloatingSlot = -1;
+    /** Floating-window slot currently stacked above the other floating windows. */
+    private int topFloatingSlot = -1;
+    /** True while floating windows are detached for the ColorOS screen-OCR page. */
+    private boolean floatingWindowsLoweredForOcr;
+    /** True between requesting OCR and its page closing, before windows are lowered. */
+    private boolean screenOcrTriggerPending;
     private FrameLayout topChromeContainer;
     private LinearLayout topChromeContent;
     private FrameLayout topAppStripRoot;
@@ -1023,6 +1030,8 @@ public class MainActivity extends Activity {
     // this uptime deadline, no promotion is allowed to move the side strip to the
     // opposite screen edge. Sized to cover the dismiss animation + takeover.
     private static final long KILL_KEEP_EDGE_WINDOW_MS = 1200L;
+    /** Lets the ColorOS sidebar snapshot the screen (with floating windows) before hiding. */
+    private static final long OCR_PAGE_HIDE_DELAY_MS = 700L;
     private long edgeKillKeepEdgeUntilUptime;
     private HostedDisplayRotationController hostedDisplayRotationController;
     private boolean mainOnLeft = true;
@@ -1076,6 +1085,7 @@ public class MainActivity extends Activity {
     private boolean statusBarSpacingEnabled;
     private boolean verticalWindowLayout;
     private int sideWindowCount = DEFAULT_SIDE_WINDOWS;
+    private int floatingWindowCount = OneStepSettings.DEFAULT_FLOATING_WINDOWS;
     private int topNavVerticalMarginScalePct = TOP_NAV_VERTICAL_MARGIN_SCALE_DEFAULT;
     private int oneStepTriggerAreaScalePct = ONE_STEP_TRIGGER_AREA_SCALE_DEFAULT;
     private int cornerTriggerSensitivityPct = CORNER_TRIGGER_SENSITIVITY_DEFAULT;
@@ -1846,6 +1856,7 @@ public class MainActivity extends Activity {
     private void resumeFullHome() {
         boolean returningToForeground = !activityResumed;
         activityResumed = true;
+        restoreFloatingWindowsAfterOcrPage();
         startRunningTaskMonitoring();
         suppressEmbeddedStarts = false;
         if (returningToForeground && systemUiController != null) {
@@ -2165,6 +2176,12 @@ public class MainActivity extends Activity {
         }
         cancelScheduledHostedDisplayFocus();
         activityResumed = false;
+        // The OCR result page is an activity above OneStep and pauses us. Give the
+        // sidebar service a moment to grab its screen snapshot first (the floating
+        // windows must be part of the recognized text), then hide them from the page.
+        if (screenOcrTriggerPending) {
+            mainHandler.postDelayed(screenOcrPageHideRunnable, OCR_PAGE_HIDE_DELAY_MS);
+        }
         stopRunningTaskMonitoring();
         pauseMediaMonitoring();
         if (floatingBallController != null) {
@@ -2363,6 +2380,14 @@ public class MainActivity extends Activity {
     private void handleSystemTaskEvent(
             int event, int displayId, int taskId, String packageName, String componentName) {
         requestRunningTaskStatusRefresh();
+        if (event == RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
+                && displayId == getActivityDisplayId()) {
+            if (isScreenOcrPagePackage(packageName)) {
+                lowerFloatingWindowsForOcrPage();
+            } else {
+                restoreFloatingWindowsAfterOcrPage();
+            }
+        }
         promotePendingImageShareIfReady(
                 event, displayId, packageName, componentName);
         if (activityDestroyed || activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS) {
@@ -2785,6 +2810,7 @@ public class MainActivity extends Activity {
         }
         visibleFloatingWindows = 0;
         focusedFloatingSlot = -1;
+        topFloatingSlot = -1;
         if (imageDragSessionController != null) {
             imageDragSessionController.cancel();
             imageDragSessionController = null;
@@ -4915,6 +4941,7 @@ public class MainActivity extends Activity {
         statusBarSpacingEnabled = settings.statusBarSpacingEnabled;
         verticalWindowLayout = settings.verticalWindowLayout;
         sideWindowCount = settings.sideWindowCount;
+        floatingWindowCount = Math.min(settings.floatingWindowCount, FLOATING_SLOT_COUNT);
         topNavVerticalMarginScalePct = settings.topNavVerticalMarginScalePct;
         oneStepTriggerAreaScalePct = settings.oneStepTriggerAreaScalePct;
         cornerTriggerSensitivityPct = settings.cornerTriggerSensitivityPct;
@@ -5377,6 +5404,7 @@ public class MainActivity extends Activity {
             @Override public boolean logRecordingEnabled() { return logRecordingEnabled; }
             @Override public int hdmiDensity() { return hdmiDensity; }
             @Override public int sideWindowCount() { return sideWindowCount; }
+            @Override public int floatingWindowCount() { return floatingWindowCount; }
             @Override public List<LauncherApp> topAppCandidates() {
                 return new ArrayList<>(orderedTopAppCandidates);
             }
@@ -5467,6 +5495,9 @@ public class MainActivity extends Activity {
             }
             @Override public void saveSideWindowCount(int count) {
                 MainActivity.this.saveSideWindowCount(count);
+            }
+            @Override public void saveFloatingWindowCount(int count) {
+                MainActivity.this.saveFloatingWindowCount(count);
             }
             @Override public void exportSessionLog() {
                 MainActivity.this.exportSessionLog();
@@ -6193,6 +6224,33 @@ public class MainActivity extends Activity {
         sessionLogRecorder = null;
         if (recorder != null) {
             recorder.close();
+        }
+    }
+
+    private void saveFloatingWindowCount(int count) {
+        int sanitized = sanitizeFloatingWindowCount(count);
+        if (!OneStepSettings.canUseFloatingWindowCount(sanitized)) {
+            OneStepToast.makeText(this, "不支持该浮窗数量",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (sanitized == floatingWindowCount) {
+            return;
+        }
+        floatingWindowCount = sanitized;
+        settingsStore.saveFloatingWindowCount(sanitized);
+        updateSettingsPageViews();
+        closeFloatingWindowsBeyondLimit();
+    }
+
+    /** Closes windows whose slot index no longer fits the configured count. */
+    private void closeFloatingWindowsBeyondLimit() {
+        int limit = floatingWindowLimit();
+        for (int i = floatingWindowControllers.length - 1; i >= limit; i--) {
+            VirtualWindowController controller = floatingWindowControllers[i];
+            if (controller != null && controller.isShowing()) {
+                controller.closeWindow(true);
+            }
         }
     }
 
@@ -10592,10 +10650,16 @@ public class MainActivity extends Activity {
                         public void onWindowVisibilityChanged(boolean visible) {
                             if (visible) {
                                 visibleFloatingWindows++;
+                                topFloatingSlot = slot;
                                 suspendWindowInputRouting();
+                                // New windows are added above the ball; put the ball back.
+                                raiseFloatingBallAboveFloatingWindows(true);
                             } else {
                                 visibleFloatingWindows =
                                         Math.max(0, visibleFloatingWindows - 1);
+                                if (topFloatingSlot == slot) {
+                                    topFloatingSlot = -1;
+                                }
                                 if (visibleFloatingWindows == 0) {
                                     scheduleSideInputProtectionSync();
                                 }
@@ -10605,6 +10669,23 @@ public class MainActivity extends Activity {
                         @Override
                         public void onWindowFocused() {
                             focusedFloatingSlot = slot;
+                        }
+
+                        @Override
+                        public boolean isTopFloatingWindow() {
+                            return topFloatingSlot == slot;
+                        }
+
+                        @Override
+                        public void onWindowRaised() {
+                            topFloatingSlot = slot;
+                            focusedFloatingSlot = slot;
+                            raiseFloatingBallAboveFloatingWindows(true);
+                        }
+
+                        @Override
+                        public int floatingWindowIndex() {
+                            return slot - FLOATING_SLOT;
                         }
 
                         @Override
@@ -10673,8 +10754,14 @@ public class MainActivity extends Activity {
         return -1;
     }
 
+    /** Number of floating windows allowed right now (never above the slot capacity). */
+    private int floatingWindowLimit() {
+        return Math.max(1, Math.min(floatingWindowCount, FLOATING_SLOT_COUNT));
+    }
+
     private int findFreeFloatingWindowSlot() {
-        for (int i = 0; i < floatingWindowControllers.length; i++) {
+        int limit = floatingWindowLimit();
+        for (int i = 0; i < limit; i++) {
             VirtualWindowController controller = floatingWindowControllers[i];
             if (controller == null || !controller.isShowing()) {
                 return floatingSlotAt(i);
@@ -10698,13 +10785,83 @@ public class MainActivity extends Activity {
         int slot = findFreeFloatingWindowSlot();
         if (slot < 0) {
             OneStepToast.makeText(this,
-                    "最多同时打开 " + FLOATING_SLOT_COUNT + " 个浮窗",
+                    "最多同时打开 " + floatingWindowLimit() + " 个浮窗",
                     Toast.LENGTH_SHORT).show();
             return false;
         }
         VirtualWindowController controller = controllerForFloatingSlot(slot);
         return controller != null && controller.showApp(packageName, restartApp);
     }
+
+    /** Re-attaches the floating ball so it sorts above the floating windows. */
+    private void raiseFloatingBallAboveFloatingWindows(boolean force) {
+        if (floatingBallController != null) {
+            floatingBallController.raise(force);
+        }
+    }
+
+    private boolean hasShowingFloatingWindow() {
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null && controller.isShowing()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Full-screen OneStep pages (screenshot editor, screen OCR) are ordinary activity
+     * windows, so the floating windows' system overlays would sit above them. Detach
+     * the windows while such a page is up; the hosted apps keep running.
+     */
+    private void hideFloatingWindowsForHostedPage() {
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null) {
+                controller.hideForHostedPage();
+            }
+        }
+    }
+
+    private void showFloatingWindowsAfterHostedPage() {
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null) {
+                controller.showAfterHostedPage();
+            }
+        }
+    }
+
+    private static boolean isScreenOcrPagePackage(String packageName) {
+        return "com.coloros.colordirectservice".equals(packageName)
+                || "com.coloros.smartsidebar".equals(packageName);
+    }
+
+    private void lowerFloatingWindowsForOcrPage() {
+        if (floatingWindowsLoweredForOcr || !hasShowingFloatingWindow()) {
+            return;
+        }
+        floatingWindowsLoweredForOcr = true;
+        hideFloatingWindowsForHostedPage();
+    }
+
+    private void restoreFloatingWindowsAfterOcrPage() {
+        screenOcrTriggerPending = false;
+        mainHandler.removeCallbacks(screenOcrPageHideRunnable);
+        if (!floatingWindowsLoweredForOcr) {
+            return;
+        }
+        floatingWindowsLoweredForOcr = false;
+        showFloatingWindowsAfterHostedPage();
+    }
+
+    /**
+     * After OCR is requested the page opens shortly; OneStep pausing means it took over.
+     * Hiding here keeps the windows in the OCR capture but off the result page.
+     */
+    private final Runnable screenOcrPageHideRunnable = () -> {
+        if (screenOcrTriggerPending && !activityResumed) {
+            lowerFloatingWindowsForOcrPage();
+        }
+    };
 
     /** Routes Back to the last-touched floating window, then to any other one. */
     private boolean sendBackToFloatingWindow() {
@@ -11286,10 +11443,18 @@ public class MainActivity extends Activity {
 
     /** Fires the ColorOS smart-sidebar 识屏 service through the Shizuku user service. */
     private void triggerScreenOcr() {
+        // The OCR service captures the screen itself, so the floating windows must stay
+        // visible until the result page takes over. Hide them once OneStep pauses (the
+        // page is up by then) or when the OCR task moves to front.
+        screenOcrTriggerPending = true;
+        // Fallback only: the task-front event normally hides the windows right after the
+        // service has captured the screen, so the capture still contains them.
+        mainHandler.postDelayed(screenOcrPageHideRunnable, 2000L);
         new Thread(() -> {
             IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
             if (service == null) {
                 Log.w(TAG, "识屏：Shizuku 服务未连接");
+                mainHandler.post(() -> screenOcrTriggerPending = false);
                 return;
             }
             try {
@@ -11301,6 +11466,7 @@ public class MainActivity extends Activity {
                 Log.d(TAG, "识屏 exit=" + result.exitCode + " out=" + result.output);
             } catch (RemoteException e) {
                 Log.e(TAG, "识屏命令执行失败", e);
+                mainHandler.post(() -> screenOcrTriggerPending = false);
             }
         }, "onestep-screen-ocr").start();
     }
@@ -11369,6 +11535,8 @@ public class MainActivity extends Activity {
         if (floatingBallController != null) {
             floatingBallController.hideForScreenshot();
         }
+        // The floating windows stay on screen so the capture includes them; they are
+        // detached afterwards, before the editor page is shown.
         final Runnable capture = () -> {
             if (activityDestroyed) {
                 screenshotCaptureInFlight = false;
@@ -11403,6 +11571,9 @@ public class MainActivity extends Activity {
             restoreFloatingBallAfterScreenshot();
             return;
         }
+        // The bitmap already contains the floating windows; now get them out of the
+        // way of the full-screen editor page.
+        hideFloatingWindowsForHostedPage();
         screenshotEditorOpen = true;
         final long requestUptime = ScreenshotEditorActivity.start(
                 this, bitmap, displayId, mainSlotBounds, () -> {
@@ -11434,6 +11605,7 @@ public class MainActivity extends Activity {
         if (!activityDestroyed && floatingBallController != null) {
             floatingBallController.restoreAfterScreenshot();
         }
+        showFloatingWindowsAfterHostedPage();
     }
 
     private LauncherApp currentMainApp() {

@@ -4448,7 +4448,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private boolean shouldRunEmbeddedStart(int startEpoch) {
-        return callbacks.shouldRunEmbeddedStart(startEpoch);
+        // A floating window is an independent overlay. The main pane suspends embedded
+        // starts while it goes fullscreen/background, but that must not cancel a window
+        // the user opens explicitly (it used to make later floating windows fail with
+        // "启动已取消").
+        return floatingMode || callbacks.shouldRunEmbeddedStart(startEpoch);
     }
 
     private boolean isMainDisplaySlot(int targetSlot) {

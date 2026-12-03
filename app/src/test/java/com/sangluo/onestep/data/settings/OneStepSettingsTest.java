@@ -49,6 +49,25 @@ public class OneStepSettingsTest {
     }
 
     @Test
+    public void sanitizesFloatingWindowCount() {
+        assertEquals(OneStepSettings.MIN_FLOATING_WINDOWS,
+                OneStepSettings.sanitizeFloatingWindowCount(0));
+        assertEquals(OneStepSettings.MAX_FLOATING_WINDOWS,
+                OneStepSettings.sanitizeFloatingWindowCount(99));
+        assertEquals(OneStepSettings.DEFAULT_FLOATING_WINDOWS,
+                OneStepSettings.sanitizeFloatingWindowCount(
+                        OneStepSettings.DEFAULT_FLOATING_WINDOWS));
+        assertTrue(OneStepSettings.canUseFloatingWindowCount(
+                OneStepSettings.MIN_FLOATING_WINDOWS));
+        assertTrue(OneStepSettings.canUseFloatingWindowCount(
+                OneStepSettings.MAX_FLOATING_WINDOWS));
+        assertFalse(OneStepSettings.canUseFloatingWindowCount(
+                OneStepSettings.MIN_FLOATING_WINDOWS - 1));
+        assertFalse(OneStepSettings.canUseFloatingWindowCount(
+                OneStepSettings.MAX_FLOATING_WINDOWS + 1));
+    }
+
+    @Test
     public void restoresDefaultForInvalidSideWindowCount() {
         assertEquals(OneStepSettings.DEFAULT_SIDE_WINDOWS,
                 OneStepSettings.sanitizeAllowedSideWindowCount(-1));

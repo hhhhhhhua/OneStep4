@@ -13,8 +13,11 @@ public final class OneStepSettings {
     public static final int FLOATING_BALL_OPACITY_MIN = 20;
     public static final int FLOATING_BALL_OPACITY_MAX = 100;
     /** Windows-style floating window defaults. */
-    /** How many Windows-style floating windows can be open at the same time. */
-    public static final int MAX_FLOATING_WINDOWS = 3;
+    /** Range of the configurable number of simultaneous floating windows. */
+    public static final int MIN_FLOATING_WINDOWS = 1;
+    public static final int DEFAULT_FLOATING_WINDOWS = 3;
+    /** Capacity of the per-slot arrays: the configured count can never exceed this. */
+    public static final int MAX_FLOATING_WINDOWS = 6;
     public static final int VIRTUAL_WINDOW_TITLE_BAR_DP = 36;
     public static final int VIRTUAL_WINDOW_MIN_WIDTH_DP = 280;
     public static final int VIRTUAL_WINDOW_MIN_HEIGHT_DP = 200;
@@ -66,6 +69,7 @@ public final class OneStepSettings {
     public final boolean statusBarSpacingEnabled;
     public final boolean verticalWindowLayout;
     public final int sideWindowCount;
+    public final int floatingWindowCount;
     public final int topNavVerticalMarginScalePct;
     public final int oneStepTriggerAreaScalePct;
     public final int cornerTriggerSensitivityPct;
@@ -76,7 +80,7 @@ public final class OneStepSettings {
                            int topAppIconScalePct, int topAppStripSpacingScalePct,
                            int topAppStripVerticalPaddingScalePct, boolean topComponentsVisible,
                            boolean statusBarSpacingEnabled, boolean verticalWindowLayout,
-                           int sideWindowCount,
+                           int sideWindowCount, int floatingWindowCount,
                            int topNavVerticalMarginScalePct, int oneStepTriggerAreaScalePct,
                            int cornerTriggerSensitivityPct, boolean logRecordingEnabled,
                            int hdmiDensity) {
@@ -89,6 +93,7 @@ public final class OneStepSettings {
         this.statusBarSpacingEnabled = statusBarSpacingEnabled;
         this.verticalWindowLayout = verticalWindowLayout;
         this.sideWindowCount = sideWindowCount;
+        this.floatingWindowCount = sanitizeFloatingWindowCount(floatingWindowCount);
         this.topNavVerticalMarginScalePct = topNavVerticalMarginScalePct;
         this.oneStepTriggerAreaScalePct = oneStepTriggerAreaScalePct;
         this.cornerTriggerSensitivityPct = cornerTriggerSensitivityPct;
@@ -145,6 +150,14 @@ public final class OneStepSettings {
 
     public static int sanitizeHdmiDensity(int density) {
         return clamp(density, HDMI_DENSITY_MIN, HDMI_DENSITY_MAX);
+    }
+
+    public static int sanitizeFloatingWindowCount(int count) {
+        return clamp(count, MIN_FLOATING_WINDOWS, MAX_FLOATING_WINDOWS);
+    }
+
+    public static boolean canUseFloatingWindowCount(int count) {
+        return count >= MIN_FLOATING_WINDOWS && count <= MAX_FLOATING_WINDOWS;
     }
 
     public static int sanitizeSideWindowCount(int count) {
