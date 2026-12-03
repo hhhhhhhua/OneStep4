@@ -31,8 +31,12 @@ public final class FloatingBallOverlayView extends View {
         boolean onOverlayTouch(FloatingBallOverlayView view, MotionEvent event);
     }
 
-    private static final int SCRIM_COLOR = 0x66000000;
+    private static final int SCRIM_COLOR = 0x99000000;
     private static final int ITEM_BACKGROUND = 0xe61f2328;
+    /** Light coin behind ring apps so they stand apart from the workspace icons. */
+    private static final int APP_ITEM_BACKGROUND = 0xffeef0f3;
+    private static final int APP_ITEM_SHADOW = 0x66000000;
+    private static final int APP_ITEM_RIM = 0x26000000;
     private static final int ADD_BACKGROUND = 0xe62f7df6;
     private static final int SCREEN_OCR_BACKGROUND_LIGHT = 0xff4cc9b8;
     private static final int SCREEN_OCR_BACKGROUND_DARK = 0xff1c7a70;
@@ -56,6 +60,8 @@ public final class FloatingBallOverlayView extends View {
     private final Paint scrimPaint = new Paint();
     private final Paint itemBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint itemStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint itemShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint appItemRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -109,6 +115,11 @@ public final class FloatingBallOverlayView extends View {
         itemStrokePaint.setStyle(Paint.Style.STROKE);
         itemStrokePaint.setStrokeWidth(dp(1));
         itemStrokePaint.setColor(ITEM_STROKE);
+        itemShadowPaint.setStyle(Paint.Style.FILL);
+        itemShadowPaint.setColor(APP_ITEM_SHADOW);
+        appItemRimPaint.setStyle(Paint.Style.STROKE);
+        appItemRimPaint.setStrokeWidth(dp(1));
+        appItemRimPaint.setColor(APP_ITEM_RIM);
         highlightPaint.setStyle(Paint.Style.STROKE);
         highlightPaint.setStrokeWidth(dp(2));
         highlightPaint.setColor(HIGHLIGHT_STROKE);
@@ -308,7 +319,7 @@ public final class FloatingBallOverlayView extends View {
             return;
         }
         float eased = progress;
-        scrimPaint.setAlpha((int) (0x66 * eased));
+        scrimPaint.setAlpha((int) (Color.alpha(SCRIM_COLOR) * eased));
         canvas.drawRect(0, 0, getWidth(), getHeight(), scrimPaint);
 
         float radius = radiusPx * (0.6f + 0.4f * eased);
@@ -337,14 +348,20 @@ public final class FloatingBallOverlayView extends View {
     private void drawItem(Canvas canvas, FloatingBallItem item, int index,
                           float cx, float cy) {
         boolean highlightedItem = index == highlighted;
+        boolean appItem = item.kind == FloatingBallItem.Kind.OPENED_APP
+                || item.kind == FloatingBallItem.Kind.PINNED_APP;
         float baseRadius = item.kind == FloatingBallItem.Kind.SWITCH
                 ? itemRadiusPx * 0.82f : itemRadiusPx;
         float drawRadius = highlightedItem ? baseRadius * 1.12f : baseRadius;
 
+        if (appItem) {
+            canvas.drawCircle(cx, cy + dp(2), drawRadius, itemShadowPaint);
+        }
         itemBackgroundPaint.setColor(item.kind == FloatingBallItem.Kind.ADD
-                ? ADD_BACKGROUND : ITEM_BACKGROUND);
+                ? ADD_BACKGROUND : appItem ? APP_ITEM_BACKGROUND : ITEM_BACKGROUND);
         canvas.drawCircle(cx, cy, drawRadius, itemBackgroundPaint);
-        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        canvas.drawCircle(cx, cy, drawRadius,
+                appItem ? appItemRimPaint : itemStrokePaint);
         if (highlightedItem) {
             canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
         } else if (item.kind == FloatingBallItem.Kind.OPENED_APP && item.activeMain) {
@@ -372,7 +389,7 @@ public final class FloatingBallOverlayView extends View {
         if (icon == null) {
             return;
         }
-        int size = Math.round(radius * 1.16f);
+        int size = Math.round(radius * 1.3f);
         icon.setBounds(Math.round(cx - size / 2f), Math.round(cy - size / 2f),
                 Math.round(cx + size / 2f), Math.round(cy + size / 2f));
         icon.draw(canvas);
