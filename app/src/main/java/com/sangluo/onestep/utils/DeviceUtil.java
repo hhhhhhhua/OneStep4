@@ -67,7 +67,7 @@ public class DeviceUtil {
                 Log.d(TAG, "绑定设备：" + inputDevice.getName() + "到displayid: " + displayId + "成功");
             } catch (RemoteException e) {
                 Log.d(TAG, "绑定设备：" + inputDevice + "到displayid: " + displayId + "失败");
-                throw new RuntimeException(e);
+//                throw new RuntimeException(e);
             }
         }
     }
@@ -180,27 +180,23 @@ public class DeviceUtil {
     }
 
     public static List<InputDevice> getKeyboradDevices(IInputManager inputManager){
+        List<InputDevice> list = new ArrayList<>();
         try{
-            List<InputDevice> list = new ArrayList<>();
-            try {
-                int[] inputDeviceIds = inputManager.getInputDeviceIds();
+            int[] inputDeviceIds = inputManager.getInputDeviceIds();
 //                Log.d(TAG, "----------设备总数：" + inputDeviceIds.length);
-                for (int inputDeviceId : inputDeviceIds) {
-                    InputDevice inputDevice = inputManager.getInputDevice(inputDeviceId);
+            for (int inputDeviceId : inputDeviceIds) {
+                InputDevice inputDevice = inputManager.getInputDevice(inputDeviceId);
 //                    Log.d(TAG, "----------设备：" + inputDevice.toString());
-                    if (inputDevice.isExternal() && isKeyboardDevice(inputDevice)){
+                if (inputDevice.isExternal() && isKeyboardDevice(inputDevice)){
 //                        Log.d(TAG, "找到键盘：" + inputDevice.toString());
-                        list.add(inputDevice);
-                    }
+                    list.add(inputDevice);
                 }
-            } catch (RemoteException e) {
-                throw new RuntimeException(e);
             }
-            return list;
         }catch (Exception e){
             Log.e(TAG, "getKeyboradDevices失败：", e);
-            throw new RuntimeException(e);
+//            throw new RuntimeException(e);
         }
+        return list;
     }
 
     public static List<InputDevice> getMouseDevices(IInputManager inputManager){
@@ -216,7 +212,7 @@ public class DeviceUtil {
             }
         } catch (RemoteException e) {
             Log.e(TAG, "getMouseDevices失败：", e);
-            throw new RuntimeException(e);
+//            throw new RuntimeException(e);
         }
         return list;
     }

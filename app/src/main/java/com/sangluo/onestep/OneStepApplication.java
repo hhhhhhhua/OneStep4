@@ -3,6 +3,7 @@ package com.sangluo.onestep;
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Looper;
 import android.os.RemoteException;
 import android.os.UserManager;
 import android.util.Log;
@@ -78,9 +79,20 @@ public final class OneStepApplication extends Application {
                             "FATAL EXCEPTION: " + thread.getName(),
                             throwable);
 
-                    System.exit(0);
+                    // 只有主线程的未捕获异常才代表 UI 已经不可用，需要结束进程。
+                    // 外设绑定、焦点切换、显示器回收这类工作线程上的异常只记录并
+                    // 结束那一个线程：一个偶发失败不能把整个 OneStep（以及正在其中
+                    // 运行的其它应用）一起带走。
+                    if (isMainThread(thread)) {
+                        System.exit(0);
+                    }
                 }
         );
+    }
+
+    private static boolean isMainThread(Thread thread) {
+        Looper mainLooper = Looper.getMainLooper();
+        return mainLooper != null && thread == mainLooper.getThread();
     }
 
     private void cpFridaJsToDataDir() throws IOException {
