@@ -52,6 +52,19 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
                     });
             return;
         }
+        if (com.sangluo.onestep.xiaobu.ScreenTranslateDisplay.isTarget(lpparam.packageName)) {
+            Log.d(TAG, "Hooking screen translate display process");
+            XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam hook) {
+                            if (hook.thisObject instanceof Application) {
+                                com.sangluo.onestep.xiaobu.ScreenTranslateDisplay.install(
+                                        (Application) hook.thisObject);
+                            }
+                        }
+                    });
+            return;
+        }
         if (!lpparam.packageName.equals("android")) {
             return;
         }

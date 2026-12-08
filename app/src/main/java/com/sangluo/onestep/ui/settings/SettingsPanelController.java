@@ -466,10 +466,16 @@ public final class SettingsPanelController {
         boolean speechAssistOn = activity
                 .getSharedPreferences(CommonConstant.MODULE_PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(DisPlayStringConst.USE_SPEECH_ASSIST_SCREEN_CONST, false);
+        boolean xiaobuOn = activity
+                .getSharedPreferences(CommonConstant.MODULE_PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(DisPlayStringConst.USE_XIAOBU_SCREEN_CONST, false);
         final String command = "am force-stop com.coloros.colordirectservice"
                 + "; am force-stop com.heytap.speechassist"
+                + "; am force-stop com.coloros.translate"
                 + "; " + com.sangluo.onestep.speechassist.SpeechAssistSwitch
-                        .settingsCommand(speechAssistOn);
+                        .settingsCommand(speechAssistOn)
+                + "; " + com.sangluo.onestep.speechassist.SpeechAssistSwitch
+                        .xiaobuSettingsCommand(xiaobuOn);
         new Thread(() -> {
             boolean ok = false;
             try {

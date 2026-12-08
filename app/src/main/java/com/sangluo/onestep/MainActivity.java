@@ -254,6 +254,13 @@ public class MainActivity extends Activity {
     private static final String NOTE_APP_ACTIVITY = "md.obsidian.MainActivity";
     /** OEM freeform windowing mode used by the 记笔记 floating window. */
     private static final int NOTE_FLOATING_WINDOWING_MODE = 100;
+    /** 翻译 app hosting the full-screen translation service used by the 翻译 control. */
+    private static final String TRANSLATE_APP_PACKAGE = "com.coloros.translate";
+    private static final String TRANSLATE_APP_PACKAGE_ALT = "com.oplus.translate";
+    private static final String TRANSLATE_SERVICE_CLASS =
+            "com.coloros.translate.screen.ScreenTranslationService";
+    /** The service captures the display right after start; return the ball afterwards. */
+    private static final long TRANSLATE_BALL_RESTORE_DELAY_MS = 2000L;
     /** 记笔记 floating window size and centre, as fractions of the target display. */
     private static final float NOTE_WINDOW_WIDTH_RATIO = 0.36f;
     private static final float NOTE_WINDOW_HEIGHT_RATIO = 0.92f;
@@ -10482,6 +10489,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onTranslate() {
+                triggerScreenTranslate();
+            }
+
+            @Override
             public boolean hasNotificationAccess() {
                 return MediaNotificationListenerService.isAccessGranted(MainActivity.this);
             }
@@ -11469,6 +11481,67 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> screenOcrTriggerPending = false);
             }
         }, "onestep-screen-ocr").start();
+    }
+
+    /**
+     * Floating-ball 翻译: starts the full-screen translation service of the 翻译 app on
+     * OneStep's display. The LSPosed hooks pin the service's floating windows and its
+     * screen capture to the display hosting OneStep, so the translated overlay follows
+     * this screen instead of the default display.
+     */
+    private void triggerScreenTranslate() {
+        if (activityDestroyed) {
+            return;
+        }
+        final String component = resolveTranslateServiceComponent();
+        if (component == null) {
+            OneStepToast.makeText(this, "未安装翻译应用，无法翻译", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // The service captures the display immediately; take the ball out of the frame.
+        if (floatingBallController != null) {
+            floatingBallController.hideForScreenshot();
+        }
+        final String command = "am start-foreground-service -n " + component
+                + " -a oplus.intent.action.GLOBAL_TRANSLATION"
+                + " --es extra_from_package com.coloros.colordirectservice";
+        new Thread(() -> {
+            boolean started = false;
+            try {
+                IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
+                if (service != null) {
+                    ShellCommandResult result = service.run(command, 10);
+                    started = result.exitCode == 0;
+                    Log.d(TAG, "翻译 exit=" + result.exitCode + " out=" + result.output);
+                } else {
+                    Log.w(TAG, "翻译：Shizuku 服务未连接");
+                }
+            } catch (RemoteException e) {
+                Log.e(TAG, "翻译命令执行失败", e);
+            }
+            final boolean ok = started;
+            mainHandler.postDelayed(() -> {
+                if (floatingBallController != null) {
+                    floatingBallController.restoreAfterScreenshot();
+                }
+                if (!ok && !activityDestroyed) {
+                    OneStepToast.makeText(this, "启动翻译失败", Toast.LENGTH_SHORT).show();
+                }
+            }, TRANSLATE_BALL_RESTORE_DELAY_MS);
+        }, "onestep-screen-translate").start();
+    }
+
+    /** 翻译 app's screen-translation service component, or null when the app is absent. */
+    private String resolveTranslateServiceComponent() {
+        String[] packages = {TRANSLATE_APP_PACKAGE, TRANSLATE_APP_PACKAGE_ALT};
+        for (String packageName : packages) {
+            try {
+                getPackageManager().getPackageInfo(packageName, 0);
+                return packageName + "/" + TRANSLATE_SERVICE_CLASS;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     /**

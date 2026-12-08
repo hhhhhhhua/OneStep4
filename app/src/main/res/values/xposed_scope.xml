@@ -4,5 +4,6 @@
         <item>android</item>
         <item>com.coloros.colordirectservice</item>
         <item>com.heytap.speechassist</item>
+        <item>com.coloros.translate</item>
     </string-array>
 </resources>

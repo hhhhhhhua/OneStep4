@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
 
@@ -46,12 +47,19 @@ public final class SpeechAssistSystemHook {
             "startActivityUnchecked",
     };
     private static final long CONFIG_RETRY_MS = 2000L;
+    private static final String TRANSLATE_PACKAGE = "com.coloros.translate";
+    private static final String TRANSLATE_PACKAGE_ALT = "com.oplus.translate";
+    private static final String TRANSLATE_PANEL_ACTION =
+            "oplus.intent.action.GLOBAL_TRANSLATION_PANEL";
 
     private static volatile boolean installed;
     private static volatile boolean switchResolved;
     private static volatile long configAttemptAt;
     private static volatile boolean lastEnabled;
     private static volatile String lastSource = "unset";
+    private static volatile boolean xiaobuResolved;
+    private static volatile boolean lastXiaobuEnabled;
+    private static volatile long xiaobuAttemptAt;
     private static volatile boolean fieldsLogged;
 
     private SpeechAssistSystemHook() {
@@ -112,23 +120,17 @@ public final class SpeechAssistSystemHook {
         if (intent == null || optionsIndex < 0) {
             return;
         }
-        ComponentName component = intent.getComponent();
-        boolean candidate;
-        if (component != null) {
-            candidate = SpeechAssistDisplay.TARGET_PACKAGE.equals(component.getPackageName());
-        } else if (intent.getPackage() != null) {
-            candidate = SpeechAssistDisplay.TARGET_PACKAGE.equals(intent.getPackage());
-        } else {
-            candidate = isTargetIntent(intent);
-        }
-        if (!candidate) {
+        boolean translate = isTranslatePanelIntent(intent);
+        if (!translate && !isTargetIntent(intent)) {
             return;
         }
         Context context = systemContext();
-        boolean enabled = context != null && isEnabled(context);
-        diag("candidate action=" + intent.getAction() + " component=" + component
+        boolean enabled = context != null
+                && (translate ? isXiaobuEnabled(context) : isEnabled(context));
+        diag("candidate action=" + intent.getAction() + " translate=" + translate
+                + " component=" + intent.getComponent()
                 + " context=" + (context == null ? "null" : "ok")
-                + " enabled=" + enabled + " source=" + lastSource);
+                + " enabled=" + enabled);
         if (!enabled) {
             return;
         }
@@ -216,13 +218,16 @@ public final class SpeechAssistSystemHook {
             return;
         }
         Intent intent = (Intent) field(request, "intent");
-        if (intent == null || intent.getComponent() == null
-                || !SpeechAssistDisplay.TARGET_PACKAGE.equals(
-                        intent.getComponent().getPackageName())) {
+        if (intent == null) {
+            return;
+        }
+        boolean translate = isTranslatePanelIntent(intent);
+        if (!translate && !isTargetIntent(intent)) {
             return;
         }
         Context context = systemContext();
-        boolean enabled = context != null && isEnabled(context);
+        boolean enabled = context != null
+                && (translate ? isXiaobuEnabled(context) : isEnabled(context));
         int displayId = enabled
                 ? SpeechAssistDisplay.resolveDisplay(context) : Display.DEFAULT_DISPLAY;
         if (!fieldsLogged) {
@@ -452,6 +457,34 @@ public final class SpeechAssistSystemHook {
         }
     }
 
+    /** 识屏结果页的翻译面板；只在“使用小布识屏”打开时跟随 OneStep 的屏幕。 */
+    private static boolean isTranslatePanelIntent(Intent intent) {
+        if (!TRANSLATE_PANEL_ACTION.equals(intent.getAction())) {
+            return false;
+        }
+        ComponentName component = intent.getComponent();
+        String packageName = component != null
+                ? component.getPackageName() : intent.getPackage();
+        if (TRANSLATE_PACKAGE.equals(packageName) || TRANSLATE_PACKAGE_ALT.equals(packageName)) {
+            return true;
+        }
+        Context context = systemContext();
+        if (context == null) {
+            return false;
+        }
+        try {
+            ResolveInfo info = context.getPackageManager().resolveActivity(
+                    intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (info == null || info.activityInfo == null) {
+                return false;
+            }
+            String resolved = info.activityInfo.packageName;
+            return TRANSLATE_PACKAGE.equals(resolved) || TRANSLATE_PACKAGE_ALT.equals(resolved);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static Context systemContext() {
         try {
             return SysServiceObjUtil.getCurrentContext();
@@ -478,6 +511,38 @@ public final class SpeechAssistSystemHook {
             switchResolved = true;
         }
         return lastEnabled;
+    }
+
+    private static boolean isXiaobuEnabled(Context context) {
+        long now = SystemClock.uptimeMillis();
+        if (!xiaobuResolved || now - xiaobuAttemptAt >= CONFIG_RETRY_MS) {
+            xiaobuAttemptAt = now;
+            boolean enabled = false;
+            try {
+                enabled = resolveXiaobuEnabled(context);
+            } catch (Throwable error) {
+                diag("xiaobu config load failed " + error);
+            }
+            lastXiaobuEnabled = enabled;
+            xiaobuResolved = true;
+        }
+        return lastXiaobuEnabled;
+    }
+
+    private static boolean resolveXiaobuEnabled(Context context) {
+        int published = SpeechAssistSwitch.readXiaobu(context);
+        if (published >= 0) {
+            return published == 1 && SharedConfig.ENABLED;
+        }
+        boolean loaded = false;
+        try {
+            loaded = SharedConfig.loadConfig(context);
+        } catch (Throwable ignored) {
+        }
+        if (loaded) {
+            diag("xiaobu switch from prefs enabled=" + SharedConfig.USE_XIAOBU_SCREEN);
+        }
+        return SharedConfig.ENABLED && SharedConfig.USE_XIAOBU_SCREEN;
     }
 
     /**

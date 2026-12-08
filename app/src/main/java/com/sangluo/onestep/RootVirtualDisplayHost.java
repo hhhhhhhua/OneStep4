@@ -76,6 +76,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.widget.ViewPager2;
 
 import com.sangluo.onestep.feature.embedding.EmbeddedAppHost;
+import com.sangluo.onestep.xiaobu.ScreenTranslateRefresh;
 import com.sangluo.onestep.feature.embedding.DeviceOrientationMapper;
 import com.sangluo.onestep.feature.embedding.DismissedAppClosePolicy;
 import com.sangluo.onestep.feature.embedding.EmbeddedStartEpochStore;
@@ -493,6 +494,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 obtainTransformedMotionEvent(event);
 
         final int actionMasked = transformedEvent.getActionMasked();
+        if (actionMasked == MotionEvent.ACTION_SCROLL) {
+            // 滚动期间先隐藏译文，最后一次滚动后重新翻译。
+            ScreenTranslateRefresh.notifyInputStart(owner);
+            ScreenTranslateRefresh.notifyInputEnd(owner);
+        }
 
         final long traceId = activeTouchTraceId;
 
@@ -2024,6 +2030,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     parent.requestDisallowInterceptTouchEvent(true);
                 }
                 if (touchStartedOnMain && !touchSequenceSuppressed) {
+                    ScreenTranslateRefresh.notifyInputStart(owner);
                     injectMotionDirect(event);
                 }
                 return true;
@@ -2055,11 +2062,13 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     return true;
                 }
                 injectMotionDirect(event);
+                ScreenTranslateRefresh.notifyInputEnd(owner);
                 clearTouchState();
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 if (touchStartedOnMain && !touchSequenceSuppressed) {
                     injectMotionDirect(event);
+                    ScreenTranslateRefresh.notifyInputEnd(owner);
                 }
                 clearTouchState();
                 return true;

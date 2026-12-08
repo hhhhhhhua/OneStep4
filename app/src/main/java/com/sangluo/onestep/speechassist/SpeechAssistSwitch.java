@@ -21,6 +21,8 @@ import com.sangluo.onestep.utils.ShizukuServiceUtil;
  */
 public final class SpeechAssistSwitch {
     public static final String GLOBAL_KEY = "onestep_speech_assist_display";
+    /** 使用小布识屏的镜像键，识屏翻译页面读取它决定是否跟随 OneStep 的屏幕。 */
+    public static final String XIAOBU_GLOBAL_KEY = "onestep_xiaobu_display";
     private static final String TAG = "OneStepSpeechAssist";
 
     private SpeechAssistSwitch() {
@@ -29,6 +31,11 @@ public final class SpeechAssistSwitch {
     /** Shell fragment that mirrors the saved preference into Settings.Global. */
     public static String settingsCommand(boolean enabled) {
         return "settings put global " + GLOBAL_KEY + " " + (enabled ? 1 : 0);
+    }
+
+    /** Same mirror for the 识屏 switch (use_xiaobu_screen). */
+    public static String xiaobuSettingsCommand(boolean enabled) {
+        return "settings put global " + XIAOBU_GLOBAL_KEY + " " + (enabled ? 1 : 0);
     }
 
     /** Reads the mirrored switch; -1 means "never published". */
@@ -44,6 +51,19 @@ public final class SpeechAssistSwitch {
         }
     }
 
+    /** Reads the mirrored 识屏 switch; -1 means "never published". */
+    public static int readXiaobu(Context context) {
+        if (context == null) {
+            return -1;
+        }
+        try {
+            return Settings.Global.getInt(context.getContentResolver(), XIAOBU_GLOBAL_KEY, -1);
+        } catch (Throwable error) {
+            Log.w(TAG, "read xiaobu switch failed", error);
+            return -1;
+        }
+    }
+
     /**
      * Publishes the persisted preference so system_server sees it before the OneStep
      * process (and therefore its preference provider) is running.
@@ -52,34 +72,36 @@ public final class SpeechAssistSwitch {
         if (context == null) {
             return;
         }
-        final boolean enabled;
+        final String command;
         try {
             SharedPreferences prefs = context.getSharedPreferences(
                     CommonConstant.MODULE_PREFS_NAME, Context.MODE_PRIVATE);
-            enabled = prefs.getBoolean(
+            boolean speechAssist = prefs.getBoolean(
                     DisPlayStringConst.USE_SPEECH_ASSIST_SCREEN_CONST, false);
+            boolean xiaobu = prefs.getBoolean(
+                    DisPlayStringConst.USE_XIAOBU_SCREEN_CONST, false);
+            command = settingsCommand(speechAssist) + "; " + xiaobuSettingsCommand(xiaobu);
         } catch (Throwable error) {
             Log.w(TAG, "speech assist pref read failed", error);
             return;
         }
-        Thread thread = new Thread(() -> publish(context, enabled), "onestep-speech-assist-switch");
+        Thread thread = new Thread(() -> publish(context, command), "onestep-speech-assist-switch");
         thread.setDaemon(true);
         thread.start();
     }
 
-    private static void publish(Context context, boolean enabled) {
-        String command = settingsCommand(enabled);
+    private static void publish(Context context, String command) {
         try {
             // Shizuku binds its user service asynchronously from Application.onCreate.
             IShizukuCommonService service = awaitService(20000L);
             if (service != null) {
                 int code = service.run(command, 5).exitCode;
-                diag(context, "publish via service value=" + enabled + " exit=" + code);
+                diag(context, "publish via service command=[" + command + "] exit=" + code);
                 if (code == 0) {
                     return;
                 }
             } else {
-                diag(context, "publish skipped service=null value=" + enabled);
+                diag(context, "publish skipped service=null command=[" + command + "]");
             }
         } catch (Throwable error) {
             Log.w(TAG, "publish speech assist switch via service failed", error);
@@ -89,8 +111,8 @@ public final class SpeechAssistSwitch {
             Process process = new ProcessBuilder("su", "-c", command)
                     .redirectErrorStream(true).start();
             int code = process.waitFor();
-            Log.i(TAG, "published speech assist switch=" + enabled + " via su exit=" + code);
-            diag(context, "publish via su value=" + enabled + " exit=" + code);
+            Log.i(TAG, "published switches via su exit=" + code + " command=" + command);
+            diag(context, "publish via su command=[" + command + "] exit=" + code);
         } catch (Throwable error) {
             Log.w(TAG, "publish speech assist switch via su failed", error);
             diag(context, "publish su failed " + error);

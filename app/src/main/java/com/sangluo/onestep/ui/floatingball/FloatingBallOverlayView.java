@@ -52,6 +52,8 @@ public final class FloatingBallOverlayView extends View {
     private static final int TASK_MANAGER_DARK = 0xff4c7a1f;
     private static final int NOTE_BACKGROUND_LIGHT = 0xffe0618a;
     private static final int NOTE_BACKGROUND_DARK = 0xffa83360;
+    private static final int TRANSLATE_BACKGROUND_LIGHT = 0xff6f9bff;
+    private static final int TRANSLATE_BACKGROUND_DARK = 0xff2d4fa3;
     private static final int ITEM_STROKE = 0x55ffffff;
     private static final int HIGHLIGHT_STROKE = 0xffffffff;
     private static final int ACTIVE_MAIN_STROKE = 0xff34c759;
@@ -84,6 +86,8 @@ public final class FloatingBallOverlayView extends View {
     private final Paint taskManagerGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint noteBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint noteGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint translateBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint translateGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF labelRect = new RectF();
     private final RectF screenshotBodyRect = new RectF();
     private final RectF notePageRect = new RectF();
@@ -103,6 +107,7 @@ public final class FloatingBallOverlayView extends View {
     private boolean backgroundActionHighlighted;
     private boolean taskManagerHighlighted;
     private boolean noteHighlighted;
+    private boolean translateHighlighted;
     private float progress;
     private boolean interactive;
     private ValueAnimator animator;
@@ -178,6 +183,10 @@ public final class FloatingBallOverlayView extends View {
         noteGlyphPaint.setStrokeWidth(dp(1.7f));
         noteGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
         noteGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
+        translateGlyphPaint.setColor(Color.WHITE);
+        translateGlyphPaint.setTextAlign(Paint.Align.CENTER);
+        translateGlyphPaint.setTextSize(dp(15));
+        translateGlyphPaint.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
     public void setTouchListener(TouchListener listener) {
@@ -200,6 +209,7 @@ public final class FloatingBallOverlayView extends View {
         this.backgroundActionHighlighted = false;
         this.taskManagerHighlighted = false;
         this.noteHighlighted = false;
+        this.translateHighlighted = false;
         invalidate();
     }
 
@@ -267,6 +277,14 @@ public final class FloatingBallOverlayView extends View {
         invalidate();
     }
 
+    public void setTranslateHighlighted(boolean highlighted) {
+        if (translateHighlighted == highlighted) {
+            return;
+        }
+        translateHighlighted = highlighted;
+        invalidate();
+    }
+
     public void setInteractive(boolean interactive) {
         this.interactive = interactive;
         setClickable(interactive);
@@ -293,6 +311,7 @@ public final class FloatingBallOverlayView extends View {
                 backgroundActionHighlighted = false;
                 taskManagerHighlighted = false;
                 noteHighlighted = false;
+                translateHighlighted = false;
                 invalidate();
             }
         });
@@ -361,6 +380,7 @@ public final class FloatingBallOverlayView extends View {
             drawBackgroundAction(canvas, centers[0], centers[1]);
             drawTaskManager(canvas, centers[0], centers[1]);
             drawNote(canvas, centers[0], centers[1]);
+            drawTranslate(canvas, centers[0], centers[1]);
         }
         canvas.restoreToCount(layer);
 
@@ -605,6 +625,32 @@ public final class FloatingBallOverlayView extends View {
     }
 
     /**
+     * 翻译 control: directly above the 记笔记 control, in both layers, so it never
+     * takes a ring app slot.
+     */
+    private void drawTranslate(Canvas canvas, float switchCx, float switchCy) {
+        float cx = FloatingBallLayoutPolicy.translateCenterX(switchCx);
+        float cy = FloatingBallLayoutPolicy.translateCenterY(
+                switchCy, itemRadiusPx, getHeight());
+        float baseRadius = itemRadiusPx * 0.86f;
+        float drawRadius = translateHighlighted ? baseRadius * 1.12f : baseRadius;
+
+        translateBackgroundPaint.setShader(new LinearGradient(
+                cx - drawRadius, cy - drawRadius, cx + drawRadius, cy + drawRadius,
+                TRANSLATE_BACKGROUND_LIGHT, TRANSLATE_BACKGROUND_DARK,
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, drawRadius, translateBackgroundPaint);
+        translateBackgroundPaint.setShader(null);
+        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        if (translateHighlighted) {
+            canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
+        }
+        Paint.FontMetrics metrics = translateGlyphPaint.getFontMetrics();
+        float baseline = cy - (metrics.ascent + metrics.descent) / 2f;
+        canvas.drawText("译", cx, baseline, translateGlyphPaint);
+    }
+
+    /**
      * 通知 control: below the 识屏 control, on the right, in both layers, so it never
      * takes a ring app slot.
      */
@@ -696,6 +742,7 @@ public final class FloatingBallOverlayView extends View {
                 : notificationHighlighted ? "通知"
                 : backgroundActionHighlighted ? "放入后台"
                 : taskManagerHighlighted ? "任务管理"
+                : translateHighlighted ? "翻译"
                 : noteHighlighted ? "记笔记"
                 : highlightedItem != null && !TextUtils.isEmpty(highlightedItem.label())
                         ? highlightedItem.label() : layerLabel;

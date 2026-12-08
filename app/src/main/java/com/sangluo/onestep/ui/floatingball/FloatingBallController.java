@@ -132,6 +132,9 @@ public final class FloatingBallController {
         /** Opens the note app as a floating window on the HDMI display. */
         void onTakeNote();
 
+        /** Runs the full-screen translation on OneStep's display. */
+        void onTranslate();
+
         boolean hasNotificationAccess();
 
         void onRequestNotificationAccess();
@@ -218,6 +221,10 @@ public final class FloatingBallController {
     private boolean noteHighlighted;
     private float noteCenterX;
     private float noteCenterY;
+    /** Screen-positioned 翻译 control, above 记笔记. */
+    private boolean translateHighlighted;
+    private float translateCenterX;
+    private float translateCenterY;
 
     private final MediaNotificationListenerService.NotificationUpdateListener
             notificationUpdateListener = this::onNotificationsChanged;
@@ -593,6 +600,7 @@ public final class FloatingBallController {
         backgroundActionHighlighted = false;
         taskManagerHighlighted = false;
         noteHighlighted = false;
+        translateHighlighted = false;
         if (overlay != null) {
             setOverlayInteractive(false);
             overlay.setHighlight(-1);
@@ -603,6 +611,7 @@ public final class FloatingBallController {
             overlay.setBackgroundActionHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
             overlay.setNoteHighlighted(false);
+            overlay.setTranslateHighlighted(false);
             overlay.playCollapse();
         }
         if (ball != null) {
@@ -647,6 +656,7 @@ public final class FloatingBallController {
             overlay.setBackgroundActionHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
             overlay.setNoteHighlighted(false);
+            overlay.setTranslateHighlighted(false);
         }
         setSuppressed(true);
         if (overlay != null) {
@@ -966,6 +976,9 @@ public final class FloatingBallController {
                 } else if (noteHighlighted) {
                     collapse();
                     callbacks.onTakeNote();
+                } else if (translateHighlighted) {
+                    collapse();
+                    callbacks.onTranslate();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {
@@ -1100,6 +1113,14 @@ public final class FloatingBallController {
         noteCenterY = FloatingBallLayoutPolicy.noteCenterY(
                 ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         noteHighlighted = false;
+        translateCenterX = FloatingBallLayoutPolicy.translateCenterX(ringCenters[0]);
+        translateCenterY = FloatingBallLayoutPolicy.translateCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
+        translateHighlighted = false;
+        Log.d(TAG, "ring geometry center=" + ringCenters[0] + "," + ringCenters[1]
+                + " radius=" + geometry[2] + " item=" + itemRadiusPx
+                + " note=" + noteCenterX + "," + noteCenterY
+                + " translate=" + translateCenterX + "," + translateCenterY);
         overlay.setRing(items, layerLabel(), geometry[0], geometry[1], geometry[2],
                 itemRadiusPx);
         overlay.setHighlight(-1);
@@ -1193,8 +1214,9 @@ public final class FloatingBallController {
         boolean onBackgroundAction = isBackgroundActionHit(touchX, touchY);
         boolean onTaskManager = isTaskManagerHit(touchX, touchY);
         boolean onNote = isNoteHit(touchX, touchY);
+        boolean onTranslate = isTranslateHit(touchX, touchY);
         if ((onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote) && index >= 0) {
+                || onTaskManager || onNote || onTranslate) && index >= 0) {
             // The satellites sit close to the ring near 12 o'clock; nearest wins.
             float ringDistance = distanceSquared(touchX, touchY,
                     ringCenters[index * 2], ringCenters[index * 2 + 1]);
@@ -1212,9 +1234,11 @@ public final class FloatingBallController {
                     taskManagerCenterX, taskManagerCenterY) < ringDistance;
             onNote = onNote && distanceSquared(touchX, touchY,
                     noteCenterX, noteCenterY) < ringDistance;
+            onTranslate = onTranslate && distanceSquared(touchX, touchY,
+                    translateCenterX, translateCenterY) < ringDistance;
         }
         if (onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote) {
+                || onTaskManager || onNote || onTranslate) {
             float bestDistance = Float.MAX_VALUE;
             boolean bestOcr = false;
             boolean bestKill = false;
@@ -1223,6 +1247,7 @@ public final class FloatingBallController {
             boolean bestBackgroundAction = false;
             boolean bestTaskManager = false;
             boolean bestNote = false;
+            boolean bestTranslate = false;
             if (onOcr) {
                 bestDistance = distanceSquared(touchX, touchY, ocrCenterX, ocrCenterY);
                 bestOcr = true;
@@ -1291,6 +1316,7 @@ public final class FloatingBallController {
             if (onNote) {
                 float distance = distanceSquared(touchX, touchY, noteCenterX, noteCenterY);
                 if (distance < bestDistance) {
+                    bestDistance = distance;
                     bestOcr = false;
                     bestKill = false;
                     bestScreenshot = false;
@@ -1300,6 +1326,21 @@ public final class FloatingBallController {
                     bestNote = true;
                 }
             }
+            if (onTranslate) {
+                float distance = distanceSquared(
+                        touchX, touchY, translateCenterX, translateCenterY);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestOcr = false;
+                    bestKill = false;
+                    bestScreenshot = false;
+                    bestNotification = false;
+                    bestBackgroundAction = false;
+                    bestTaskManager = false;
+                    bestNote = false;
+                    bestTranslate = true;
+                }
+            }
             onOcr = bestOcr;
             onKill = bestKill;
             onScreenshot = bestScreenshot;
@@ -1307,6 +1348,7 @@ public final class FloatingBallController {
             onBackgroundAction = bestBackgroundAction;
             onTaskManager = bestTaskManager;
             onNote = bestNote;
+            onTranslate = bestTranslate;
             index = -1;
         }
         setOcrHighlighted(onOcr);
@@ -1316,6 +1358,7 @@ public final class FloatingBallController {
         setBackgroundActionHighlighted(onBackgroundAction);
         setTaskManagerHighlighted(onTaskManager);
         setNoteHighlighted(onNote);
+        setTranslateHighlighted(onTranslate);
         setHighlight(index);
     }
 
@@ -1376,6 +1419,12 @@ public final class FloatingBallController {
         float threshold = itemRadiusPx + hitSlopPx;
         return distanceSquared(touchX, touchY, noteCenterX,
                 noteCenterY) <= threshold * threshold;
+    }
+
+    private boolean isTranslateHit(float touchX, float touchY) {
+        float threshold = itemRadiusPx + hitSlopPx;
+        return distanceSquared(touchX, touchY, translateCenterX,
+                translateCenterY) <= threshold * threshold;
     }
 
     private void setOcrHighlighted(boolean highlighted) {
@@ -1481,6 +1530,22 @@ public final class FloatingBallController {
         noteHighlighted = highlighted;
         if (overlay != null) {
             overlay.setNoteHighlighted(highlighted);
+        }
+        if (highlighted) {
+            cancelDwell();
+            if (ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+    }
+
+    private void setTranslateHighlighted(boolean highlighted) {
+        if (translateHighlighted == highlighted) {
+            return;
+        }
+        translateHighlighted = highlighted;
+        if (overlay != null) {
+            overlay.setTranslateHighlighted(highlighted);
         }
         if (highlighted) {
             cancelDwell();
@@ -1602,6 +1667,9 @@ public final class FloatingBallController {
                 } else if (noteHighlighted) {
                     collapse();
                     callbacks.onTakeNote();
+                } else if (translateHighlighted) {
+                    collapse();
+                    callbacks.onTranslate();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {

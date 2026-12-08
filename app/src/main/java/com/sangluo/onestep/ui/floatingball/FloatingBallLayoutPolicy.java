@@ -30,6 +30,8 @@ public final class FloatingBallLayoutPolicy {
     public static final float TASK_MANAGER_OFFSET_ITEM_RADII = 2.15f;
     /** Distance of the 记笔记 control from the switch centre, in item radii. */
     public static final float NOTE_OFFSET_ITEM_RADII = 2.15f;
+    /** Distance of the 翻译 control from the switch centre, in item radii. */
+    public static final float TRANSLATE_OFFSET_ITEM_RADII = 2.15f;
     /** Minimum distance a satellite keeps from the screen edge, in item radii. */
     public static final float SATELLITE_EDGE_ITEM_RADII = 1.15f;
     /**
@@ -196,6 +198,19 @@ public final class FloatingBallLayoutPolicy {
                                     float heightPx) {
         return satelliteY(switchCenterY, itemRadiusPx, heightPx,
                 NOTE_OFFSET_ITEM_RADII + SATELLITE_DOWN_OFFSET_ITEM_RADII);
+    }
+
+    /** Horizontal centre of the 翻译 control: directly above the 记笔记 control. */
+    public static float translateCenterX(float switchCenterX) {
+        return switchCenterX;
+    }
+
+    /** Vertical centre of the 翻译 control, one item gap above the 记笔记 control. */
+    public static float translateCenterY(float switchCenterY, float itemRadiusPx,
+                                         float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                NOTE_OFFSET_ITEM_RADII + SATELLITE_DOWN_OFFSET_ITEM_RADII
+                        - TRANSLATE_OFFSET_ITEM_RADII);
     }
 
     /**
