@@ -430,6 +430,7 @@ public final class SettingsPanelController {
                 DisPlayStringConst.DISABLE_KEY_CONST,
                 DisPlayStringConst.RE_LAUNCH_FLAG_CONST,
                 DisPlayStringConst.USE_XIAOBU_SCREEN_CONST,
+                DisPlayStringConst.USE_SPEECH_ASSIST_SCREEN_CONST,
         };
         final String[] labels = {
                 "投屏时手机息屏",
@@ -437,6 +438,7 @@ public final class SettingsPanelController {
                 "禁用系统快捷键",
                 "禁用配置更新app重新布局",
                 "使用小布识屏",
+                "小布助手显示在副屏",
         };
         SharedPreferences prefs = activity.getSharedPreferences(CommonConstant.MODULE_PREFS_NAME, MODE_PRIVATE);
         final boolean[] checked = new boolean[keys.length];
@@ -454,15 +456,20 @@ public final class SettingsPanelController {
                         editor.putBoolean(keys[index], checked[index]);
                     }
                     editor.apply();
-                    int xiaobuIndex = keys.length - 1;
                     applyXiaobuSetting();
                 })
                 .show();
     }
 
-    /** Restarts the target process so it reloads the saved module preference. */
+    /** Restarts the target processes so they reload the saved module preference. */
     private void applyXiaobuSetting() {
-        final String command = "am force-stop com.coloros.colordirectservice";
+        boolean speechAssistOn = activity
+                .getSharedPreferences(CommonConstant.MODULE_PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(DisPlayStringConst.USE_SPEECH_ASSIST_SCREEN_CONST, false);
+        final String command = "am force-stop com.coloros.colordirectservice"
+                + "; am force-stop com.heytap.speechassist"
+                + "; " + com.sangluo.onestep.speechassist.SpeechAssistSwitch
+                        .settingsCommand(speechAssistOn);
         new Thread(() -> {
             boolean ok = false;
             try {
@@ -481,7 +488,7 @@ public final class SettingsPanelController {
             }
             final boolean applied = ok;
             activity.runOnUiThread(() -> OneStepToast.makeText(activity,
-                    applied ? "已更新，重新触发识屏生效" : "写入失败，请确认模块有 Root/Shizuku 权限",
+                    applied ? "已更新，重新触发小布生效" : "写入失败，请确认模块有 Root/Shizuku 权限",
                     Toast.LENGTH_SHORT).show());
         }, "onestep-xiaobu-setting").start();
     }

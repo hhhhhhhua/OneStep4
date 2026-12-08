@@ -30,6 +30,8 @@ public class SharedConfig {
     public static boolean IS_VIRTUAL_DISPLAY_RUN = false;
     // 是否启用小布识屏副屏增强
     public static boolean USE_XIAOBU_SCREEN = false;
+    // 是否把小布助手(com.heytap.speechassist)的界面显示在 OneStep 所在屏幕
+    public static boolean USE_SPEECH_ASSIST_SCREEN = false;
     public static final String START_SOFT_WARE_PACKAGE = CommonConstant.APP_PACKAGE_NAME;
 
     public static final String AUTHORITY = START_SOFT_WARE_PACKAGE + ".prefs";
@@ -63,12 +65,14 @@ public class SharedConfig {
             RE_LAUNCH_FLAG = prefs.getBoolean(DisPlayStringConst.RE_LAUNCH_FLAG_CONST, false);
             IS_VIRTUAL_DISPLAY_RUN = prefs.getBoolean(DisPlayStringConst.IS_VIRTUAL_DISPLAY_RUN, false);
             USE_XIAOBU_SCREEN = prefs.getBoolean(DisPlayStringConst.USE_XIAOBU_SCREEN_CONST, false);
+            USE_SPEECH_ASSIST_SCREEN = prefs.getBoolean(DisPlayStringConst.USE_SPEECH_ASSIST_SCREEN_CONST, false);
             Log.i(TAG, "loadConfig ENABLED: "+ENABLED+", ENABLE_DISPLAY_CONTROL: "+ENABLE_DISPLAY_CONTROL
                     +", ENABLE_DISABLE_AUDIO: "+ENABLE_DISABLE_AUDIO
                     +", ENABLE_DISABLE_KEY: "+ENABLE_DISABLE_KEY
                     +", RE_LAUNCH_FLAG: "+RE_LAUNCH_FLAG
                     +", IS_VIRTUAL_DISPLAY_RUN: "+IS_VIRTUAL_DISPLAY_RUN
                     +", USE_XIAOBU_SCREEN: "+USE_XIAOBU_SCREEN
+                    +", USE_SPEECH_ASSIST_SCREEN: "+USE_SPEECH_ASSIST_SCREEN
             );
             PROCESS_LOAD_STATUS.put(processName, true);
             return true;

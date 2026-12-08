@@ -26,6 +26,20 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
+        if (com.sangluo.onestep.speechassist.SpeechAssistDisplay.TARGET_PACKAGE
+                .equals(lpparam.packageName)) {
+            Log.d(TAG, "Hooking speech assist display process");
+            XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam hook) {
+                            if (hook.thisObject instanceof Application) {
+                                com.sangluo.onestep.speechassist.SpeechAssistDisplay.install(
+                                        (Application) hook.thisObject);
+                            }
+                        }
+                    });
+            return;
+        }
         if (XiaobuDisplay.TARGET_PACKAGE.equals(lpparam.packageName)) {
             Log.d(TAG, "Hooking xiaobu display process");
             XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class,
@@ -49,6 +63,11 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
             Log.d(TAG, "DisplayServiceHook loaded");
         } catch (Throwable t) {
             Log.e(TAG, "DisplayServiceHook failed", t);
+        }
+        try {
+            com.sangluo.onestep.speechassist.SpeechAssistSystemHook.hook(lpparam);
+        } catch (Throwable t) {
+            Log.e(TAG, "SpeechAssistSystemHook failed", t);
         }
         
     }

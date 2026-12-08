@@ -70,6 +70,9 @@ public final class OneStepApplication extends Application {
         if ((userManager == null || userManager.isUserUnlocked())
                 && getPackageName().equals(getProcessName())) {
             AudioOutputController.get(this).start();
+            // system_server cannot start this app's RemotePreferenceProvider, so mirror the
+            // speech-assist switch into Settings.Global for the ATMS hook.
+            com.sangluo.onestep.speechassist.SpeechAssistSwitch.publishAsync(this);
         }
 
         Thread.setDefaultUncaughtExceptionHandler(

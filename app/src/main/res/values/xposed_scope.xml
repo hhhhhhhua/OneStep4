@@ -3,5 +3,6 @@
     <string-array name="xposed_scope" translatable="false">
         <item>android</item>
         <item>com.coloros.colordirectservice</item>
+        <item>com.heytap.speechassist</item>
     </string-array>
 </resources>
