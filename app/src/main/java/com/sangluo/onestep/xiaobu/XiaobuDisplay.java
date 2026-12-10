@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManager;
 import android.util.Log;
 import android.view.Display;
 import com.sangluo.onestep.hook.config.SharedConfig;
+import com.sangluo.onestep.speechassist.SpeechAssistSwitch;
 import java.lang.reflect.Field;
 import java.util.List;
 
@@ -79,6 +80,23 @@ public final class XiaobuDisplay {
         try {
             DisplayManager manager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
             if (manager == null) return -1;
+            // OneStep 会把自己实际所在屏幕写进 Settings.Global：外接虚拟屏幕对别的进程
+            // 可能不可见，任务查询也可能拿不到，直接读发布值最可靠。
+            int published = SpeechAssistSwitch.readHostDisplayId(context);
+            if (published > 0) {
+                Display display = manager.getDisplay(published);
+                if (display != null) {
+                    String name = display.getName();
+                    // OneStepSlot 是 OneStep 给宿主应用开的虚拟屏，不是宿主自己。
+                    if (name == null || !name.contains("OneStepSlot")) {
+                        remember(display);
+                        return published;
+                    }
+                    Log.w(TAG, "published display " + published + " is an app slot, ignored");
+                } else {
+                    Log.w(TAG, "published display " + published + " not visible here");
+                }
+            }
             int cached = cachedId;
             if (cached > 0) {
                 Display display = manager.getDisplay(cached);
@@ -99,6 +117,11 @@ public final class XiaobuDisplay {
                     remember(display);
                     return activityDisplay;
                 }
+            }
+            Display external = externalDisplay(manager);
+            if (external != null) {
+                remember(external);
+                return external.getDisplayId();
             }
         } catch (Throwable error) {
             Log.w(TAG, "display lookup failed", error);
@@ -170,6 +193,23 @@ public final class XiaobuDisplay {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 兜底：选一块非内置、不是 OneStep 应用槽位的屏幕（与 OneStep 启动时选择外接屏的
+     * 规则一致）。换到外接虚拟屏幕后，靠窗口/任务查询可能都找不到答案。
+     */
+    private static Display externalDisplay(DisplayManager manager) {
+        try {
+            for (Display display : manager.getDisplays()) {
+                if (display == null || display.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+                String name = display.getName();
+                if (name != null && name.contains("OneStepSlot")) continue;
+                return display;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static Display displayHostingOneStep(DisplayManager manager) {

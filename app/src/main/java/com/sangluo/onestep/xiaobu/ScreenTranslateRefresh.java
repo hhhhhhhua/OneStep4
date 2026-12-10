@@ -82,6 +82,8 @@ public final class ScreenTranslateRefresh {
             Intent intent = new Intent(ACTION);
             intent.setPackage(TRANSLATE_PACKAGE);
             intent.putExtra(EXTRA_KIND, kind);
+            // 前台广播：不排队，正在运行的翻译进程立刻收到（否则后台广播可能延迟几百毫秒）。
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             context.sendBroadcast(intent);
         } catch (Throwable ignored) {
         }

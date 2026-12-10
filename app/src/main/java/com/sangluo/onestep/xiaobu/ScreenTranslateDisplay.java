@@ -108,6 +108,7 @@ public final class ScreenTranslateDisplay {
                     }
                     String kind = intent.getStringExtra(ScreenTranslateRefresh.EXTRA_KIND);
                     if (ScreenTranslateRefresh.KIND_START.equals(kind)) {
+                        log("input start received");
                         handleInputStart();
                     } else if (ScreenTranslateRefresh.KIND_END.equals(kind)) {
                         handleInputEnd();
@@ -391,6 +392,18 @@ public final class ScreenTranslateDisplay {
                     }
                 });
             }
+            // 整屏参数里还会加上「分屏间隔」：它按应用(手机)的 density 算出来是几百像素，
+            // 副屏上会把截图区域撑出屏幕导致截屏失败。会话期间按 0 处理。
+            Class<?> fullParamsCompanion = XposedHelpers.findClass(
+                    "com.coloros.translate.screen.widget.ScreenTranslationFullParams$a", loader);
+            XposedBridge.hookAllMethods(fullParamsCompanion, "i", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sessionDisplayId > Display.DEFAULT_DISPLAY) {
+                        param.setResult(0);
+                    }
+                }
+            });
         } catch (Throwable error) {
             log("metrics hook failed: " + error);
         }
@@ -420,6 +433,15 @@ public final class ScreenTranslateDisplay {
                     int height = (Integer) param.args[2];
                     log("capture request display=" + displayId + " crop=" + crop
                             + " size=" + width + "x" + height);
+                    // 整屏翻译只需要目标屏幕本身。虚拟屏上应用可能按手机分辨率构造
+                    // 截图区域（高 2376 而屏幕只有 1680），截图服务会直接返回失败。
+                    if (crop.width() != sessionWidth || crop.height() != sessionHeight
+                            || width != sessionWidth || height != sessionHeight) {
+                        log("capture rect adjusted to " + sessionWidth + "x" + sessionHeight);
+                        crop = new Rect(0, 0, sessionWidth, sessionHeight);
+                        width = sessionWidth;
+                        height = sessionHeight;
+                    }
                     Bitmap bitmap = captureDisplay(crop, width, height, displayId);
                     if (bitmap != null) {
                         param.setResult(bitmap);

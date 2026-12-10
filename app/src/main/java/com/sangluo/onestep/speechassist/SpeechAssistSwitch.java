@@ -23,7 +23,10 @@ public final class SpeechAssistSwitch {
     public static final String GLOBAL_KEY = "onestep_speech_assist_display";
     /** 使用小布识屏的镜像键，识屏翻译页面读取它决定是否跟随 OneStep 的屏幕。 */
     public static final String XIAOBU_GLOBAL_KEY = "onestep_xiaobu_display";
+    /** OneStep 当前所在屏幕的 displayId，副屏可能是虚拟屏幕，别的进程不一定能自行找到。 */
+    public static final String HOST_DISPLAY_KEY = "onestep_xiaobu_display_id";
     private static final String TAG = "OneStepSpeechAssist";
+    private static volatile int publishedHostDisplayId = -1;
 
     private SpeechAssistSwitch() {
     }
@@ -64,6 +67,38 @@ public final class SpeechAssistSwitch {
         }
     }
 
+    /** 读取 OneStep 广播的屏幕 id；-1 表示还没发布过。 */
+    public static int readHostDisplayId(Context context) {
+        if (context == null) {
+            return -1;
+        }
+        try {
+            return Settings.Global.getInt(context.getContentResolver(), HOST_DISPLAY_KEY, -1);
+        } catch (Throwable error) {
+            Log.w(TAG, "read host display id failed", error);
+            return -1;
+        }
+    }
+
+    /**
+     * 把 MainActivity 实际所在的 displayId 写进 Settings.Global。
+     *
+     * <p>外接屏幕换成虚拟屏幕时，Translation 进程用 DisplayManager/任务列表找不到
+     * OneStep 的屏幕（私有虚拟屏幕对其他进程不可见、任务查询受限），只能退回默认屏幕。
+     * OneStep 自己知道答案，发布出来即可。
+     */
+    public static void setHostDisplayId(Context context, int displayId) {
+        if (context == null || displayId <= 0 || displayId == publishedHostDisplayId) {
+            return;
+        }
+        publishedHostDisplayId = displayId;
+        final String command = "settings put global " + HOST_DISPLAY_KEY + " " + displayId;
+        Thread thread = new Thread(() -> publishCommand(context, command, HOST_DISPLAY_KEY),
+                "onestep-host-display");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     /**
      * Publishes the persisted preference so system_server sees it before the OneStep
      * process (and therefore its preference provider) is running.
@@ -88,6 +123,34 @@ public final class SpeechAssistSwitch {
         Thread thread = new Thread(() -> publish(context, command), "onestep-speech-assist-switch");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    private static void publishCommand(Context context, String command, String tag) {
+        try {
+            IShizukuCommonService service = awaitService(20000L);
+            if (service != null) {
+                int code = service.run(command, 5).exitCode;
+                diag(context, tag + " via service command=[" + command + "] exit=" + code);
+                if (code == 0) {
+                    return;
+                }
+            } else {
+                diag(context, tag + " skipped service=null command=[" + command + "]");
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, tag + " publish via service failed", error);
+            diag(context, tag + " service failed " + error);
+        }
+        try {
+            Process process = new ProcessBuilder("su", "-c", command)
+                    .redirectErrorStream(true).start();
+            int code = process.waitFor();
+            Log.i(TAG, tag + " published via su exit=" + code + " command=" + command);
+            diag(context, tag + " via su command=[" + command + "] exit=" + code);
+        } catch (Throwable error) {
+            Log.w(TAG, tag + " publish via su failed", error);
+            diag(context, tag + " su failed " + error);
+        }
     }
 
     private static void publish(Context context, String command) {

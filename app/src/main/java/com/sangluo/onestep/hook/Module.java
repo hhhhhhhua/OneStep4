@@ -82,6 +82,12 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
         } catch (Throwable t) {
             Log.e(TAG, "SpeechAssistSystemHook failed", t);
         }
-        
+        try {
+            OplusVirtualDisplayCaptureHook.hook(lpparam.classLoader);
+            Log.d(TAG, "OplusVirtualDisplayCaptureHook loaded");
+        } catch (Throwable t) {
+            Log.e(TAG, "OplusVirtualDisplayCaptureHook failed", t);
+        }
+
     }
 }

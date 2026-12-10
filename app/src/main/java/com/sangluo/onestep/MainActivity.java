@@ -148,6 +148,7 @@ import com.sangluo.onestep.utils.ExtDisplayUtil;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 import com.sangluo.onestep.utils.SysServiceObjUtil;
 import com.sangluo.onestep.view.EdgeBackIndicatorView;
+import com.sangluo.onestep.speechassist.SpeechAssistSwitch;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -1291,6 +1292,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityLifecycleResumed = true;
+        // 外接屏幕可能是虚拟屏幕，其他进程不一定能查到；把实际屏幕 id 发布出去。
+        publishHostDisplayId();
         if (nonDefaultDisplayHomeRelay || directBootHome) {
             return;
         }
@@ -1881,6 +1884,7 @@ public class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         Log.d(TAG + "_LIFECYCLE", "onConfigurationChanged");
         super.onConfigurationChanged(newConfig);
+        publishHostDisplayId();
         if (directBootHome || !fullHomeInitialized) {
             return;
         }
@@ -2322,8 +2326,19 @@ public class MainActivity extends Activity {
     }
 
     private int getActivityDisplayId() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Display display = getDisplay();
+            if (display != null) {
+                return display.getDisplayId();
+            }
+        }
         Display display = getWindowManager().getDefaultDisplay();
         return display == null ? Display.DEFAULT_DISPLAY : display.getDisplayId();
+    }
+
+    /** 把宿主实际所在屏幕告诉翻译进程（外接虚拟屏幕对其他进程可能不可见）。 */
+    private void publishHostDisplayId() {
+        SpeechAssistSwitch.setHostDisplayId(this, getActivityDisplayId());
     }
 
     private void redirectHomeToDefaultDisplay() {
