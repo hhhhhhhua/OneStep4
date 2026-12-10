@@ -517,6 +517,9 @@ public class MainActivity extends Activity {
             case TOGGLE_NOTE:
                 toggleNoteWindow();
                 break;
+            case SCREEN_TRANSLATE:
+                triggerScreenTranslate();
+                break;
         }
     }
 
@@ -11499,10 +11502,11 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Floating-ball 翻译: starts the full-screen translation service of the 翻译 app on
-     * OneStep's display. The LSPosed hooks pin the service's floating windows and its
-     * screen capture to the display hosting OneStep, so the translated overlay follows
-     * this screen instead of the default display.
+     * Floating-ball / shortcut 翻译: toggles the full-screen translation service of the
+     * 翻译 app on OneStep's display. A second trigger while it is running stops the
+     * service, which also removes its floating windows. The LSPosed hooks pin the
+     * service's floating windows and its screen capture to the display hosting OneStep,
+     * so the translated overlay follows this screen instead of the default display.
      */
     private void triggerScreenTranslate() {
         if (activityDestroyed) {
@@ -11513,37 +11517,100 @@ public class MainActivity extends Activity {
             OneStepToast.makeText(this, "未安装翻译应用，无法翻译", Toast.LENGTH_SHORT).show();
             return;
         }
-        // The service captures the display immediately; take the ball out of the frame.
+        new Thread(() -> {
+            if (isScreenTranslateRunning(component)) {
+                runTranslateShellCommand("am stop-service -n " + component
+                        + " -a oplus.intent.action.GLOBAL_TRANSLATION");
+                // This ROM's am exits with 255 even when the service stops cleanly, so
+                // confirm from the service state instead of the command exit code.
+                boolean stopped = waitUntilTranslateStopped(component);
+                Log.d(TAG, "翻译状态 stopped=" + stopped);
+                if (!stopped && !activityDestroyed) {
+                    mainHandler.post(() -> OneStepToast.makeText(this,
+                            "关闭翻译失败", Toast.LENGTH_SHORT).show());
+                }
+                return;
+            }
+            mainHandler.post(() -> startScreenTranslate(component));
+        }, "onestep-screen-translate-check").start();
+    }
+
+    /** Starts translation; the ball is taken out of the frame because the service captures at once. */
+    private void startScreenTranslate(String component) {
+        if (activityDestroyed) {
+            return;
+        }
         if (floatingBallController != null) {
             floatingBallController.hideForScreenshot();
         }
-        final String command = "am start-foreground-service -n " + component
-                + " -a oplus.intent.action.GLOBAL_TRANSLATION"
-                + " --es extra_from_package com.coloros.colordirectservice";
         new Thread(() -> {
-            boolean started = false;
-            try {
-                IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
-                if (service != null) {
-                    ShellCommandResult result = service.run(command, 10);
-                    started = result.exitCode == 0;
-                    Log.d(TAG, "翻译 exit=" + result.exitCode + " out=" + result.output);
-                } else {
-                    Log.w(TAG, "翻译：Shizuku 服务未连接");
-                }
-            } catch (RemoteException e) {
-                Log.e(TAG, "翻译命令执行失败", e);
-            }
-            final boolean ok = started;
+            boolean started = runTranslateShellCommand("am start-foreground-service -n " + component
+                    + " -a oplus.intent.action.GLOBAL_TRANSLATION"
+                    + " --es extra_from_package com.coloros.colordirectservice");
             mainHandler.postDelayed(() -> {
                 if (floatingBallController != null) {
                     floatingBallController.restoreAfterScreenshot();
                 }
-                if (!ok && !activityDestroyed) {
+                if (!started && !activityDestroyed) {
                     OneStepToast.makeText(this, "启动翻译失败", Toast.LENGTH_SHORT).show();
                 }
             }, TRANSLATE_BALL_RESTORE_DELAY_MS);
         }, "onestep-screen-translate").start();
+    }
+
+    /** Whether the 翻译 app's screen-translation service is running right now. */
+    private boolean isScreenTranslateRunning(String component) {
+        try {
+            IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
+            if (service == null) {
+                return false;
+            }
+            ShellCommandResult result = service.run(
+                    "dumpsys activity services " + component, 10);
+            // dumpsys prints the component in its short form
+            // (com.coloros.translate/.screen.ScreenTranslationService), so match the
+            // ServiceRecord entry rather than the fully qualified class name.
+            boolean running = result.exitCode == 0 && result.output != null
+                    && result.output.contains("ServiceRecord");
+            Log.d(TAG, "翻译状态 running=" + running);
+            return running;
+        } catch (RemoteException e) {
+            Log.e(TAG, "翻译状态查询失败", e);
+            return false;
+        }
+    }
+
+    /** Polls the service state for a short while after asking it to stop. */
+    private boolean waitUntilTranslateStopped(String component) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            if (!isScreenTranslateRunning(component)) {
+                return true;
+            }
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return !isScreenTranslateRunning(component);
+    }
+
+    /** Runs one privileged 翻译 command; returns whether the shell reported success. */
+    private boolean runTranslateShellCommand(String command) {
+        try {
+            IShizukuCommonService service = ShizukuServiceUtil.getShizukuCommonService();
+            if (service == null) {
+                Log.w(TAG, "翻译：Shizuku 服务未连接");
+                return false;
+            }
+            ShellCommandResult result = service.run(command, 10);
+            Log.d(TAG, "翻译命令 exit=" + result.exitCode + " out=" + result.output);
+            return result.exitCode == 0;
+        } catch (RemoteException e) {
+            Log.e(TAG, "翻译命令执行失败", e);
+            return false;
+        }
     }
 
     /** 翻译 app's screen-translation service component, or null when the app is absent. */

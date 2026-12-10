@@ -186,6 +186,8 @@ public final class KeyShortcut {
                 return "→";
             case "KEY_CAPSLOCK":
                 return "CapsLock";
+            case "KEY_EQUAL":
+                return "+";
             case "KEY_LEFTMETA":
             case "KEY_RIGHTMETA":
                 return "Win";

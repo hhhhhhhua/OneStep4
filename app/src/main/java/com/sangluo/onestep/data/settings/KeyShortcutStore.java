@@ -20,6 +20,7 @@ public final class KeyShortcutStore {
     private static final String PREF_SHORTCUTS_ENABLED = "shortcuts_enabled";
     private static final String PREF_TOGGLE_KEY_MIGRATED = "toggle_key_migrated";
     private static final String PREF_FLOATING_WINDOW_KEYS_MIGRATED = "floating_window_keys_migrated";
+    private static final String PREF_TRANSLATE_KEY_MIGRATED = "translate_key_migrated";
 
     private final SharedPreferences preferences;
 
@@ -54,6 +55,7 @@ public final class KeyShortcutStore {
         }
         migrateToggleShortcut(shortcuts);
         migrateFloatingWindowShortcuts(shortcuts);
+        migrateTranslateShortcut(shortcuts);
         return shortcuts;
     }
 
@@ -102,6 +104,21 @@ public final class KeyShortcutStore {
         preferences.edit().putBoolean(PREF_FLOATING_WINDOW_KEYS_MIGRATED, true).apply();
     }
 
+    /**
+     * Existing installs saved their bindings before the 翻译 shortcut existed; add the
+     * default RCTRL+= binding once so screen translation is reachable right after upgrading.
+     */
+    private void migrateTranslateShortcut(List<KeyShortcut> shortcuts) {
+        if (preferences.getBoolean(PREF_TRANSLATE_KEY_MIGRATED, false)) {
+            return;
+        }
+        if (addMissingShortcut(shortcuts,
+                KeyShortcutAction.SCREEN_TRANSLATE, "RCTRL+KEY_EQUAL")) {
+            save(shortcuts);
+        }
+        preferences.edit().putBoolean(PREF_TRANSLATE_KEY_MIGRATED, true).apply();
+    }
+
     private static boolean addMissingShortcut(List<KeyShortcut> shortcuts,
                                               KeyShortcutAction action, String keySpec) {
         boolean hasAction = false;
@@ -137,6 +154,7 @@ public final class KeyShortcutStore {
         defaults.add(new KeyShortcut("RCTRL+KEY_BACKSPACE", KeyShortcutAction.BACK));
         defaults.add(new KeyShortcut("RCTRL+KEY_W", KeyShortcutAction.WINDOW_MAIN_SLOT));
         defaults.add(new KeyShortcut("RCTRL+KEY_ENTER", KeyShortcutAction.TOGGLE_NOTE));
+        defaults.add(new KeyShortcut("RCTRL+KEY_EQUAL", KeyShortcutAction.SCREEN_TRANSLATE));
         return defaults;
     }
 
@@ -173,12 +191,36 @@ public final class KeyShortcutStore {
         if (normalized.isEmpty()) {
             return null;
         }
-        for (KeyShortcut shortcut : load()) {
+        List<KeyShortcut> shortcuts = load();
+        for (KeyShortcut shortcut : shortcuts) {
             if (normalized.equals(shortcut.keySpec)) {
                 return shortcut.action;
             }
         }
+        String alias = aliasKeySpec(normalized);
+        if (!alias.equals(normalized)) {
+            for (KeyShortcut shortcut : shortcuts) {
+                if (alias.equals(shortcut.keySpec)) {
+                    return shortcut.action;
+                }
+            }
+        }
         return null;
+    }
+
+    /**
+     * Folds the different ways of pressing the "+" key onto the main =/+ key: a numeric
+     * keypad plus (KEY_KPPLUS) and Shift+= (KEY_EQUAL with Shift held) are the same key
+     * to the user, so a binding on one should fire for all of them.
+     */
+    private static String aliasKeySpec(String normalized) {
+        if (normalized.endsWith("KEY_KPPLUS") || normalized.endsWith("KEY_PLUS")) {
+            return normalized.substring(0, normalized.lastIndexOf("KEY_")) + "KEY_EQUAL";
+        }
+        if (normalized.endsWith("KEY_EQUAL")) {
+            return normalized.replace("LSHIFT+", "").replace("RSHIFT+", "");
+        }
+        return normalized;
     }
 
     /** Index of an existing binding for the key, ignoring one row while editing it. */
