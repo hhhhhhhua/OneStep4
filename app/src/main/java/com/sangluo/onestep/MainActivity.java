@@ -87,6 +87,7 @@ import com.sangluo.onestep.constant.CommonConstant;
 import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.data.settings.FloatingBallAppListPolicy;
 import com.sangluo.onestep.data.settings.KeyShortcutAction;
+import com.sangluo.onestep.data.settings.KeyShortcut;
 import com.sangluo.onestep.data.settings.KeyShortcutStore;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
@@ -129,6 +130,7 @@ import com.sangluo.onestep.ui.settings.AppSearchPickerDialog;
 import com.sangluo.onestep.ui.settings.SettingsPanelController;
 import com.sangluo.onestep.ui.settings.ShortcutKeyCapture;
 import com.sangluo.onestep.ui.tasks.TaskManagerDialog;
+import com.sangluo.onestep.ui.virtualwindow.FloatingWindowSwitcherView;
 import com.sangluo.onestep.ui.virtualwindow.VirtualDisplayContent;
 import com.sangluo.onestep.ui.virtualwindow.VirtualWindowController;
 import com.sangluo.onestep.ui.topbar.TopPanelController;
@@ -419,7 +421,9 @@ public class MainActivity extends Activity {
                                 return;
                             }
                             long currentTime = System.currentTimeMillis();
-                            if (currentTime - lastClickTime < DEBOUNCE_DELAY) {
+                            // Alt-Tab repeats Tab on purpose; only debounce the rest.
+                            if (!key_type.endsWith("KEY_TAB")
+                                    && currentTime - lastClickTime < DEBOUNCE_DELAY) {
                                 Log.w(TAG, "忽略重复的按键触发信号");
                                 return;
                             }
@@ -446,7 +450,18 @@ public class MainActivity extends Activity {
                             if (!store.areShortcutsEnabled()) {
                                 return;
                             }
+                            that.lastShortcutKeySpec = key_type;
                             that.performKeyShortcut(action);
+                        });
+                    }
+
+                    @Override
+                    public void onKeyReleased(String key_type) {
+                        new Handler(Looper.getMainLooper()).post(() -> {
+                            MainActivity that = defaultDisplayInstance.get();
+                            if (that != null && !that.activityDestroyed) {
+                                that.onShortcutKeyReleased(key_type);
+                            }
                         });
                     }
                 });
@@ -522,6 +537,9 @@ public class MainActivity extends Activity {
                 break;
             case TOGGLE_WINDOW_LAUNCH:
                 toggleWindowLaunch();
+                break;
+            case WINDOW_SWITCHER:
+                onWindowSwitcherShortcut();
                 break;
         }
     }
@@ -965,6 +983,18 @@ public class MainActivity extends Activity {
     private boolean floatingWindowsLoweredForOcr;
     /** True between requesting OCR and its page closing, before windows are lowered. */
     private boolean screenOcrTriggerPending;
+    /** Alt-Tab style page listing the running floating windows. */
+    private FloatingWindowSwitcherView windowSwitcherView;
+    private boolean windowSwitcherShown;
+    private String windowSwitcherHoldKey;
+    private int windowSwitcherSelection;
+    private int windowSwitcherGeneration;
+    private final List<VirtualWindowController> windowSwitcherWindows = new ArrayList<>();
+    /** Floating-window packages, most recently used first (Alt-Tab order). */
+    private final List<String> floatingWindowMru = new ArrayList<>();
+    private Runnable windowSwitcherTimeout;
+    /** Key spec that triggered the running shortcut (e.g. LALT+KEY_TAB). */
+    private String lastShortcutKeySpec = "";
     private FrameLayout topChromeContainer;
     private LinearLayout topChromeContent;
     private FrameLayout topAppStripRoot;
@@ -2207,6 +2237,7 @@ public class MainActivity extends Activity {
             floatingBallController.hideNotificationPanel();
             floatingBallController.collapse();
         }
+        hideWindowSwitcher();
         super.onPause();
     }
 
@@ -2831,6 +2862,7 @@ public class MainActivity extends Activity {
             return;
         }
         releaseDirectBootBridgePrewarmHost();
+        hideWindowSwitcher();
         for (int i = 0; i < floatingWindowControllers.length; i++) {
             VirtualWindowController controller = floatingWindowControllers[i];
             if (controller != null) {
@@ -10783,6 +10815,10 @@ public class MainActivity extends Activity {
                             topFloatingSlot = slot;
                             focusedFloatingSlot = slot;
                             raiseFloatingBallAboveFloatingWindows(true);
+                            LauncherApp raised = windowApps[slot];
+                            if (raised != null) {
+                                noteFloatingWindowUsed(raised.packageName);
+                            }
                         }
 
                         @Override
@@ -10882,7 +10918,11 @@ public class MainActivity extends Activity {
         }
         VirtualWindowController existing = findFloatingWindow(packageName);
         if (existing != null) {
-            return existing.showApp(packageName, restartApp);
+            boolean shown = existing.showApp(packageName, restartApp);
+            if (shown) {
+                noteFloatingWindowUsed(packageName);
+            }
+            return shown;
         }
         int slot = findFreeFloatingWindowSlot();
         if (slot < 0) {
@@ -10892,7 +10932,28 @@ public class MainActivity extends Activity {
             return false;
         }
         VirtualWindowController controller = controllerForFloatingSlot(slot);
-        return controller != null && controller.showApp(packageName, restartApp);
+        boolean shown = controller != null && controller.showApp(packageName, restartApp);
+        if (shown) {
+            noteFloatingWindowUsed(packageName);
+        }
+        return shown;
+    }
+
+    /** Moves a floating-window package to the front of the Alt-Tab order. */
+    private void noteFloatingWindowUsed(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        floatingWindowMru.remove(packageName);
+        floatingWindowMru.add(0, packageName);
+        while (floatingWindowMru.size() > FLOATING_SLOT_COUNT) {
+            floatingWindowMru.remove(floatingWindowMru.size() - 1);
+        }
+    }
+
+    private int floatingWindowMruPosition(String packageName) {
+        int index = floatingWindowMru.indexOf(packageName);
+        return index < 0 ? Integer.MAX_VALUE : index;
     }
 
     /** Re-attaches the floating ball so it sorts above the floating windows. */
@@ -10930,6 +10991,243 @@ public class MainActivity extends Activity {
                 controller.showAfterHostedPage();
             }
         }
+    }
+
+    // -------------------------------------------------------- window switcher
+
+    /** Alt-Tab: the first press opens the page, later presses cycle the selection. */
+    private void onWindowSwitcherShortcut() {
+        if (windowSwitcherShown) {
+            advanceWindowSwitcher();
+        } else {
+            showWindowSwitcher();
+        }
+    }
+
+    private void showWindowSwitcher() {
+        if (activityDestroyed || windowSwitcherShown) {
+            return;
+        }
+        List<FloatingWindowSwitcherView.Item> items = collectWindowSwitcherItems();
+        if (items.isEmpty()) {
+            OneStepToast.makeText(this, "没有运行中的小窗", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        windowSwitcherHoldKey = firstKeyOf(lastShortcutKeySpec);
+        windowSwitcherSelection = initialWindowSwitcherSelection();
+        if (windowSwitcherView == null) {
+            windowSwitcherView = new FloatingWindowSwitcherView(this);
+            windowSwitcherView.setCallbacks(new FloatingWindowSwitcherView.Callbacks() {
+                @Override
+                public void onSelect(int index) {
+                    commitWindowSwitcher(index);
+                }
+
+                @Override
+                public void onCloseWindow(int index) {
+                    closeWindowFromSwitcher(index);
+                }
+            });
+        }
+        windowSwitcherView.setItems(items, windowSwitcherSelection);
+        windowSwitcherView.setVisibility(View.VISIBLE);
+        if (!attachWindowSwitcher()) {
+            windowSwitcherWindows.clear();
+            return;
+        }
+        windowSwitcherShown = true;
+        captureWindowSwitcherPreviews();
+        scheduleWindowSwitcherTimeout();
+        Log.d(TAG, "show window switcher windows=" + items.size()
+                + " hold=" + windowSwitcherHoldKey);
+    }
+
+    private boolean attachWindowSwitcher() {
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                width, height,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("OneStep window switcher");
+        WindowManager manager = getWindowManager();
+        try {
+            manager.addView(windowSwitcherView, params);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Window switcher overlay failed: "
+                    + e.getClass().getSimpleName());
+        }
+        params.token = getWindow().getDecorView().getWindowToken();
+        params.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
+        try {
+            manager.addView(windowSwitcherView, params);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Window switcher panel failed: "
+                    + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private void hideWindowSwitcher() {
+        if (windowSwitcherTimeout != null) {
+            mainHandler.removeCallbacks(windowSwitcherTimeout);
+            windowSwitcherTimeout = null;
+        }
+        windowSwitcherShown = false;
+        windowSwitcherGeneration++;
+        windowSwitcherWindows.clear();
+        windowSwitcherHoldKey = null;
+        if (windowSwitcherView == null) {
+            return;
+        }
+        try {
+            getWindowManager().removeViewImmediate(windowSwitcherView);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Remove window switcher failed: "
+                    + e.getClass().getSimpleName());
+        }
+        windowSwitcherView.releaseBitmaps();
+        windowSwitcherView.setVisibility(View.GONE);
+    }
+
+    private void advanceWindowSwitcher() {
+        if (windowSwitcherWindows.isEmpty()) {
+            hideWindowSwitcher();
+            return;
+        }
+        windowSwitcherSelection =
+                (windowSwitcherSelection + 1) % windowSwitcherWindows.size();
+        if (windowSwitcherView != null) {
+            windowSwitcherView.setSelected(windowSwitcherSelection);
+        }
+        scheduleWindowSwitcherTimeout();
+    }
+
+    /** Opens the selected window on top and closes the page (key release or tap). */
+    private void commitWindowSwitcher(int index) {
+        VirtualWindowController target = index >= 0 && index < windowSwitcherWindows.size()
+                ? windowSwitcherWindows.get(index) : null;
+        hideWindowSwitcher();
+        if (target != null && target.isShowing()) {
+            noteFloatingWindowUsed(target.currentPackage());
+            target.activate();
+            raiseFloatingBallAboveFloatingWindows(true);
+        }
+    }
+
+    /** The close button on a card: closes that floating window, page stays open. */
+    private void closeWindowFromSwitcher(int index) {
+        if (index < 0 || index >= windowSwitcherWindows.size()) {
+            return;
+        }
+        VirtualWindowController controller = windowSwitcherWindows.get(index);
+        String closingPackage = controller.currentPackage();
+        if (!TextUtils.isEmpty(closingPackage)) {
+            floatingWindowMru.remove(closingPackage);
+        }
+        controller.closeWindow(true, true);
+        if (!windowSwitcherShown) {
+            return;
+        }
+        List<FloatingWindowSwitcherView.Item> items = collectWindowSwitcherItems();
+        if (items.isEmpty()) {
+            hideWindowSwitcher();
+            return;
+        }
+        if (windowSwitcherSelection >= items.size()) {
+            windowSwitcherSelection = items.size() - 1;
+        }
+        windowSwitcherView.setItems(items, windowSwitcherSelection);
+        captureWindowSwitcherPreviews();
+        scheduleWindowSwitcherTimeout();
+    }
+
+    private List<FloatingWindowSwitcherView.Item> collectWindowSwitcherItems() {
+        windowSwitcherWindows.clear();
+        List<VirtualWindowController> controllers = new ArrayList<>();
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null && controller.isShowing()
+                    && controller.currentApp() != null) {
+                controllers.add(controller);
+            }
+        }
+        // The window picked last time comes first; the stable sort keeps slot order for
+        // windows that were never switched to.
+        Collections.sort(controllers, (first, second) -> Integer.compare(
+                floatingWindowMruPosition(first.currentPackage()),
+                floatingWindowMruPosition(second.currentPackage())));
+        List<FloatingWindowSwitcherView.Item> items = new ArrayList<>();
+        for (VirtualWindowController controller : controllers) {
+            LauncherApp app = controller.currentApp();
+            String label = TextUtils.isEmpty(app.label) ? app.packageName : app.label;
+            items.add(new FloatingWindowSwitcherView.Item(app.icon, label,
+                    controller.isMinimized()));
+            windowSwitcherWindows.add(controller);
+        }
+        return items;
+    }
+
+    private int initialWindowSwitcherSelection() {
+        // Card 0 is where the last switch landed; start on the window before it so a
+        // single Alt-Tab flips between the two most recent windows.
+        return windowSwitcherWindows.size() > 1 ? 1 : 0;
+    }
+
+    private void captureWindowSwitcherPreviews() {
+        final int generation = ++windowSwitcherGeneration;
+        for (int i = 0; i < windowSwitcherWindows.size(); i++) {
+            final int index = i;
+            windowSwitcherWindows.get(i).capturePreview(mainHandler, bitmap -> {
+                if (windowSwitcherShown && generation == windowSwitcherGeneration
+                        && windowSwitcherView != null
+                        && index < windowSwitcherView.itemCount()) {
+                    windowSwitcherView.setPreview(index, bitmap);
+                } else if (bitmap != null && !bitmap.isRecycled()) {
+                    bitmap.recycle();
+                }
+            });
+        }
+    }
+
+    private void scheduleWindowSwitcherTimeout() {
+        if (windowSwitcherTimeout != null) {
+            mainHandler.removeCallbacks(windowSwitcherTimeout);
+        }
+        windowSwitcherTimeout = () -> {
+            windowSwitcherTimeout = null;
+            // A lost key release must not leave the page stuck on screen.
+            if (windowSwitcherShown) {
+                hideWindowSwitcher();
+            }
+        };
+        mainHandler.postDelayed(windowSwitcherTimeout, 20000L);
+    }
+
+    /** Any key release reaches here; the page commits when its first key is released. */
+    private void onShortcutKeyReleased(String keySpec) {
+        if (!windowSwitcherShown || windowSwitcherHoldKey == null) {
+            return;
+        }
+        if (windowSwitcherHoldKey.equals(keySpec)) {
+            commitWindowSwitcher(windowSwitcherSelection);
+        }
+    }
+
+    /** First token of a normalized key spec: the key the user holds down. */
+    private static String firstKeyOf(String keySpec) {
+        String normalized = KeyShortcut.normalizeKey(keySpec);
+        if (TextUtils.isEmpty(normalized)) {
+            return null;
+        }
+        int separator = normalized.indexOf('+');
+        return separator < 0 ? normalized : normalized.substring(0, separator);
     }
 
     private static boolean isScreenOcrPagePackage(String packageName) {

@@ -1,12 +1,20 @@
 package com.sangluo.onestep.ui.virtualwindow;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.PixelCopy;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
@@ -120,6 +128,90 @@ public final class VirtualWindowController {
 
     public boolean isMinimized() {
         return state != null && state.minimized;
+    }
+
+    /** The app hosted in this window, or null while it is closed. */
+    public LauncherApp currentApp() {
+        return app;
+    }
+
+    /** Brings the window to the front, restoring it first when it is minimized. */
+    public void activate() {
+        if (windowView == null) {
+            return;
+        }
+        restoreFromMinimizedIfNeeded();
+        raise();
+    }
+
+    /** Receives a preview bitmap, or null when the hosted surface cannot be captured. */
+    public interface PreviewCallback {
+        void onPreview(Bitmap bitmap);
+    }
+
+    /**
+     * Copies the hosted surface into a bitmap for the Alt-Tab switcher. The callback runs
+     * on the given handler; a null bitmap means the window is hidden or not ready.
+     */
+    public void capturePreview(Handler handler, PreviewCallback callback) {
+        VirtualWindowContent backend = content;
+        SurfaceView surfaceView = findSurfaceView(backend == null ? null : backend.getView());
+        if (!windowAttached || surfaceView == null) {
+            callback.onPreview(null);
+            return;
+        }
+        SurfaceHolder holder = surfaceView.getHolder();
+        if (holder.getSurface() == null || !holder.getSurface().isValid()) {
+            callback.onPreview(null);
+            return;
+        }
+        Rect frame = holder.getSurfaceFrame();
+        int width = frame.width() > 0 ? frame.width() : surfaceView.getWidth();
+        int height = frame.height() > 0 ? frame.height() : surfaceView.getHeight();
+        if (width <= 0 || height <= 0) {
+            callback.onPreview(null);
+            return;
+        }
+        Bitmap bitmap = null;
+        try {
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            final Bitmap target = bitmap;
+            PixelCopy.request(surfaceView, target, result -> {
+                if (result == PixelCopy.SUCCESS) {
+                    Log.d(TAG, "Preview captured for " + packageName + " "
+                            + width + "x" + height);
+                    callback.onPreview(target);
+                } else {
+                    Log.d(TAG, "Preview capture failed for " + packageName
+                            + " result=" + result);
+                    target.recycle();
+                    callback.onPreview(null);
+                }
+            }, handler);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "Capture preview failed: " + e.getClass().getSimpleName());
+            if (bitmap != null && !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+            callback.onPreview(null);
+        }
+    }
+
+    /** The hosted app surface is nested inside the host frame; find it for previews. */
+    private static SurfaceView findSurfaceView(View view) {
+        if (view instanceof SurfaceView) {
+            return (SurfaceView) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SurfaceView found = findSurfaceView(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /** Opens the app in the floating window, reusing an existing window for it. */

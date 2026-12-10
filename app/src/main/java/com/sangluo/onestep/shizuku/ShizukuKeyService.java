@@ -71,10 +71,16 @@ public class ShizukuKeyService extends IShizukuKeyService.Stub {
                             pressedModifiers.add(modifier);
                         } else if ("UP".equals(state)) {
                             pressedModifiers.remove(modifier);
+                            // The window switcher stays open while its first key is
+                            // held, so releases must reach the app.
+                            dispatchKeyReleased(modifier);
                         }
                         continue;
                     }
                     if (!"DOWN".equals(state)) {
+                        if ("UP".equals(state)) {
+                            dispatchKeyReleased(linuxKey);
+                        }
                         continue;
                     }
                     StringBuilder keySpec = new StringBuilder();
@@ -129,16 +135,31 @@ public class ShizukuKeyService extends IShizukuKeyService.Stub {
      */
     private synchronized void dispatchKeyEvent(String key_type) {
         long currentTime = System.currentTimeMillis();
-        if (currentTime - mLastTriggerTime > DEBOUNCE_INTERVAL_MS) {
-            mLastTriggerTime = currentTime;
-            Log.d(TAG, "【全局按键触发成功！】 " + key_type);
-            if (mCallback != null) {
-                try {
-                    mCallback.onEscPressed(key_type);
-                } catch (RemoteException e) {
-                    Log.e(TAG, "回调主 App 失败", e);
-                }
+        // The window switcher cycles on repeated Tab presses, which must not be
+        // swallowed by the duplicate-event debounce.
+        boolean repeatable = key_type.endsWith("KEY_TAB");
+        if (!repeatable && currentTime - mLastTriggerTime <= DEBOUNCE_INTERVAL_MS) {
+            return;
+        }
+        mLastTriggerTime = currentTime;
+        Log.d(TAG, "【全局按键触发成功！】 " + key_type);
+        if (mCallback != null) {
+            try {
+                mCallback.onEscPressed(key_type);
+            } catch (RemoteException e) {
+                Log.e(TAG, "回调主 App 失败", e);
             }
+        }
+    }
+
+    private void dispatchKeyReleased(String key_type) {
+        if (mCallback == null) {
+            return;
+        }
+        try {
+            mCallback.onKeyReleased(key_type);
+        } catch (RemoteException e) {
+            Log.e(TAG, "回调主 App 失败", e);
         }
     }
 
