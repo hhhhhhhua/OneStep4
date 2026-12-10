@@ -50,6 +50,7 @@ public final class OneStepSettingsStore {
     private static final String PREF_VERTICAL_WINDOW_LAYOUT = "vertical_window_layout";
     private static final String PREF_SIDE_WINDOW_COUNT = "side_window_count";
     private static final String PREF_FLOATING_WINDOW_COUNT = "floating_window_count";
+    private static final String PREF_WINDOW_LAUNCH_ENABLED = "window_launch_enabled";
     private static final String PREF_TOP_NAV_VERTICAL_MARGIN_SCALE =
             "top_nav_vertical_margin_scale";
     private static final String PREF_TOP_NAV_SHOW_SECONDS = "top_nav_show_seconds";
@@ -275,6 +276,15 @@ public final class OneStepSettingsStore {
 
     public void saveFloatingBallEnabled(boolean enabled) {
         preferences.edit().putBoolean(PREF_FLOATING_BALL_ENABLED, enabled).apply();
+    }
+
+    /** When on, every app launch opens as a floating window instead of a slot. */
+    public boolean isWindowLaunchEnabled() {
+        return preferences.getBoolean(PREF_WINDOW_LAUNCH_ENABLED, false);
+    }
+
+    public void saveWindowLaunchEnabled(boolean enabled) {
+        preferences.edit().putBoolean(PREF_WINDOW_LAUNCH_ENABLED, enabled).apply();
     }
 
     public boolean isFloatingBallDockingEnabled() {

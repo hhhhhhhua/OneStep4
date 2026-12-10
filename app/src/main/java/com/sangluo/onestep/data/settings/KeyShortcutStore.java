@@ -21,6 +21,7 @@ public final class KeyShortcutStore {
     private static final String PREF_TOGGLE_KEY_MIGRATED = "toggle_key_migrated";
     private static final String PREF_FLOATING_WINDOW_KEYS_MIGRATED = "floating_window_keys_migrated";
     private static final String PREF_TRANSLATE_KEY_MIGRATED = "translate_key_migrated";
+    private static final String PREF_WINDOW_LAUNCH_KEY_MIGRATED = "window_launch_key_migrated";
 
     private final SharedPreferences preferences;
 
@@ -56,6 +57,7 @@ public final class KeyShortcutStore {
         migrateToggleShortcut(shortcuts);
         migrateFloatingWindowShortcuts(shortcuts);
         migrateTranslateShortcut(shortcuts);
+        migrateWindowLaunchShortcut(shortcuts);
         return shortcuts;
     }
 
@@ -119,6 +121,21 @@ public final class KeyShortcutStore {
         preferences.edit().putBoolean(PREF_TRANSLATE_KEY_MIGRATED, true).apply();
     }
 
+    /**
+     * Existing installs saved their bindings before the 小窗启动 shortcut existed; add the
+     * default RightCtrl+- binding once so it works right after upgrading.
+     */
+    private void migrateWindowLaunchShortcut(List<KeyShortcut> shortcuts) {
+        if (preferences.getBoolean(PREF_WINDOW_LAUNCH_KEY_MIGRATED, false)) {
+            return;
+        }
+        if (addMissingShortcut(shortcuts,
+                KeyShortcutAction.TOGGLE_WINDOW_LAUNCH, "RCTRL+KEY_MINUS")) {
+            save(shortcuts);
+        }
+        preferences.edit().putBoolean(PREF_WINDOW_LAUNCH_KEY_MIGRATED, true).apply();
+    }
+
     private static boolean addMissingShortcut(List<KeyShortcut> shortcuts,
                                               KeyShortcutAction action, String keySpec) {
         boolean hasAction = false;
@@ -155,6 +172,7 @@ public final class KeyShortcutStore {
         defaults.add(new KeyShortcut("RCTRL+KEY_W", KeyShortcutAction.WINDOW_MAIN_SLOT));
         defaults.add(new KeyShortcut("RCTRL+KEY_ENTER", KeyShortcutAction.TOGGLE_NOTE));
         defaults.add(new KeyShortcut("RCTRL+KEY_EQUAL", KeyShortcutAction.SCREEN_TRANSLATE));
+        defaults.add(new KeyShortcut("RCTRL+KEY_MINUS", KeyShortcutAction.TOGGLE_WINDOW_LAUNCH));
         return defaults;
     }
 

@@ -54,6 +54,10 @@ public final class FloatingBallOverlayView extends View {
     private static final int NOTE_BACKGROUND_DARK = 0xffa83360;
     private static final int TRANSLATE_BACKGROUND_LIGHT = 0xff6f9bff;
     private static final int TRANSLATE_BACKGROUND_DARK = 0xff2d4fa3;
+    private static final int WINDOW_LAUNCH_ON_LIGHT = 0xff34c759;
+    private static final int WINDOW_LAUNCH_ON_DARK = 0xff1b7a35;
+    private static final int WINDOW_LAUNCH_OFF_LIGHT = 0xff9a9aa0;
+    private static final int WINDOW_LAUNCH_OFF_DARK = 0xff55555c;
     private static final int ITEM_STROKE = 0x55ffffff;
     private static final int HIGHLIGHT_STROKE = 0xffffffff;
     private static final int ACTIVE_MAIN_STROKE = 0xff34c759;
@@ -88,6 +92,8 @@ public final class FloatingBallOverlayView extends View {
     private final Paint noteGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint translateBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint translateGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint windowLaunchBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint windowLaunchGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF labelRect = new RectF();
     private final RectF screenshotBodyRect = new RectF();
     private final RectF notePageRect = new RectF();
@@ -108,6 +114,8 @@ public final class FloatingBallOverlayView extends View {
     private boolean taskManagerHighlighted;
     private boolean noteHighlighted;
     private boolean translateHighlighted;
+    private boolean windowLaunchHighlighted;
+    private boolean windowLaunchEnabled;
     private float progress;
     private boolean interactive;
     private ValueAnimator animator;
@@ -187,6 +195,11 @@ public final class FloatingBallOverlayView extends View {
         translateGlyphPaint.setTextAlign(Paint.Align.CENTER);
         translateGlyphPaint.setTextSize(dp(15));
         translateGlyphPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        windowLaunchGlyphPaint.setColor(Color.WHITE);
+        windowLaunchGlyphPaint.setTextAlign(Paint.Align.CENTER);
+        windowLaunchGlyphPaint.setTextSize(dp(14));
+        windowLaunchGlyphPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        windowLaunchGlyphPaint.setStyle(Paint.Style.FILL);
     }
 
     public void setTouchListener(TouchListener listener) {
@@ -210,6 +223,7 @@ public final class FloatingBallOverlayView extends View {
         this.taskManagerHighlighted = false;
         this.noteHighlighted = false;
         this.translateHighlighted = false;
+        this.windowLaunchHighlighted = false;
         invalidate();
     }
 
@@ -285,6 +299,23 @@ public final class FloatingBallOverlayView extends View {
         invalidate();
     }
 
+    public void setWindowLaunchHighlighted(boolean highlighted) {
+        if (windowLaunchHighlighted == highlighted) {
+            return;
+        }
+        windowLaunchHighlighted = highlighted;
+        invalidate();
+    }
+
+    /** On = every app launches as a floating window; tinted green, slash when off. */
+    public void setWindowLaunchEnabled(boolean enabled) {
+        if (windowLaunchEnabled == enabled) {
+            return;
+        }
+        windowLaunchEnabled = enabled;
+        invalidate();
+    }
+
     public void setInteractive(boolean interactive) {
         this.interactive = interactive;
         setClickable(interactive);
@@ -312,6 +343,7 @@ public final class FloatingBallOverlayView extends View {
                 taskManagerHighlighted = false;
                 noteHighlighted = false;
                 translateHighlighted = false;
+                windowLaunchHighlighted = false;
                 invalidate();
             }
         });
@@ -381,6 +413,7 @@ public final class FloatingBallOverlayView extends View {
             drawTaskManager(canvas, centers[0], centers[1]);
             drawNote(canvas, centers[0], centers[1]);
             drawTranslate(canvas, centers[0], centers[1]);
+            drawWindowLaunch(canvas, centers[0], centers[1]);
         }
         canvas.restoreToCount(layer);
 
@@ -651,6 +684,38 @@ public final class FloatingBallOverlayView extends View {
     }
 
     /**
+     * 小窗启动 control: left of the 截图 control, in both layers, so it never takes a
+     * ring app slot. Green while on; grey with a slash while off.
+     */
+    private void drawWindowLaunch(Canvas canvas, float switchCx, float switchCy) {
+        float cx = FloatingBallLayoutPolicy.windowLaunchCenterX(switchCx, itemRadiusPx);
+        float cy = FloatingBallLayoutPolicy.windowLaunchCenterY(
+                switchCy, itemRadiusPx, getHeight());
+        float baseRadius = itemRadiusPx * 0.86f;
+        float drawRadius = windowLaunchHighlighted ? baseRadius * 1.12f : baseRadius;
+        int light = windowLaunchEnabled ? WINDOW_LAUNCH_ON_LIGHT : WINDOW_LAUNCH_OFF_LIGHT;
+        int dark = windowLaunchEnabled ? WINDOW_LAUNCH_ON_DARK : WINDOW_LAUNCH_OFF_DARK;
+
+        windowLaunchBackgroundPaint.setShader(new LinearGradient(
+                cx - drawRadius, cy - drawRadius, cx + drawRadius, cy + drawRadius,
+                light, dark, Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, drawRadius, windowLaunchBackgroundPaint);
+        windowLaunchBackgroundPaint.setShader(null);
+        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        if (windowLaunchHighlighted) {
+            canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
+        }
+        Paint.FontMetrics metrics = windowLaunchGlyphPaint.getFontMetrics();
+        float baseline = cy - (metrics.ascent + metrics.descent) / 2f;
+        canvas.drawText("窗", cx, baseline, windowLaunchGlyphPaint);
+        if (!windowLaunchEnabled) {
+            float slash = drawRadius * 0.72f;
+            canvas.drawLine(cx - slash, cy + slash, cx + slash, cy - slash,
+                    noteGlyphPaint);
+        }
+    }
+
+    /**
      * 通知 control: below the 识屏 control, on the right, in both layers, so it never
      * takes a ring app slot.
      */
@@ -743,6 +808,8 @@ public final class FloatingBallOverlayView extends View {
                 : backgroundActionHighlighted ? "放入后台"
                 : taskManagerHighlighted ? "任务管理"
                 : translateHighlighted ? "翻译"
+                : windowLaunchHighlighted
+                        ? (windowLaunchEnabled ? "关闭小窗启动" : "开启小窗启动")
                 : noteHighlighted ? "记笔记"
                 : highlightedItem != null && !TextUtils.isEmpty(highlightedItem.label())
                         ? highlightedItem.label() : layerLabel;

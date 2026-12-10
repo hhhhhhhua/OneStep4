@@ -10,6 +10,19 @@ public class FloatingBallLayoutPolicyTest {
     private static final float DELTA = 0.01f;
 
     @Test
+    public void windowLaunchControlSitsLeftOfTheScreenshotControl() {
+        float itemRadius = 20f;
+        float screenshotX = FloatingBallLayoutPolicy.screenshotCenterX(500f, itemRadius);
+        float windowX = FloatingBallLayoutPolicy.windowLaunchCenterX(500f, itemRadius);
+        assertEquals(screenshotX - itemRadius * 2.15f, windowX, DELTA);
+        assertEquals(
+                FloatingBallLayoutPolicy.screenshotCenterY(400f, itemRadius, 1600f),
+                FloatingBallLayoutPolicy.windowLaunchCenterY(400f, itemRadius, 1600f),
+                DELTA);
+        assertTrue(windowX < screenshotX);
+    }
+
+    @Test
     public void reservesOneSlotForTheLayerSwitchControl() {
         assertEquals(1, FloatingBallLayoutPolicy.slotCount(0));
         assertEquals(9, FloatingBallLayoutPolicy.slotCount(8));

@@ -16,7 +16,8 @@ public enum KeyShortcutAction {
     BIND_DEVICE("绑定/解绑外设到主 slot"),
     WINDOW_MAIN_SLOT("主 slot 窗口化运行"),
     TOGGLE_NOTE("打开/小化记笔记"),
-    SCREEN_TRANSLATE("翻译");
+    SCREEN_TRANSLATE("翻译"),
+    TOGGLE_WINDOW_LAUNCH("开启/关闭小窗启动");
 
     public final String label;
 

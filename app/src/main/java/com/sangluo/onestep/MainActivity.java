@@ -520,6 +520,9 @@ public class MainActivity extends Activity {
             case SCREEN_TRANSLATE:
                 triggerScreenTranslate();
                 break;
+            case TOGGLE_WINDOW_LAUNCH:
+                toggleWindowLaunch();
+                break;
         }
     }
 
@@ -1097,6 +1100,8 @@ public class MainActivity extends Activity {
     private boolean verticalWindowLayout;
     private int sideWindowCount = DEFAULT_SIDE_WINDOWS;
     private int floatingWindowCount = OneStepSettings.DEFAULT_FLOATING_WINDOWS;
+    /** When on, every app the user launches opens as a Windows-style floating window. */
+    private volatile boolean windowLaunchEnabled;
     private int topNavVerticalMarginScalePct = TOP_NAV_VERTICAL_MARGIN_SCALE_DEFAULT;
     private int oneStepTriggerAreaScalePct = ONE_STEP_TRIGGER_AREA_SCALE_DEFAULT;
     private int cornerTriggerSensitivityPct = CORNER_TRIGGER_SENSITIVITY_DEFAULT;
@@ -3297,6 +3302,7 @@ public class MainActivity extends Activity {
         applyWindowLayout(false);
         addCornerTriggers(root);
         floatingBallController = createFloatingBallController();
+        floatingBallController.setWindowLaunchEnabled(windowLaunchEnabled);
         floatingBallController.attach();
         return root;
     }
@@ -4329,7 +4335,7 @@ public class MainActivity extends Activity {
             AppShortcutView shortcut = new AppShortcutView(this, false, iconSizeDp, 0);
             shortcut.setStatusIndicatorEnabled(true);
             shortcut.bind(app);
-            shortcut.setOnClickListener(v -> addOrFocusApp(app));
+            shortcut.setOnClickListener(v -> openAppFromUser(app));
             int cellWidthDp = getTopAppStripCellWidthDp(iconSizeDp);
             LinearLayout.LayoutParams shortcutLp = new LinearLayout.LayoutParams(dp(cellWidthDp),
                     ViewGroup.LayoutParams.MATCH_PARENT);
@@ -4924,7 +4930,7 @@ public class MainActivity extends Activity {
                 AppShortcutView shortcut = new AppShortcutView(this, true,
                         getDesktopGridIconSizeDp(), getDesktopGridTextSizeDp());
                 shortcut.bind(app);
-                shortcut.setOnClickListener(v -> addOrFocusApp(app));
+                shortcut.setOnClickListener(v -> openAppFromUser(app));
                 cell.addView(shortcut, matchFrame());
                 shortcutViews.add(shortcut);
             }
@@ -4967,6 +4973,7 @@ public class MainActivity extends Activity {
         verticalWindowLayout = settings.verticalWindowLayout;
         sideWindowCount = settings.sideWindowCount;
         floatingWindowCount = Math.min(settings.floatingWindowCount, FLOATING_SLOT_COUNT);
+        windowLaunchEnabled = settingsStore.isWindowLaunchEnabled();
         topNavVerticalMarginScalePct = settings.topNavVerticalMarginScalePct;
         oneStepTriggerAreaScalePct = settings.oneStepTriggerAreaScalePct;
         cornerTriggerSensitivityPct = settings.cornerTriggerSensitivityPct;
@@ -5598,7 +5605,7 @@ public class MainActivity extends Activity {
                 return createLauncherAppForPackage(packageName);
             }
             @Override public void addOrFocusApp(LauncherApp app) {
-                MainActivity.this.addOrFocusApp(app);
+                openAppFromUser(app);
             }
             @Override public int dp(float value) { return MainActivity.this.dp(value); }
         });
@@ -6420,7 +6427,7 @@ public class MainActivity extends Activity {
                 LauncherApp app = launcherApps.get(appIndex);
                 AppShortcutView shortcut = new AppShortcutView(this, showLabel, iconSizeDp, textSizeDp);
                 shortcut.bind(app);
-                shortcut.setOnClickListener(v -> addOrFocusApp(app));
+                shortcut.setOnClickListener(v -> openAppFromUser(app));
                 cell.addView(shortcut, matchFrame());
                 shortcutViews.add(shortcut);
             }
@@ -7423,6 +7430,15 @@ public class MainActivity extends Activity {
                     sourceSlot, sourcePackage, targetApp, intent,
                     sharedImageMimeType, sharedImageDescriptor);
         }
+        if (windowLaunchEnabled && !targetApp.isHomeEntry()) {
+            LauncherApp launchApp = targetApp;
+            Intent routedIntent = new Intent(intent);
+            return mainHandler.post(() -> {
+                if (!activityDestroyed) {
+                    openAppFromUser(launchApp, routedIntent);
+                }
+            });
+        }
         RoutedAppLaunch routedLaunch = new RoutedAppLaunch(
                 sourceSlot, sourcePackage, targetApp, new Intent(intent), null);
         return mainHandler.post(() -> enqueueCrossAppRoute(routedLaunch));
@@ -7689,6 +7705,66 @@ public class MainActivity extends Activity {
         return app != null && (routedLaunchIntents.containsKey(app.instanceKey())
                 || (app.isCurrentUser()
                 && routedLaunchIntents.containsKey(app.packageName)));
+    }
+
+    /**
+     * User-initiated app open. With 小窗启动 on, the app opens in a Windows-style floating
+     * window; otherwise it takes a OneStep slot as usual. A routed intent (cross-app
+     * launch) is handed to whichever host ends up starting the app.
+     */
+    private void openAppFromUser(LauncherApp app) {
+        openAppFromUser(app, null);
+    }
+
+    private void openAppFromUser(LauncherApp app, Intent routedIntent) {
+        if (app == null) {
+            return;
+        }
+        if (app.opensAppInfo()) {
+            openUnlistedEntryAppInfo(app);
+            return;
+        }
+        // An app already hosted in a regular slot is surfaced there instead of being
+        // force-restarted inside a floating window.
+        boolean useFloating = windowLaunchEnabled && !app.isHomeEntry()
+                && hasRootAccessForAppLaunch() && findSlot(app) < 0;
+        if (useFloating) {
+            boolean freshWindow = findFloatingWindow(app.packageName) == null;
+            // A fresh virtual display consumes the routed intent while starting; an
+            // already visible window is only raised, so don't leave a stale intent.
+            if (freshWindow && routedIntent != null) {
+                routedLaunchIntents.put(app.instanceKey(), routedIntent);
+            }
+            if (showFloatingApp(app.packageName, true)) {
+                return;
+            }
+            if (!freshWindow && routedIntent != null) {
+                routedLaunchIntents.put(app.instanceKey(), routedIntent);
+            }
+        } else if (routedIntent != null) {
+            routedLaunchIntents.put(app.instanceKey(), routedIntent);
+        }
+        addOrFocusApp(app);
+    }
+
+    /** Ball control / keyboard shortcut: flips 小窗启动 and mirrors it on the ball. */
+    private void toggleWindowLaunch() {
+        setWindowLaunchEnabled(!windowLaunchEnabled);
+    }
+
+    private void setWindowLaunchEnabled(boolean enabled) {
+        if (windowLaunchEnabled == enabled) {
+            return;
+        }
+        windowLaunchEnabled = enabled;
+        if (settingsStore != null) {
+            settingsStore.saveWindowLaunchEnabled(enabled);
+        }
+        if (floatingBallController != null) {
+            floatingBallController.setWindowLaunchEnabled(enabled);
+        }
+        OneStepToast.makeText(this, enabled ? "小窗启动已开启" : "小窗启动已关闭",
+                Toast.LENGTH_SHORT).show();
     }
 
     private void addOrFocusApp(LauncherApp app) {
@@ -10450,16 +10526,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onOpenApp(LauncherApp app) {
-                if (app != null && app.opensAppInfo()) {
-                    openUnlistedEntryAppInfo(app);
-                    return;
-                }
-                int slot = !multiWindowMode ? findSlot(app) : -1;
-                if (slot >= 0) {
-                    focusSlotFromBall(slot, app);
-                } else {
-                    addOrFocusApp(app);
-                }
+                openAppFromUser(app);
             }
 
             @Override
@@ -10509,6 +10576,11 @@ public class MainActivity extends Activity {
             @Override
             public void onTranslate() {
                 triggerScreenTranslate();
+            }
+
+            @Override
+            public void onToggleWindowLaunch() {
+                toggleWindowLaunch();
             }
 
             @Override
@@ -11237,7 +11309,7 @@ public class MainActivity extends Activity {
         if (activityDestroyed || entry == null) {
             return;
         }
-        addOrFocusApp(entry.app);
+        openAppFromUser(entry.app);
     }
 
     private void killTaskManagerApp(TaskManagerDialog.Entry entry,
@@ -11323,7 +11395,7 @@ public class MainActivity extends Activity {
                             "无法在 OneStep 打开该应用：" + appLabel, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                addOrFocusApp(app);
+                openAppFromUser(app);
             });
         });
     }

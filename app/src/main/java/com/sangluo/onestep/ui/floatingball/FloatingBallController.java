@@ -135,6 +135,9 @@ public final class FloatingBallController {
         /** Runs the full-screen translation on OneStep's display. */
         void onTranslate();
 
+        /** Toggles "every app launches as a floating window". */
+        void onToggleWindowLaunch();
+
         boolean hasNotificationAccess();
 
         void onRequestNotificationAccess();
@@ -225,6 +228,11 @@ public final class FloatingBallController {
     private boolean translateHighlighted;
     private float translateCenterX;
     private float translateCenterY;
+    /** Screen-positioned 小窗启动 control, left of 截图. */
+    private boolean windowLaunchHighlighted;
+    private float windowLaunchCenterX;
+    private float windowLaunchCenterY;
+    private boolean windowLaunchEnabled;
 
     private final MediaNotificationListenerService.NotificationUpdateListener
             notificationUpdateListener = this::onNotificationsChanged;
@@ -601,6 +609,7 @@ public final class FloatingBallController {
         taskManagerHighlighted = false;
         noteHighlighted = false;
         translateHighlighted = false;
+        windowLaunchHighlighted = false;
         if (overlay != null) {
             setOverlayInteractive(false);
             overlay.setHighlight(-1);
@@ -612,6 +621,7 @@ public final class FloatingBallController {
             overlay.setTaskManagerHighlighted(false);
             overlay.setNoteHighlighted(false);
             overlay.setTranslateHighlighted(false);
+            overlay.setWindowLaunchHighlighted(false);
             overlay.playCollapse();
         }
         if (ball != null) {
@@ -979,6 +989,9 @@ public final class FloatingBallController {
                 } else if (translateHighlighted) {
                     collapse();
                     callbacks.onTranslate();
+                } else if (windowLaunchHighlighted) {
+                    collapse();
+                    callbacks.onToggleWindowLaunch();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {
@@ -1117,10 +1130,17 @@ public final class FloatingBallController {
         translateCenterY = FloatingBallLayoutPolicy.translateCenterY(
                 ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         translateHighlighted = false;
+        windowLaunchCenterX = FloatingBallLayoutPolicy.windowLaunchCenterX(
+                ringCenters[0], itemRadiusPx);
+        windowLaunchCenterY = FloatingBallLayoutPolicy.windowLaunchCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
+        windowLaunchHighlighted = false;
         Log.d(TAG, "ring geometry center=" + ringCenters[0] + "," + ringCenters[1]
                 + " radius=" + geometry[2] + " item=" + itemRadiusPx
                 + " note=" + noteCenterX + "," + noteCenterY
-                + " translate=" + translateCenterX + "," + translateCenterY);
+                + " translate=" + translateCenterX + "," + translateCenterY
+                + " windowLaunch=" + windowLaunchCenterX + "," + windowLaunchCenterY);
+        overlay.setWindowLaunchEnabled(windowLaunchEnabled);
         overlay.setRing(items, layerLabel(), geometry[0], geometry[1], geometry[2],
                 itemRadiusPx);
         overlay.setHighlight(-1);
@@ -1215,8 +1235,9 @@ public final class FloatingBallController {
         boolean onTaskManager = isTaskManagerHit(touchX, touchY);
         boolean onNote = isNoteHit(touchX, touchY);
         boolean onTranslate = isTranslateHit(touchX, touchY);
+        boolean onWindowLaunch = isWindowLaunchHit(touchX, touchY);
         if ((onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote || onTranslate) && index >= 0) {
+                || onTaskManager || onNote || onTranslate || onWindowLaunch) && index >= 0) {
             // The satellites sit close to the ring near 12 o'clock; nearest wins.
             float ringDistance = distanceSquared(touchX, touchY,
                     ringCenters[index * 2], ringCenters[index * 2 + 1]);
@@ -1236,9 +1257,11 @@ public final class FloatingBallController {
                     noteCenterX, noteCenterY) < ringDistance;
             onTranslate = onTranslate && distanceSquared(touchX, touchY,
                     translateCenterX, translateCenterY) < ringDistance;
+            onWindowLaunch = onWindowLaunch && distanceSquared(touchX, touchY,
+                    windowLaunchCenterX, windowLaunchCenterY) < ringDistance;
         }
         if (onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote || onTranslate) {
+                || onTaskManager || onNote || onTranslate || onWindowLaunch) {
             float bestDistance = Float.MAX_VALUE;
             boolean bestOcr = false;
             boolean bestKill = false;
@@ -1248,6 +1271,7 @@ public final class FloatingBallController {
             boolean bestTaskManager = false;
             boolean bestNote = false;
             boolean bestTranslate = false;
+            boolean bestWindowLaunch = false;
             if (onOcr) {
                 bestDistance = distanceSquared(touchX, touchY, ocrCenterX, ocrCenterY);
                 bestOcr = true;
@@ -1341,6 +1365,22 @@ public final class FloatingBallController {
                     bestTranslate = true;
                 }
             }
+            if (onWindowLaunch) {
+                float distance = distanceSquared(
+                        touchX, touchY, windowLaunchCenterX, windowLaunchCenterY);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestOcr = false;
+                    bestKill = false;
+                    bestScreenshot = false;
+                    bestNotification = false;
+                    bestBackgroundAction = false;
+                    bestTaskManager = false;
+                    bestNote = false;
+                    bestTranslate = false;
+                    bestWindowLaunch = true;
+                }
+            }
             onOcr = bestOcr;
             onKill = bestKill;
             onScreenshot = bestScreenshot;
@@ -1349,6 +1389,7 @@ public final class FloatingBallController {
             onTaskManager = bestTaskManager;
             onNote = bestNote;
             onTranslate = bestTranslate;
+            onWindowLaunch = bestWindowLaunch;
             index = -1;
         }
         setOcrHighlighted(onOcr);
@@ -1359,6 +1400,7 @@ public final class FloatingBallController {
         setTaskManagerHighlighted(onTaskManager);
         setNoteHighlighted(onNote);
         setTranslateHighlighted(onTranslate);
+        setWindowLaunchHighlighted(onWindowLaunch);
         setHighlight(index);
     }
 
@@ -1425,6 +1467,12 @@ public final class FloatingBallController {
         float threshold = itemRadiusPx + hitSlopPx;
         return distanceSquared(touchX, touchY, translateCenterX,
                 translateCenterY) <= threshold * threshold;
+    }
+
+    private boolean isWindowLaunchHit(float touchX, float touchY) {
+        float threshold = itemRadiusPx + hitSlopPx;
+        return distanceSquared(touchX, touchY, windowLaunchCenterX,
+                windowLaunchCenterY) <= threshold * threshold;
     }
 
     private void setOcrHighlighted(boolean highlighted) {
@@ -1555,6 +1603,33 @@ public final class FloatingBallController {
         }
     }
 
+    private void setWindowLaunchHighlighted(boolean highlighted) {
+        if (windowLaunchHighlighted == highlighted) {
+            return;
+        }
+        windowLaunchHighlighted = highlighted;
+        if (overlay != null) {
+            overlay.setWindowLaunchHighlighted(highlighted);
+        }
+        if (highlighted) {
+            cancelDwell();
+            if (ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+    }
+
+    /** Shows the 小窗启动 state on the ball control (enabled uses its accent colour). */
+    public void setWindowLaunchEnabled(boolean enabled) {
+        if (windowLaunchEnabled == enabled) {
+            return;
+        }
+        windowLaunchEnabled = enabled;
+        if (overlay != null) {
+            overlay.setWindowLaunchEnabled(enabled);
+        }
+    }
+
     private static float distanceSquared(float ax, float ay, float bx, float by) {
         float dx = ax - bx;
         float dy = ay - by;
@@ -1670,6 +1745,9 @@ public final class FloatingBallController {
                 } else if (translateHighlighted) {
                     collapse();
                     callbacks.onTranslate();
+                } else if (windowLaunchHighlighted) {
+                    collapse();
+                    callbacks.onToggleWindowLaunch();
                 } else if (highlightIndex >= 0) {
                     execute(highlightIndex);
                 } else {
