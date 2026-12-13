@@ -2614,9 +2614,23 @@ public class MainActivity extends Activity {
             int sourceSlot, LauncherApp currentApp, RootVirtualDisplayHost sourceHost) {
         LauncherApp selectedDesktop = resolveBuiltInDesktopApp();
         int existingDesktopSlot = selectedDesktop == null
-                ? -1 : findSlotByComponent(selectedDesktop.componentName);
+                ? findDesktopHomeSlot()
+                : findSlotByComponent(selectedDesktop.componentName);
+        // A system dialog (permission pages, pickers) or an app backgrounding itself can
+        // briefly reveal the desktop task that sits under the hosted app on the same
+        // virtual display. That transient surface is not a HOME request: routing it would
+        // spawn an extra slot and hijack the main pane. Only a desktop that already owns
+        // a OneStep container represents a real HOME request.
+        if (existingDesktopSlot < 0) {
+            Log.i(TAG, "Keep desktop out of a new slot after transient HOME surface: sourceSlot="
+                    + sourceSlot + ", app=" + currentApp.packageName);
+            if (!sourceHost.restart(currentApp)) {
+                sourceHost.concealHostedSurfaceForDesktopTakeover(currentApp);
+            }
+            return;
+        }
         boolean canKeepCurrentApp = findEmptySideSlot() >= 0
-                || (existingDesktopSlot >= 0 && existingDesktopSlot != sourceSlot
+                || (existingDesktopSlot != sourceSlot
                 && !embeddedSlotClosing[existingDesktopSlot]);
 
         Log.i(TAG, "Route hosted HOME through OneStep containers: sourceSlot="
