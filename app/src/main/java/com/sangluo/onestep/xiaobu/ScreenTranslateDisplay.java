@@ -94,6 +94,7 @@ public final class ScreenTranslateDisplay {
         hookView(loader);
         hookCapture(loader);
         hookMetrics(loader);
+        hookFullParams(loader);
         registerRefreshReceiver(app);
     }
 
@@ -530,6 +531,29 @@ public final class ScreenTranslateDisplay {
         }
     }
 
+
+    /**
+     * {@code ScreenTranslationFullParams$a.a(FocusedPosition)} 负责给出整屏区域，
+     * 它按应用自己的窗口尺寸算出来（宽是外接屏、高还是手机屏），会让截图区域和
+     * 悬浮窗尺寸都不对。会话期间直接使用目标屏幕的完整区域。
+     */
+    private static void hookFullParams(ClassLoader loader) {
+        try {
+            Class<?> companion = XposedHelpers.findClass(
+                    "com.coloros.translate.screen.widget.ScreenTranslationFullParams$a", loader);
+            XposedBridge.hookAllMethods(companion, "a", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sessionDisplayId > Display.DEFAULT_DISPLAY
+                            && sessionWidth > 0 && sessionHeight > 0) {
+                        param.setResult(new Rect(0, 0, sessionWidth, sessionHeight));
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            log("full params hook failed: " + error);
+        }
+    }
 
     /** 走应用自己的整屏重翻路径：view.e0 只做一次 startFullScreenRequest。 */
     private static boolean triggerRefresh() {
