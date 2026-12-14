@@ -572,6 +572,18 @@ public final class VirtualWindowController {
         host.onWindowVisibilityChanged(false);
     }
 
+    /**
+     * The host display was rotated or resized: re-fit the window to the new area.
+     * A maximised window re-maximises, so it keeps filling the new orientation.
+     */
+    public void onHostAreaChanged() {
+        if (windowView == null || state == null || state.minimized) {
+            return;
+        }
+        boundsRetryCount = 0;
+        applyBounds();
+    }
+
     /** Re-attaches a window detached by {@link #hideForHostedPage()}. */
     public void showAfterHostedPage() {
         if (windowView == null || windowAttached
@@ -1431,11 +1443,18 @@ public final class VirtualWindowController {
                         return;
                     }
                     state.landscape = !state.landscape;
-                    if (state.aspectIndex != VirtualWindowState.ASPECT_FREE) {
-                        applyAspectSelection(state.aspectIndex, false);
-                    } else if (windowView != null) {
+                    if (windowView != null) {
                         windowView.setAspectLabel(state.aspectLabel());
+                    }
+                    if (state.aspectIndex == VirtualWindowState.ASPECT_FREE) {
                         saveState();
+                    } else if (state.maximized) {
+                        // A maximised window stays maximised while rotating: only the
+                        // full-screen fit for the new orientation is recomputed.
+                        applyBounds();
+                        saveState();
+                    } else {
+                        applyAspectSelection(state.aspectIndex, false);
                     }
                 }
 

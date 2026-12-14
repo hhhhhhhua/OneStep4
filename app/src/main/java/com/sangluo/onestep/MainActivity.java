@@ -1936,6 +1936,9 @@ public class MainActivity extends Activity {
             boolean hostDisplaySizeChanged = recordHostDisplaySize();
             applyOneStepRotationPolicy(newConfig);
             refreshMinimizedWindowDock();
+            if (hostDisplaySizeChanged) {
+                refreshFloatingWindowBounds();
+            }
             boolean mainPaneCountChanged = reconcileMainPaneCount(newConfig);
             if (workspace != null) {
                 workspace.post(() -> {
@@ -11111,6 +11114,19 @@ public class MainActivity extends Activity {
             });
         }
         minimizedWindowDock.setItems(items);
+    }
+
+    /**
+     * Re-fits every floating window after the host display rotates or resizes, so a
+     * maximised window keeps filling the new orientation instead of keeping the old
+     * pixel rectangle.
+     */
+    private void refreshFloatingWindowBounds() {
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null) {
+                controller.onHostAreaChanged();
+            }
+        }
     }
 
     private void raiseMinimizedWindowDock() {
