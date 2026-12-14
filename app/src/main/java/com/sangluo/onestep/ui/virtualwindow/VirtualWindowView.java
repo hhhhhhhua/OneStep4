@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -24,12 +25,12 @@ import android.widget.TextView;
 
 import com.sangluo.onestep.R;
 import com.sangluo.onestep.VirtualDisplayDensityPolicy;
-import com.sangluo.onestep.data.settings.OneStepSettings;
 
 /**
- * Windows-style floating window chrome: title bar with aspect menu, minimise,
- * maximise/restore and close, three resize grips, and the minimised edge chip.
- * The controller owns geometry; this view only converts touches into deltas.
+ * Windows-style floating window chrome: title bar with density, orientation, aspect,
+ * slot, minimise, maximise/restore and close, plus the handle and resize grips.
+ * The controller owns geometry; this view only converts touches into deltas. Minimised
+ * windows are detached and drawn by {@link MinimizedWindowDock} instead.
  */
 public final class VirtualWindowView extends FrameLayout {
     public interface Callbacks {
@@ -55,12 +56,6 @@ public final class VirtualWindowView extends FrameLayout {
         void onAspectSelected(int aspectIndex);
 
         void onOrientationToggled();
-
-        void onChipDragBy(float dx, float dy);
-
-        void onChipDragEnd();
-
-        void onChipClicked();
 
         /** Title-bar action: move the app into an empty side slot. */
         void onMoveToSlotClicked();
@@ -104,6 +99,8 @@ public final class VirtualWindowView extends FrameLayout {
     /** Distance from the window's top edge to the bar; also the sampled top. */
     public static final float HANDLE_DOT_TOP_DP = 5f;
     public static final int TOOLBAR_GAP_DP = 2;
+    /** A hover-opened toolbar folds away this long after the pointer leaves it. */
+    private static final long TOOLBAR_HOVER_HIDE_DELAY_MS = 1000L;
     /** Rounded-corner radius of the window; the resize arc wraps it from outside. */
     public static final float CARD_RADIUS_DP = 14f;
 
@@ -133,8 +130,6 @@ public final class VirtualWindowView extends FrameLayout {
     private final TextView aspectButton;
     private final TextView maximizeButton;
     private final FrameLayout contentContainer;
-    private final FrameLayout chipView;
-    private final ImageView chipIcon;
     private final View gripView;
     private final View rightHandle;
     private final View bottomHandle;
@@ -147,8 +142,12 @@ public final class VirtualWindowView extends FrameLayout {
 
     private boolean minimized;
     private boolean toolbarVisible;
+    /** The toolbar was opened by hovering the handle, so it folds away on its own. */
+    private boolean toolbarHoverShown;
+    /** A mouse pointer is currently inside the chrome (handle + toolbar) window. */
+    private boolean toolbarHovered;
+    private Runnable toolbarAutoHideRunnable;
     private boolean handleDragging;
-    private int chipDockEdge = -1;
     private PopupWindow aspectPopup;
     private PopupWindow dpiPopup;
 
@@ -156,7 +155,6 @@ public final class VirtualWindowView extends FrameLayout {
     private float lastRawY;
     private float downRawX;
     private float downRawY;
-    private boolean chipDragging;
 
     public VirtualWindowView(Context context, Callbacks callbacks) {
         super(context);
@@ -180,7 +178,7 @@ public final class VirtualWindowView extends FrameLayout {
         setForeground(interactionOutline);
 
         // --- title bar -------------------------------------------------------
-        titleBar = new LinearLayout(context);
+        titleBar = new TitleBarLayout(context);
         titleBar.setOrientation(LinearLayout.HORIZONTAL);
         titleBar.setGravity(Gravity.CENTER_VERTICAL);
         titleBar.setPadding(dp(10), 0, dp(6), 0);
@@ -192,7 +190,6 @@ public final class VirtualWindowView extends FrameLayout {
                 dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
                 dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP)});
         titleBar.setBackground(titleBarBackground);
-        titleBar.setOnTouchListener(new DragTouchListener(true));
 
         iconView = new ImageView(context);
         LinearLayout.LayoutParams iconLp =
@@ -215,11 +212,26 @@ public final class VirtualWindowView extends FrameLayout {
         densityButton.setContentDescription("调节虚拟屏 DPI");
         densityButton.setClickable(true);
         densityButton.setOnClickListener(v -> showDensityMenu());
+        applyBarHoverBackground(densityButton);
         titleBar.addView(densityButton, squareButton());
+
+        ImageView orientationButton = new ImageView(context);
+        orientationButton.setImageResource(R.drawable.ic_window_orientation);
+        orientationButton.setColorFilter(BUTTON_TEXT_COLOR);
+        orientationButton.setPadding(dp(5), dp(5), dp(5), dp(5));
+        orientationButton.setContentDescription("切换横屏/竖屏");
+        orientationButton.setClickable(true);
+        orientationButton.setOnClickListener(v -> {
+            dismissAspectMenu();
+            callbacks.onOrientationToggled();
+        });
+        applyBarHoverBackground(orientationButton);
+        titleBar.addView(orientationButton, squareButton());
 
         aspectButton = createBarButton("自由", BUTTON_TEXT_COLOR);
         aspectButton.setPadding(dp(6), dp(4), dp(6), dp(4));
         aspectButton.setOnClickListener(v -> showAspectMenu());
+        applyBarHoverBackground(aspectButton);
         titleBar.addView(aspectButton, wrapContent());
 
         ImageView slotButton = new ImageView(context);
@@ -228,18 +240,22 @@ public final class VirtualWindowView extends FrameLayout {
         slotButton.setContentDescription("放入侧边窗口");
         slotButton.setClickable(true);
         slotButton.setOnClickListener(v -> callbacks.onMoveToSlotClicked());
+        applyBarHoverBackground(slotButton);
         titleBar.addView(slotButton, squareButton());
 
         TextView minimizeButton = createBarButton("—", BUTTON_TEXT_COLOR);
         minimizeButton.setOnClickListener(v -> callbacks.onMinimizeClicked());
+        applyBarHoverBackground(minimizeButton);
         titleBar.addView(minimizeButton, squareButton());
 
         maximizeButton = createBarButton("□", BUTTON_TEXT_COLOR);
         maximizeButton.setOnClickListener(v -> callbacks.onMaximizeClicked());
+        applyBarHoverBackground(maximizeButton);
         titleBar.addView(maximizeButton, squareButton());
 
         TextView closeButton = createBarButton("✕", CLOSE_TEXT_COLOR);
         closeButton.setOnClickListener(v -> callbacks.onCloseClicked());
+        applyBarHoverBackground(closeButton);
         titleBar.addView(closeButton, squareButton());
 
         // --- content: fills the whole window; the handle floats inside it ------
@@ -324,22 +340,14 @@ public final class VirtualWindowView extends FrameLayout {
         // view drawn above it in the same window.
         titleBar.setVisibility(GONE);
 
-        // --- minimised chip: the app icon alone, no background -----------------
-        chipView = new FrameLayout(context);
-        chipIcon = new ImageView(context);
-        chipView.addView(chipIcon, new LayoutParams(dp(30), dp(30), Gravity.CENTER));
-        chipView.setVisibility(GONE);
-        int chipSize = dp(OneStepSettings.VIRTUAL_WINDOW_CHIP_SIZE_DP);
-        addView(chipView, new LayoutParams(
-                chipSize, chipSize, Gravity.END | Gravity.CENTER_VERTICAL));
-        setOnTouchListener(new DragTouchListener(false));
+        // Minimised windows are detached; the shared dock renders their icons.
+        setOnTouchListener(new WindowTouchListener());
     }
 
     // ------------------------------------------------------------- public API
 
     public void setAppIcon(Drawable icon) {
         iconView.setImageDrawable(icon);
-        chipIcon.setImageDrawable(icon);
     }
 
     public void setAppTitle(String title) {
@@ -389,6 +397,9 @@ public final class VirtualWindowView extends FrameLayout {
     public void setMinimized(boolean minimized) {
         this.minimized = minimized;
         toolbarVisible = false;
+        toolbarHoverShown = false;
+        toolbarHovered = false;
+        cancelToolbarAutoHide();
         dismissAspectMenu();
         titleBar.setVisibility(GONE);
         handleBar.setVisibility(minimized ? GONE : VISIBLE);
@@ -401,25 +412,9 @@ public final class VirtualWindowView extends FrameLayout {
                 corner.setVisibility(minimized ? GONE : VISIBLE);
             }
         }
-        chipView.setVisibility(minimized ? VISIBLE : GONE);
-        // Minimised shows the bare app icon: no card, no black circle behind it.
+        // Minimised shows the bare app icon in the dock: no card behind it.
         setBackground(minimized ? null : cardBackground);
         setElevation(dp(minimized ? 16 : 10));
-    }
-
-    /** Aligns the bare icon against the screen edge it is docked to. */
-    public void setChipDockEdge(int edge) {
-        int normalized = edge == VirtualWindowState.EDGE_LEFT
-                ? VirtualWindowState.EDGE_LEFT : VirtualWindowState.EDGE_RIGHT;
-        if (normalized == chipDockEdge) {
-            return;
-        }
-        chipDockEdge = normalized;
-        // chipView fills the minimised window, so align the icon itself.
-        LayoutParams lp = (LayoutParams) chipIcon.getLayoutParams();
-        lp.gravity = (chipDockEdge == VirtualWindowState.EDGE_LEFT
-                ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
-        chipIcon.setLayoutParams(lp);
     }
 
     /**
@@ -473,59 +468,172 @@ public final class VirtualWindowView extends FrameLayout {
 
     // --------------------------------------------------------------- gestures
 
-    private final class DragTouchListener implements OnTouchListener {
-        private final boolean titleBarDrag;
+    /**
+     * Root-window touch: focuses the window and swallows touches that no child wanted
+     * (the app surface and the gaps between the resize grips).
+     */
+    private final class WindowTouchListener implements OnTouchListener {
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                callbacks.onWindowTouched();
+                dismissAspectMenu();
+            }
+            return true;
+        }
+    }
 
-        DragTouchListener(boolean titleBarDrag) {
-            this.titleBarDrag = titleBarDrag;
+    /**
+     * The toolbar doubles as a drag surface, from the DPI button through to the close
+     * icon. A press on the title/empty area drags straight away; a press on a bar
+     * button only becomes a drag once the finger passes the touch slop, so a plain tap
+     * still reaches the button (a real drag cancels its pressed state, hence no click).
+     */
+    private final class TitleBarLayout extends LinearLayout {
+        private boolean dragging;
+        private float downRawX;
+        private float downRawY;
+
+        TitleBarLayout(Context context) {
+            super(context);
         }
 
         @Override
-        public boolean onTouch(View view, MotionEvent event) {
+        public boolean onInterceptTouchEvent(MotionEvent event) {
             if (minimized) {
-                return handleChipTouch(event);
+                return false;
             }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    callbacks.onWindowTouched();
-                    dismissAspectMenu();
-                    if (titleBarDrag) {
-                        setInteractionOutline(true);
+                    dragging = false;
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging
+                            && (Math.abs(event.getRawX() - downRawX) > touchSlopPx
+                            || Math.abs(event.getRawY() - downRawY) > touchSlopPx)) {
+                        startDrag(event);
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     }
-                    lastRawX = event.getRawX();
-                    lastRawY = event.getRawY();
+                    return dragging;
+                default:
+                    return dragging;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (minimized) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startDrag(event);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - lastRawX;
                     float dy = event.getRawY() - lastRawY;
                     lastRawX = event.getRawX();
                     lastRawY = event.getRawY();
-                    if (titleBarDrag) {
-                        callbacks.onDragBy(dx, dy);
-                    }
+                    callbacks.onDragBy(dx, dy);
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (titleBarDrag) {
+                    if (dragging) {
                         setInteractionOutline(false);
                         callbacks.onDragEnd();
                     }
+                    dragging = false;
                     return true;
                 default:
                     return true;
             }
         }
+
+        private void startDrag(MotionEvent event) {
+            dragging = true;
+            lastRawX = event.getRawX();
+            lastRawY = event.getRawY();
+            callbacks.onWindowTouched();
+            dismissAspectMenu();
+            setInteractionOutline(true);
+        }
     }
 
     private void toggleToolbar() {
-        toolbarVisible = !toolbarVisible;
-        titleBar.setVisibility(toolbarVisible ? VISIBLE : GONE);
-        if (!toolbarVisible) {
-            dismissAspectMenu();
+        if (toolbarVisible) {
+            hideToolbar();
+        } else {
+            showToolbar(false);
         }
-        callbacks.onToolbarToggled(toolbarVisible);
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    /** A mouse pointer entered or left the chrome overlay window. */
+    public void onChromeHoverChanged(boolean hovered) {
+        if (minimized) {
+            return;
+        }
+        toolbarHovered = hovered;
+        if (hovered) {
+            cancelToolbarAutoHide();
+            if (!toolbarVisible) {
+                // Hovering the handle fans the toolbar out; it folds away again
+                // 1 second after the pointer leaves.
+                showToolbar(true);
+            }
+        } else {
+            scheduleToolbarAutoHide();
+        }
+    }
+
+    /** Forgets a pointer that went away with the chrome overlay window. */
+    public void resetChromeHover() {
+        toolbarHovered = false;
+        cancelToolbarAutoHide();
+    }
+
+    private void showToolbar(boolean fromHover) {
+        toolbarVisible = true;
+        toolbarHoverShown = fromHover;
+        cancelToolbarAutoHide();
+        titleBar.setVisibility(VISIBLE);
+        callbacks.onToolbarToggled(true);
+    }
+
+    private void hideToolbar() {
+        toolbarVisible = false;
+        toolbarHoverShown = false;
+        toolbarHovered = false;
+        cancelToolbarAutoHide();
+        titleBar.setVisibility(GONE);
+        dismissAspectMenu();
+        callbacks.onToolbarToggled(false);
+    }
+
+    private void scheduleToolbarAutoHide() {
+        cancelToolbarAutoHide();
+        if (!toolbarVisible || !toolbarHoverShown || toolbarHovered) {
+            return;
+        }
+        toolbarAutoHideRunnable = () -> {
+            toolbarAutoHideRunnable = null;
+            if (!toolbarHovered && toolbarHoverShown && toolbarVisible) {
+                hideToolbar();
+            }
+        };
+        postDelayed(toolbarAutoHideRunnable, TOOLBAR_HOVER_HIDE_DELAY_MS);
+    }
+
+    private void cancelToolbarAutoHide() {
+        if (toolbarAutoHideRunnable != null) {
+            removeCallbacks(toolbarAutoHideRunnable);
+            toolbarAutoHideRunnable = null;
+        }
     }
 
     private final class HandleTouchListener implements OnTouchListener {
@@ -580,50 +688,6 @@ public final class VirtualWindowView extends FrameLayout {
                 default:
                     return true;
             }
-        }
-    }
-
-    private boolean handleChipTouch(MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                callbacks.onWindowTouched();
-                lastRawX = event.getRawX();
-                lastRawY = event.getRawY();
-                downRawX = event.getRawX();
-                downRawY = event.getRawY();
-                chipDragging = false;
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                float dx = event.getRawX() - lastRawX;
-                float dy = event.getRawY() - lastRawY;
-                if (!chipDragging
-                        && (Math.abs(event.getRawX() - downRawX) > touchSlopPx
-                        || Math.abs(event.getRawY() - downRawY) > touchSlopPx)) {
-                    chipDragging = true;
-                }
-                lastRawX = event.getRawX();
-                lastRawY = event.getRawY();
-                if (chipDragging) {
-                    callbacks.onChipDragBy(dx, dy);
-                }
-                return true;
-            }
-            case MotionEvent.ACTION_UP:
-                if (chipDragging) {
-                    callbacks.onChipDragEnd();
-                } else {
-                    callbacks.onChipClicked();
-                }
-                chipDragging = false;
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                if (chipDragging) {
-                    callbacks.onChipDragEnd();
-                }
-                chipDragging = false;
-                return true;
-            default:
-                return true;
         }
     }
 
@@ -695,21 +759,6 @@ public final class VirtualWindowView extends FrameLayout {
         addMenuRow(menu, "16:9", VirtualWindowState.ASPECT_16_9);
         addMenuRow(menu, "4:3", VirtualWindowState.ASPECT_4_3);
         addMenuRow(menu, "16:10", VirtualWindowState.ASPECT_16_10);
-
-        View divider = new View(getContext());
-        divider.setBackgroundColor(0x22ffffff);
-        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
-        dividerLp.topMargin = dp(4);
-        dividerLp.bottomMargin = dp(4);
-        menu.addView(divider, dividerLp);
-
-        TextView orientation = createMenuRow("切换横屏/竖屏");
-        orientation.setOnClickListener(v -> {
-            dismissAspectMenu();
-            callbacks.onOrientationToggled();
-        });
-        menu.addView(orientation);
 
         aspectPopup = new PopupWindow(menu, dp(150),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -822,6 +871,21 @@ public final class VirtualWindowView extends FrameLayout {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** Light tint under the pointer (and while pressed) for every toolbar button. */
+    private void applyBarHoverBackground(View button) {
+        StateListDrawable states = new StateListDrawable();
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setColor(0x40ffffff);
+        pressed.setCornerRadius(dp(6));
+        GradientDrawable hovered = new GradientDrawable();
+        hovered.setColor(0x24ffffff);
+        hovered.setCornerRadius(dp(6));
+        states.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        states.addState(new int[]{android.R.attr.state_hovered}, hovered);
+        states.addState(new int[]{}, new GradientDrawable());
+        button.setBackground(states);
+    }
 
     private TextView createBarButton(String text, int color) {
         TextView button = new TextView(getContext());

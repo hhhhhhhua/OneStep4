@@ -38,8 +38,8 @@ public class FloatingBallGesturePolicyTest {
     public void lockedExpansionCollapsesAfterIdleTimeout() {
         long lockedAt = 4_000L;
 
-        assertFalse(FloatingBallGesturePolicy.isLockExpired(lockedAt, 5_499L));
-        assertTrue(FloatingBallGesturePolicy.isLockExpired(lockedAt, 5_500L));
+        assertFalse(FloatingBallGesturePolicy.isLockExpired(lockedAt, 4_999L));
+        assertTrue(FloatingBallGesturePolicy.isLockExpired(lockedAt, 5_000L));
         assertFalse(FloatingBallGesturePolicy.isLockExpired(0L, 90_000L));
     }
 
@@ -47,7 +47,7 @@ public class FloatingBallGesturePolicyTest {
     public void timeoutsMatchTheAgreedInteractionConstants() {
         assertEquals(500L, FloatingBallGesturePolicy.LONG_PRESS_TIMEOUT_MS);
         assertEquals(300L, FloatingBallGesturePolicy.SWITCH_DWELL_MS);
-        assertEquals(1500L, FloatingBallGesturePolicy.LOCKED_AUTO_COLLAPSE_MS);
+        assertEquals(1000L, FloatingBallGesturePolicy.LOCKED_AUTO_COLLAPSE_MS);
         assertEquals(8f, FloatingBallGesturePolicy.TOUCH_SLOP_DP, 0.001f);
         assertEquals(12f, FloatingBallGesturePolicy.RELIGHT_SLOP_DP, 0.001f);
     }

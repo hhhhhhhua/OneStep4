@@ -31,6 +31,11 @@ public final class FloatingBallOverlayView extends View {
         boolean onOverlayTouch(FloatingBallOverlayView view, MotionEvent event);
     }
 
+    /** Mouse pointer movement over the expanded ring. */
+    public interface HoverListener {
+        void onOverlayHover(FloatingBallOverlayView view, MotionEvent event);
+    }
+
     private static final int SCRIM_COLOR = 0x99000000;
     private static final int ITEM_BACKGROUND = 0xe61f2328;
     /** Light coin behind ring apps so they stand apart from the workspace icons. */
@@ -120,6 +125,7 @@ public final class FloatingBallOverlayView extends View {
     private boolean interactive;
     private ValueAnimator animator;
     private TouchListener touchListener;
+    private HoverListener hoverListener;
 
     public FloatingBallOverlayView(Context context) {
         super(context);
@@ -204,6 +210,10 @@ public final class FloatingBallOverlayView extends View {
 
     public void setTouchListener(TouchListener listener) {
         touchListener = listener;
+    }
+
+    public void setHoverListener(HoverListener listener) {
+        hoverListener = listener;
     }
 
     public void setRing(List<FloatingBallItem> ringItems, String label,
@@ -833,6 +843,14 @@ public final class FloatingBallOverlayView extends View {
     private float textBaseline(float cy) {
         Paint.FontMetrics metrics = glyphPaint.getFontMetrics();
         return cy - (metrics.ascent + metrics.descent) / 2f;
+    }
+
+    @Override
+    public boolean dispatchHoverEvent(MotionEvent event) {
+        if (interactive && hoverListener != null) {
+            hoverListener.onOverlayHover(this, event);
+        }
+        return super.dispatchHoverEvent(event);
     }
 
     @Override

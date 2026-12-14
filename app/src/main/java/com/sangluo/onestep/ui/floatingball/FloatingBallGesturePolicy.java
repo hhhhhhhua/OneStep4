@@ -11,7 +11,7 @@ public final class FloatingBallGesturePolicy {
     /** Finger must rest this long on the switch control before the layer flips. */
     public static final long SWITCH_DWELL_MS = 300L;
     /** Locked (click-to-open) expansion collapses after this idle time. */
-    public static final long LOCKED_AUTO_COLLAPSE_MS = 1500L;
+    public static final long LOCKED_AUTO_COLLAPSE_MS = 1000L;
     /** Movement above this cancels the pending long press (and starts a ball drag). */
     public static final float TOUCH_SLOP_DP = 8f;
     /** After a layer flip the finger must move this far before items re-highlight. */

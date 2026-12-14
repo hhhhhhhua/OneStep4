@@ -131,6 +131,7 @@ import com.sangluo.onestep.ui.settings.SettingsPanelController;
 import com.sangluo.onestep.ui.settings.ShortcutKeyCapture;
 import com.sangluo.onestep.ui.tasks.TaskManagerDialog;
 import com.sangluo.onestep.ui.virtualwindow.FloatingWindowSwitcherView;
+import com.sangluo.onestep.ui.virtualwindow.MinimizedWindowDock;
 import com.sangluo.onestep.ui.virtualwindow.VirtualDisplayContent;
 import com.sangluo.onestep.ui.virtualwindow.VirtualWindowController;
 import com.sangluo.onestep.ui.topbar.TopPanelController;
@@ -990,6 +991,11 @@ public class MainActivity extends Activity {
     private int windowSwitcherSelection;
     private int windowSwitcherGeneration;
     private final List<VirtualWindowController> windowSwitcherWindows = new ArrayList<>();
+    /** Edge stack that shows one icon for every minimised floating window. */
+    private MinimizedWindowDock minimizedWindowDock;
+    /** Controllers backing the dock icons, in the same order as the icons. */
+    private final List<VirtualWindowController> minimizedWindowDockControllers =
+            new ArrayList<>();
     /** Floating-window packages, most recently used first (Alt-Tab order). */
     private final List<String> floatingWindowMru = new ArrayList<>();
     private Runnable windowSwitcherTimeout;
@@ -1929,6 +1935,7 @@ public class MainActivity extends Activity {
         if (!nonDefaultDisplayHomeRelay) {
             boolean hostDisplaySizeChanged = recordHostDisplaySize();
             applyOneStepRotationPolicy(newConfig);
+            refreshMinimizedWindowDock();
             boolean mainPaneCountChanged = reconcileMainPaneCount(newConfig);
             if (workspace != null) {
                 workspace.post(() -> {
@@ -2877,6 +2884,11 @@ public class MainActivity extends Activity {
         }
         releaseDirectBootBridgePrewarmHost();
         hideWindowSwitcher();
+        if (minimizedWindowDock != null) {
+            minimizedWindowDock.release();
+            minimizedWindowDock = null;
+        }
+        minimizedWindowDockControllers.clear();
         for (int i = 0; i < floatingWindowControllers.length; i++) {
             VirtualWindowController controller = floatingWindowControllers[i];
             if (controller != null) {
@@ -6273,6 +6285,7 @@ public class MainActivity extends Activity {
         if (floatingBallController != null) {
             floatingBallController.refresh();
         }
+        refreshMinimizedWindowDock();
     }
 
     private void saveLogRecordingEnabled(boolean enabled) {
@@ -10671,6 +10684,7 @@ public class MainActivity extends Activity {
                 if (settingsStore != null) {
                     settingsStore.saveFloatingBallPosition(xRatio, yRatio);
                 }
+                refreshMinimizedWindowDock();
                 mainHandler.post(MainActivity.this::raiseFloatingBallAboveShields);
             }
         });
@@ -10802,6 +10816,7 @@ public class MainActivity extends Activity {
                                 suspendWindowInputRouting();
                                 // New windows are added above the ball; put the ball back.
                                 raiseFloatingBallAboveFloatingWindows(true);
+                                raiseMinimizedWindowDock();
                             } else {
                                 visibleFloatingWindows =
                                         Math.max(0, visibleFloatingWindows - 1);
@@ -10820,6 +10835,13 @@ public class MainActivity extends Activity {
                         }
 
                         @Override
+                        public void onWindowStateChanged() {
+                            // A restore can start from the dock's own tap: update it after
+                            // the touch dispatch instead of detaching it mid-gesture.
+                            mainHandler.post(MainActivity.this::refreshMinimizedWindowDock);
+                        }
+
+                        @Override
                         public boolean isTopFloatingWindow() {
                             return topFloatingSlot == slot;
                         }
@@ -10829,6 +10851,7 @@ public class MainActivity extends Activity {
                             topFloatingSlot = slot;
                             focusedFloatingSlot = slot;
                             raiseFloatingBallAboveFloatingWindows(true);
+                            raiseMinimizedWindowDock();
                             LauncherApp raised = windowApps[slot];
                             if (raised != null) {
                                 noteFloatingWindowUsed(raised.packageName);
@@ -10997,6 +11020,9 @@ public class MainActivity extends Activity {
                 controller.hideForHostedPage();
             }
         }
+        if (minimizedWindowDock != null) {
+            minimizedWindowDock.suspend();
+        }
     }
 
     private void showFloatingWindowsAfterHostedPage() {
@@ -11005,6 +11031,106 @@ public class MainActivity extends Activity {
                 controller.showAfterHostedPage();
             }
         }
+        if (minimizedWindowDock != null) {
+            minimizedWindowDock.resume();
+        }
+    }
+
+    /**
+     * Rebuilds the minimised-window dock: one icon per minimised floating window,
+     * stacked on the screen edge opposite the floating ball and vertically centred.
+     * The icons are removed from the dock when their window is restored or closed.
+     */
+    private void refreshMinimizedWindowDock() {
+        if (activityDestroyed) {
+            return;
+        }
+        minimizedWindowDockControllers.clear();
+        List<MinimizedWindowDock.Item> items = new ArrayList<>();
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller == null || !controller.isShowing() || !controller.isMinimized()) {
+                continue;
+            }
+            LauncherApp app = controller.currentApp();
+            if (app == null) {
+                continue;
+            }
+            items.add(new MinimizedWindowDock.Item(app.packageName, app.icon));
+            minimizedWindowDockControllers.add(controller);
+        }
+        if (minimizedWindowDock == null) {
+            if (items.isEmpty()) {
+                return;
+            }
+            minimizedWindowDock = new MinimizedWindowDock(new MinimizedWindowDock.Host() {
+                @Override
+                public Context context() {
+                    return MainActivity.this;
+                }
+
+                @Override
+                public WindowManager windowManager() {
+                    return getWindowManager();
+                }
+
+                @Override
+                public IBinder windowToken() {
+                    View decor = getWindow().getDecorView();
+                    return decor == null ? null : decor.getWindowToken();
+                }
+
+                @Override
+                public int areaWidth() {
+                    return getResources().getDisplayMetrics().widthPixels;
+                }
+
+                @Override
+                public int areaHeight() {
+                    return getResources().getDisplayMetrics().heightPixels;
+                }
+
+                @Override
+                public int dp(float value) {
+                    return MainActivity.this.dp(value);
+                }
+
+                @Override
+                public boolean floatingBallOnRight() {
+                    return isFloatingBallOnRightSide();
+                }
+
+                @Override
+                public void onRestore(int index) {
+                    VirtualWindowController controller =
+                            index >= 0 && index < minimizedWindowDockControllers.size()
+                                    ? minimizedWindowDockControllers.get(index) : null;
+                    if (controller != null) {
+                        controller.restoreFromMinimized();
+                    }
+                }
+            });
+        }
+        minimizedWindowDock.setItems(items);
+    }
+
+    private void raiseMinimizedWindowDock() {
+        MinimizedWindowDock dock = minimizedWindowDock;
+        if (dock != null) {
+            // Never detach the dock from inside its own tap handling.
+            mainHandler.post(dock::raise);
+        }
+    }
+
+    /** True while the floating ball sits on the right half of the screen. */
+    private boolean isFloatingBallOnRightSide() {
+        if (floatingBallController != null && floatingBallEnabled) {
+            Rect ball = floatingBallController.ballScreenRect();
+            if (ball != null && !ball.isEmpty()) {
+                return ball.centerX() >= getResources().getDisplayMetrics().widthPixels / 2;
+            }
+        }
+        float[] saved = settingsStore == null ? null : settingsStore.loadFloatingBallPosition();
+        return saved == null || saved[0] >= 0.5f;
     }
 
     // -------------------------------------------------------- window switcher
@@ -12202,16 +12328,23 @@ public class MainActivity extends Activity {
      * top; the shields only call {@code updateViewLayout} afterwards, which keeps the order.
      */
     private void raiseFloatingBallAboveShields() {
-        if (floatingBallController == null || sideInputShieldController == null) {
+        if (sideInputShieldController == null) {
             return;
         }
-        Rect ballRect = floatingBallController.ballScreenRect();
-        if (ballRect == null) {
-            return;
+        if (floatingBallController != null) {
+            Rect ballRect = floatingBallController.ballScreenRect();
+            if (ballRect != null && sideInputShieldController.overlaps(
+                    ballRect.left, ballRect.top, ballRect.right, ballRect.bottom)) {
+                floatingBallController.raise();
+            }
         }
-        if (sideInputShieldController.overlaps(
-                ballRect.left, ballRect.top, ballRect.right, ballRect.bottom)) {
-            floatingBallController.raise();
+        MinimizedWindowDock dock = minimizedWindowDock;
+        if (dock != null) {
+            Rect dockRect = dock.screenRect();
+            if (dockRect != null && sideInputShieldController.overlaps(
+                    dockRect.left, dockRect.top, dockRect.right, dockRect.bottom)) {
+                dock.raise();
+            }
         }
     }
 

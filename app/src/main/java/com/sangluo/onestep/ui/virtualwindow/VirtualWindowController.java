@@ -10,6 +10,7 @@ import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
@@ -84,6 +85,10 @@ public final class VirtualWindowController {
 
         /** The user interacted with this window; it becomes the Back-key target. */
         default void onWindowFocused() {
+        }
+
+        /** The window was minimised, restored or closed: the host refreshes its icon dock. */
+        default void onWindowStateChanged() {
         }
 
         /** True while this window is already the topmost floating window. */
@@ -482,9 +487,13 @@ public final class VirtualWindowController {
         packageName = "";
         state = null;
         if (view != null) {
+            boolean wasAttached = windowAttached;
             view.dismissAspectMenu();
             detachWindow(view);
-            host.onWindowVisibilityChanged(false);
+            if (wasAttached) {
+                host.onWindowVisibilityChanged(false);
+            }
+            host.onWindowStateChanged();
         }
         releaseChrome();
         hideCornerArc();
@@ -519,9 +528,13 @@ public final class VirtualWindowController {
         packageName = "";
         state = null;
         if (view != null) {
+            boolean wasAttached = windowAttached;
             view.dismissAspectMenu();
             detachWindow(view);
-            host.onWindowVisibilityChanged(false);
+            if (wasAttached) {
+                host.onWindowVisibilityChanged(false);
+            }
+            host.onWindowStateChanged();
         }
         releaseChrome();
         hideCornerArc();
@@ -561,7 +574,8 @@ public final class VirtualWindowController {
 
     /** Re-attaches a window detached by {@link #hideForHostedPage()}. */
     public void showAfterHostedPage() {
-        if (windowView == null || windowAttached) {
+        if (windowView == null || windowAttached
+                || (state != null && state.minimized)) {
             return;
         }
         applyBounds();
@@ -775,7 +789,25 @@ public final class VirtualWindowController {
     }
 
     private FrameLayout buildChromeView(VirtualWindowView view, int handleWidth) {
-        FrameLayout chrome = new FrameLayout(host.context());
+        FrameLayout chrome = new FrameLayout(host.context()) {
+            @Override
+            public boolean dispatchHoverEvent(MotionEvent event) {
+                // Watching hover here sees the whole chrome window (handle + toolbar),
+                // including the parts covered by the clickable bar buttons.
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_HOVER_ENTER:
+                    case MotionEvent.ACTION_HOVER_MOVE:
+                        view.onChromeHoverChanged(true);
+                        break;
+                    case MotionEvent.ACTION_HOVER_EXIT:
+                        view.onChromeHoverChanged(false);
+                        break;
+                    default:
+                        break;
+                }
+                return super.dispatchHoverEvent(event);
+            }
+        };
         View handle = view.getHandleBar();
         detachFromParent(handle);
         FrameLayout.LayoutParams handleLp = new FrameLayout.LayoutParams(
@@ -805,6 +837,10 @@ public final class VirtualWindowController {
     }
 
     private void detachChrome() {
+        VirtualWindowView view = windowView;
+        if (view != null) {
+            view.resetChromeHover();
+        }
         WindowManager manager = host.windowManager();
         if (chromeView != null && chromeAttached && manager != null) {
             try {
@@ -1145,7 +1181,7 @@ public final class VirtualWindowController {
      */
     private void applyBounds(boolean notifyContent) {
         VirtualWindowView view = windowView;
-        if (view == null || state == null) {
+        if (view == null || state == null || state.minimized) {
             return;
         }
         int areaW = areaWidth();
@@ -1163,9 +1199,6 @@ public final class VirtualWindowController {
         }
         boundsRetryCount = 0;
         VirtualWindowBounds bounds = computeBounds(areaW, areaH);
-        if (state.minimized) {
-            view.setChipDockEdge(state.dockedEdge);
-        }
         if (!windowAttached) {
             attachWindow(view, bounds);
         } else {
@@ -1228,11 +1261,12 @@ public final class VirtualWindowController {
         }
     }
 
-    /** Restores the window from the edge chip to its previous geometry. */
+    /** Restores a minimised window from the dock to its previous geometry. */
     public void restoreFromMinimized() {
-        if (state == null || windowView == null) {
+        if (state == null || windowView == null || !state.minimized) {
             return;
         }
+        boolean wasAttached = windowAttached;
         state.minimized = false;
         if (state.restoreMaximized) {
             state.maximized = true;
@@ -1246,7 +1280,11 @@ public final class VirtualWindowController {
         windowView.setMinimized(false);
         windowView.setMaximized(state.maximized);
         applyBounds();
+        if (!wasAttached && windowAttached) {
+            host.onWindowVisibilityChanged(true);
+        }
         saveState();
+        host.onWindowStateChanged();
     }
 
     private VirtualWindowState loadState(String packageName) {
@@ -1402,32 +1440,6 @@ public final class VirtualWindowController {
                 }
 
                 @Override
-                public void onChipDragBy(float dx, float dy) {
-                    onChipDrag(dx, dy);
-                }
-
-                @Override
-                public void onChipDragEnd() {
-                    if (state != null && state.minimized) {
-                        int areaW = areaWidth();
-                        if (areaW > 0) {
-                            float centerX = state.dockedXRatio * areaW;
-                            state.dockedEdge = centerX <= areaW / 2f
-                                    ? VirtualWindowState.EDGE_LEFT
-                                    : VirtualWindowState.EDGE_RIGHT;
-                        }
-                        state.dockedXRatio = -1f;
-                        applyBounds();
-                    }
-                    saveState();
-                }
-
-                @Override
-                public void onChipClicked() {
-                    restoreFromMinimized();
-                }
-
-                @Override
                 public void onMoveToSlotClicked() {
                     if (!TextUtils.isEmpty(packageName)) {
                         host.onMoveToSideSlot(packageName);
@@ -1453,29 +1465,33 @@ public final class VirtualWindowController {
                 }
             };
 
-    /** Minimises the window to the small edge chip. */
+    /**
+     * Minimises the window: its own overlay is detached and the shared
+     * {@link MinimizedWindowDock} shows the app icon on the screen edge instead.
+     */
     public void minimize() {
-        if (state == null || windowView == null) {
+        if (state == null || windowView == null || state.minimized) {
             return;
         }
-        if (!state.minimized) {
-            int areaW = areaWidth();
-            int areaH = areaHeight();
-            if (areaW > 0 && areaH > 0) {
-                VirtualWindowBounds current = currentBounds();
-                if (!state.maximized) {
-                    writeRatios(current, areaW, areaH);
-                }
-                state.captureRestore(state);
-                state.dockedEdge = VirtualWindowGeometryPolicy.nearestEdge(current, areaW);
-                state.dockedYRatio = current.centerY() / (float) areaH;
-                state.dockedXRatio = -1f;
+        int areaW = areaWidth();
+        int areaH = areaHeight();
+        if (areaW > 0 && areaH > 0) {
+            VirtualWindowBounds current = currentBounds();
+            if (!state.maximized) {
+                writeRatios(current, areaW, areaH);
             }
+            state.captureRestore(state);
         }
         state.minimized = true;
-        windowView.setMinimized(true);
-        applyBounds();
+        VirtualWindowView view = windowView;
+        view.setMinimized(true);
+        boolean wasAttached = windowAttached;
+        detachWindow(view);
+        if (wasAttached) {
+            host.onWindowVisibilityChanged(false);
+        }
         saveState();
+        host.onWindowStateChanged();
     }
 
     private void toggleMaximize() {
@@ -1499,25 +1515,6 @@ public final class VirtualWindowController {
         windowView.setMaximized(state.maximized);
         applyBounds();
         saveState();
-    }
-
-    private void onChipDrag(float dx, float dy) {
-        if (state == null || !state.minimized) {
-            return;
-        }
-        int areaW = areaWidth();
-        int areaH = areaHeight();
-        if (areaW <= 0 || areaH <= 0) {
-            return;
-        }
-        VirtualWindowBounds current = currentBounds();
-        int centerX = Math.round(current.centerX() + dx);
-        int centerY = Math.round(current.centerY() + dy);
-        state.dockedEdge = centerX <= areaW / 2
-                ? VirtualWindowState.EDGE_LEFT : VirtualWindowState.EDGE_RIGHT;
-        state.dockedXRatio = Math.max(0f, Math.min(1f, centerX / (float) areaW));
-        state.dockedYRatio = Math.max(0f, Math.min(1f, centerY / (float) areaH));
-        applyBounds();
     }
 
     private void applyAspectSelection(int aspectIndex, boolean keepWidth) {

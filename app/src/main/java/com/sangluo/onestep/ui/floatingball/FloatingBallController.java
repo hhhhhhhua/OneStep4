@@ -55,7 +55,7 @@ public final class FloatingBallController {
     /** Visible-side inset used when auto-docking is disabled. */
     private static final float FULL_VISIBLE_SIDE_INSET_DP = 8f;
     /** Idle time before the ball slides back to the edge, leaving half of it visible. */
-    private static final long AUTO_DOCK_DELAY_MS = 3000L;
+    private static final long AUTO_DOCK_DELAY_MS = 1000L;
     private static final long DOCK_ANIM_MS = 180L;
     private static final long BACK_SWIPE_MAX_DURATION_MS = 500L;
     private static final float BACK_SWIPE_MIN_DISTANCE_DP = 56f;
@@ -64,6 +64,8 @@ public final class FloatingBallController {
     private static final float DOWN_SWIPE_MIN_DISTANCE_DP = 56f;
     private static final long ATTACH_RETRY_MS = 100L;
     private static final long RAISE_THROTTLE_MS = 250L;
+    /** Slack around the ring disc that still counts as the expanded area on hover. */
+    private static final float HOVER_REGION_SLOP_DP = 8f;
     /**
      * Side slots with content install their own {@code TYPE_APPLICATION_PANEL} touch
      * shields, which sit above any panel sub-window added earlier and swallow the ball's
@@ -193,6 +195,10 @@ public final class FloatingBallController {
     private float relightAnchorX;
     private float relightAnchorY;
     private boolean relightPending;
+    /** While true the highlight is pointer-driven: no haptics, no dwell switching. */
+    private boolean hoverHighlighting;
+    /** Pointer currently rests inside the expanded ring / satellite area. */
+    private boolean hoverInsideRing;
 
     private List<FloatingBallItem> ringItems = Collections.emptyList();
     private float[] ringCenters = new float[0];
@@ -281,10 +287,12 @@ public final class FloatingBallController {
         ball = new FloatingBallView(activity);
         ball.setAlpha(opacityAlpha());
         ball.setBallTouchListener(this::onBallTouch);
+        ball.setBallHoverListener(this::onBallHover);
         ballParams = createBallParams();
         overlay = new FloatingBallOverlayView(activity);
         overlay.setVisibility(View.GONE);
         overlay.setTouchListener(this::onOverlayTouch);
+        overlay.setHoverListener(this::onOverlayHover);
         overlayParams = createOverlayParams();
         MediaNotificationListenerService.addNotificationUpdateListener(
                 notificationUpdateListener);
@@ -311,6 +319,7 @@ public final class FloatingBallController {
         ball = null;
         overlay = null;
         state = State.IDLE;
+        hoverInsideRing = false;
     }
 
     private void ensureWindows() {
@@ -600,6 +609,7 @@ public final class FloatingBallController {
         cancelDwell();
         cancelLockTimeout();
         state = State.IDLE;
+        hoverInsideRing = false;
         highlightIndex = -1;
         ocrHighlighted = false;
         killHighlighted = false;
@@ -651,6 +661,7 @@ public final class FloatingBallController {
         cancelAutoDock();
         cancelDockAnimation();
         state = State.IDLE;
+        hoverInsideRing = false;
         highlightIndex = -1;
         ocrHighlighted = false;
         killHighlighted = false;
@@ -886,6 +897,109 @@ public final class FloatingBallController {
         }
     }
 
+    /**
+     * Mouse hover: resting the pointer on the ball opens the ring like a tap does.
+     * While the pointer stays inside the ring the idle timeout is suspended, so the
+     * ring only folds away 1 second after the pointer leaves.
+     */
+    private void onBallHover(boolean hovered) {
+        if (!callbacks.isEnabled() || suppressed) {
+            return;
+        }
+        if (hovered) {
+            if (state == State.IDLE && overlayWindowAttached
+                    && !callbacks.isInteractionBlocked()) {
+                expand(true, false);
+            }
+            // The pointer is on the ball, which is the centre of the expanded area.
+            hoverInsideRing = true;
+            cancelLockTimeout();
+        } else if (isExpanded() && !hoverInsideRing) {
+            // Leaving the ball arms the fold-away; ring hover re-enters cancel it.
+            armLockTimeout();
+        }
+    }
+
+    private void onOverlayHover(FloatingBallOverlayView view, MotionEvent event) {
+        if (!isExpanded()) {
+            return;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_HOVER_ENTER:
+            case MotionEvent.ACTION_HOVER_MOVE:
+                hoverHighlighting = true;
+                updateHighlightAt(event.getRawX(), event.getRawY());
+                hoverHighlighting = false;
+                hoverInsideRing = isWithinExpandedRegion(
+                        event.getRawX(), event.getRawY());
+                if (hoverInsideRing) {
+                    cancelLockTimeout();
+                } else {
+                    // Continuous movement outside the ring must not keep pushing the
+                    // fold-away back: arm it once and let it fire 1s after leaving.
+                    armLockTimeout();
+                }
+                break;
+            case MotionEvent.ACTION_HOVER_EXIT:
+                hoverInsideRing = false;
+                clearHoverHighlight();
+                armLockTimeout();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * True while the pointer rests on the ball, inside the ring, or on one of the
+     * satellite controls. Kept tight so moving away folds the ring without waiting.
+     */
+    private boolean isWithinExpandedRegion(float rawX, float rawY) {
+        if (overlay == null || !overlayWindowAttached) {
+            return false;
+        }
+        int[] location = new int[2];
+        overlay.getLocationOnScreen(location);
+        float x = rawX - location[0];
+        float y = rawY - location[1];
+        float[] geometry = computeGeometry();
+        float ringRadius = geometry[2] + itemRadiusPx + dp(HOVER_REGION_SLOP_DP);
+        if (distanceSquared(x, y, geometry[0], geometry[1]) <= ringRadius * ringRadius) {
+            return true;
+        }
+        float threshold = itemRadiusPx + hitSlopPx;
+        return isNear(x, y, ocrCenterX, ocrCenterY, threshold)
+                || isNear(x, y, killCenterX, killCenterY, threshold)
+                || isNear(x, y, screenshotCenterX, screenshotCenterY, threshold)
+                || isNear(x, y, notificationCenterX, notificationCenterY, threshold)
+                || isNear(x, y, backgroundActionCenterX, backgroundActionCenterY, threshold)
+                || isNear(x, y, taskManagerCenterX, taskManagerCenterY, threshold)
+                || isNear(x, y, noteCenterX, noteCenterY, threshold)
+                || isNear(x, y, translateCenterX, translateCenterY, threshold)
+                || isNear(x, y, windowLaunchCenterX, windowLaunchCenterY, threshold);
+    }
+
+    private static boolean isNear(float x, float y, float centerX, float centerY,
+                                  float radius) {
+        return distanceSquared(x, y, centerX, centerY) <= radius * radius;
+    }
+
+    /** Clears the pointer highlight without the touch-mode haptics. */
+    private void clearHoverHighlight() {
+        hoverHighlighting = true;
+        setOcrHighlighted(false);
+        setKillHighlighted(false);
+        setScreenshotHighlighted(false);
+        setNotificationHighlighted(false);
+        setBackgroundActionHighlighted(false);
+        setTaskManagerHighlighted(false);
+        setNoteHighlighted(false);
+        setTranslateHighlighted(false);
+        setWindowLaunchHighlighted(false);
+        setHighlight(-1);
+        hoverHighlighting = false;
+    }
+
     private void handleMove(float rawX, float rawY) {
         switch (state) {
             case PRESSED:
@@ -1045,6 +1159,10 @@ public final class FloatingBallController {
     }
 
     private void expand(boolean locked) {
+        expand(locked, true);
+    }
+
+    private void expand(boolean locked, boolean haptic) {
         int displayId = activityDisplayId();
         Boolean b = ExtDisplayUtil.judgeIsExternal(OneStepApplication.getContext(), displayId);
         DeviceUtil.ensureLocalImePolicy(displayId);
@@ -1066,7 +1184,7 @@ public final class FloatingBallController {
         if (locked) {
             scheduleLockTimeout();
         }
-        if (ball != null) {
+        if (haptic && ball != null) {
             ball.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         }
         callbacks.onExpandedChanged(true);
@@ -1413,10 +1531,10 @@ public final class FloatingBallController {
             overlay.setHighlight(index);
         }
         cancelDwell();
-        if (index == FloatingBallLayoutPolicy.SWITCH_INDEX) {
+        if (!hoverHighlighting && index == FloatingBallLayoutPolicy.SWITCH_INDEX) {
             scheduleDwell();
         }
-        if (index >= 0 && ball != null) {
+        if (!hoverHighlighting && index >= 0 && ball != null) {
             ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
     }
@@ -1485,7 +1603,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1501,7 +1619,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1517,7 +1635,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1533,7 +1651,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1549,7 +1667,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1565,7 +1683,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1581,7 +1699,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1597,7 +1715,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1613,7 +1731,7 @@ public final class FloatingBallController {
         }
         if (highlighted) {
             cancelDwell();
-            if (ball != null) {
+            if (!hoverHighlighting && ball != null) {
                 ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         }
@@ -1799,6 +1917,13 @@ public final class FloatingBallController {
 
     private void resetLockTimeout() {
         if (state == State.LOCKED) {
+            scheduleLockTimeout();
+        }
+    }
+
+    /** Starts the fold-away unless it is already counting down. */
+    private void armLockTimeout() {
+        if (lockTimeoutRunnable == null) {
             scheduleLockTimeout();
         }
     }

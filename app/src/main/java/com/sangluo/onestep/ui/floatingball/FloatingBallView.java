@@ -19,6 +19,11 @@ public final class FloatingBallView extends View {
         boolean onBallTouch(FloatingBallView view, MotionEvent event);
     }
 
+    /** Mouse pointer enters/leaves the ball; touch devices never report this. */
+    public interface HoverListener {
+        void onBallHover(boolean hovered);
+    }
+
     private static final int BACKGROUND_COLOR = 0xdd1b1f24;
     private static final int STROKE_COLOR = 0x66ffffff;
     private static final int BADGE_COLOR = 0xff0a84ff;
@@ -33,6 +38,7 @@ public final class FloatingBallView extends View {
     private int badgeCount;
     private int unreadBadgeCount;
     private TouchListener touchListener;
+    private HoverListener hoverListener;
 
     public FloatingBallView(Context context) {
         super(context);
@@ -56,6 +62,10 @@ public final class FloatingBallView extends View {
 
     public void setBallTouchListener(TouchListener listener) {
         touchListener = listener;
+    }
+
+    public void setBallHoverListener(HoverListener listener) {
+        hoverListener = listener;
     }
 
     public void setIcon(Drawable drawable) {
@@ -136,6 +146,24 @@ public final class FloatingBallView extends View {
         Paint.FontMetrics metrics = badgeTextPaint.getFontMetrics();
         float baseline = centerY - (metrics.ascent + metrics.descent) / 2f;
         canvas.drawText(text, centerX, baseline, badgeTextPaint);
+    }
+
+    @Override
+    public boolean dispatchHoverEvent(MotionEvent event) {
+        if (hoverListener != null) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER:
+                case MotionEvent.ACTION_HOVER_MOVE:
+                    hoverListener.onBallHover(true);
+                    break;
+                case MotionEvent.ACTION_HOVER_EXIT:
+                    hoverListener.onBallHover(false);
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.dispatchHoverEvent(event);
     }
 
     @Override
