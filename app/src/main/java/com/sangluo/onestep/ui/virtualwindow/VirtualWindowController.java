@@ -72,7 +72,11 @@ public final class VirtualWindowController {
 
         int areaHeight();
 
-        int displayId();
+        /**
+         * Stable identity of the display the window lives on. Persisted geometry is
+         * kept per display, so phone, HDMI and virtual screens never share a layout.
+         */
+        String displayKey();
 
         OneStepSettingsStore settingsStore();
 
@@ -1302,7 +1306,7 @@ public final class VirtualWindowController {
     private VirtualWindowState loadState(String packageName) {
         OneStepSettingsStore store = host.settingsStore();
         VirtualWindowState loaded = store == null ? null
-                : store.loadVirtualWindowState(host.displayId(), packageName);
+                : store.loadVirtualWindowState(host.displayKey(), packageName);
         if (loaded == null) {
             loaded = new VirtualWindowState();
             loaded.widthRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO;
@@ -1339,7 +1343,7 @@ public final class VirtualWindowController {
         if (store == null || state == null || TextUtils.isEmpty(packageName)) {
             return;
         }
-        store.saveVirtualWindowState(host.displayId(), packageName, state);
+        store.saveVirtualWindowState(host.displayKey(), packageName, state);
     }
 
     // ------------------------------------------------------------ callbacks
@@ -1446,16 +1450,24 @@ public final class VirtualWindowController {
                     if (windowView != null) {
                         windowView.setAspectLabel(state.aspectLabel());
                     }
-                    if (state.aspectIndex == VirtualWindowState.ASPECT_FREE) {
-                        saveState();
-                    } else if (state.maximized) {
+                    if (state.maximized) {
                         // A maximised window stays maximised while rotating: only the
                         // full-screen fit for the new orientation is recomputed.
                         applyBounds();
                         saveState();
-                    } else {
-                        applyAspectSelection(state.aspectIndex, false);
+                        return;
                     }
+                    // Every rotation swaps width and height around the window centre,
+                    // free aspect included; an oversized result is scaled down evenly.
+                    int areaW = areaWidth();
+                    int areaH = areaHeight();
+                    if (areaW > 0 && areaH > 0) {
+                        VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
+                                currentBounds(), areaW, areaH, minWidthPx(), minHeightPx());
+                        writeRatios(rotated, areaW, areaH);
+                        applyBounds();
+                    }
+                    saveState();
                 }
 
                 @Override

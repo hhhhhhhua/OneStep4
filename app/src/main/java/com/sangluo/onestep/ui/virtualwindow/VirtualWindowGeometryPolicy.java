@@ -196,6 +196,36 @@ public final class VirtualWindowGeometryPolicy {
                 Math.max(top + 1, areaHeight - safeInset));
     }
 
+    /**
+     * Rotates the window by exchanging its width and height around its centre. The size
+     * is scaled evenly when the swap drops below the minimum window size or no longer
+     * fits the area in either direction, so the window's aspect is always preserved,
+     * and the result is kept inside the area.
+     */
+    public static VirtualWindowBounds rotate(VirtualWindowBounds bounds,
+                                             int areaWidth, int areaHeight,
+                                             int minWidth, int minHeight) {
+        int areaW = Math.max(1, areaWidth);
+        int areaH = Math.max(1, areaHeight);
+        int width = Math.max(1, bounds.height());
+        int height = Math.max(1, bounds.width());
+        int minW = Math.min(Math.max(1, minWidth), areaW);
+        int minH = Math.min(Math.max(1, minHeight), areaH);
+        float grow = Math.max(1f, Math.max(minW / (float) width, minH / (float) height));
+        if (grow > 1f) {
+            width = Math.max(1, Math.round(width * grow));
+            height = Math.max(1, Math.round(height * grow));
+        }
+        if (width > areaW || height > areaH) {
+            float shrink = Math.min(areaW / (float) width, areaH / (float) height);
+            width = Math.max(1, Math.min(areaW, Math.round(width * shrink)));
+            height = Math.max(1, Math.min(areaH, Math.round(height * shrink)));
+        }
+        int left = clamp(bounds.centerX() - width / 2, 0, Math.max(0, areaW - width));
+        int top = clamp(bounds.centerY() - height / 2, 0, Math.max(0, areaH - height));
+        return new VirtualWindowBounds(left, top, left + width, top + height);
+    }
+
     /** Screen edge the minimised chip should dock to, based on the window centre. */
     public static int nearestEdge(VirtualWindowBounds bounds, int areaWidth) {
         return bounds.centerX() <= areaWidth / 2 ? EDGE_LEFT : EDGE_RIGHT;

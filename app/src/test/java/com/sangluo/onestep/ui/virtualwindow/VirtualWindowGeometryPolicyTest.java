@@ -234,6 +234,44 @@ public class VirtualWindowGeometryPolicyTest {
     }
 
     @Test
+    public void rotateSwapsWidthAndHeightAroundTheCentre() {
+        VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
+                new VirtualWindowBounds(100, 200, 500, 400), 1000, 800, 1, 1);
+
+        assertEquals(200, rotated.width());
+        assertEquals(400, rotated.height());
+        assertEquals(300, rotated.centerX());
+        assertEquals(300, rotated.centerY());
+        assertEquals(200, rotated.left);
+        assertEquals(100, rotated.top);
+    }
+
+    @Test
+    public void rotateScalesDownProportionallyWhenTheSwappedSizeDoesNotFit() {
+        // 900x300 becomes 300x900, taller than the 600px area: scale by 2/3.
+        VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
+                new VirtualWindowBounds(50, 100, 950, 400), 1000, 600, 1, 1);
+
+        assertEquals(200, rotated.width());
+        assertEquals(600, rotated.height());
+        assertEquals(0, rotated.top);
+        assertEquals(600, rotated.bottom);
+        assertTrue(rotated.left >= 0);
+        assertTrue(rotated.right <= 1000);
+    }
+
+    @Test
+    public void rotateGrowsEvenlyWhenTheSwappedSizeIsBelowTheMinimum() {
+        // A 200x120 window swaps to 120x200, narrower than the 150px minimum width.
+        VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
+                new VirtualWindowBounds(100, 100, 300, 220), 1000, 800, 150, 100);
+
+        assertEquals(150, rotated.width());
+        assertEquals(250, rotated.height());
+        assertEquals(0.6f, ratioOf(rotated), 0.01f);
+    }
+
+    @Test
     public void stateLabelMatchesTheSelectedAspect() {
         VirtualWindowState state = new VirtualWindowState();
         assertEquals("自由", state.aspectLabel());

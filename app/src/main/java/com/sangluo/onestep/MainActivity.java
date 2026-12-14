@@ -2383,6 +2383,44 @@ public class MainActivity extends Activity {
         return display == null ? Display.DEFAULT_DISPLAY : display.getDisplayId();
     }
 
+    /**
+     * Identity used to persist floating-window geometry for the current display.
+     * Display ids are reused for different devices, so the phone screen, each HDMI
+     * screen and each virtual screen (resolution + display name) get their own bucket
+     * and never overwrite each other's position, size, DPI or aspect.
+     */
+    private String virtualWindowDisplayKey() {
+        int displayId = getActivityDisplayId();
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            return "internal";
+        }
+        try {
+            Display display = ExtDisplayUtil.getDisplayObj(this, displayId);
+            if (display == null) {
+                return "display_" + displayId;
+            }
+            String name = display.getName();
+            if (name == null) {
+                name = "";
+            }
+            // OneStep's own virtual displays append "/P<pid>/G<generation>", which
+            // changes every session; keep only the stable part of the name.
+            name = name.replaceAll("/P\\d+/G\\d+", "");
+            name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (name.isEmpty()) {
+                name = "display";
+            }
+            if (Boolean.TRUE.equals(ExtDisplayUtil.judgeIsExternal(this, displayId))) {
+                return "hdmi_" + name;
+            }
+            android.graphics.Point size = new android.graphics.Point();
+            display.getRealSize(size);
+            return "virtual_" + size.x + "x" + size.y + "_" + name;
+        } catch (RuntimeException e) {
+            return "display_" + displayId;
+        }
+    }
+
     /** 把宿主实际所在屏幕告诉翻译进程（外接虚拟屏幕对其他进程可能不可见）。 */
     private void publishHostDisplayId() {
         SpeechAssistSwitch.setHostDisplayId(this, getActivityDisplayId());
@@ -10802,8 +10840,8 @@ public class MainActivity extends Activity {
                         }
 
                         @Override
-                        public int displayId() {
-                            return getActivityDisplayId();
+                        public String displayKey() {
+                            return virtualWindowDisplayKey();
                         }
 
                         @Override

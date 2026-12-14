@@ -361,8 +361,8 @@ public final class OneStepSettingsStore {
     }
 
     /** Saved floating-window state for one app on one display, or null when never adjusted. */
-    public VirtualWindowState loadVirtualWindowState(int displayId, String packageKey) {
-        String encoded = preferences.getString(virtualWindowKey(displayId, packageKey), null);
+    public VirtualWindowState loadVirtualWindowState(String displayKey, String packageKey) {
+        String encoded = preferences.getString(virtualWindowKey(displayKey, packageKey), null);
         if (TextUtils.isEmpty(encoded)) {
             return null;
         }
@@ -394,7 +394,7 @@ public final class OneStepSettingsStore {
         }
     }
 
-    public void saveVirtualWindowState(int displayId, String packageKey,
+    public void saveVirtualWindowState(String displayKey, String packageKey,
                                        VirtualWindowState state) {
         if (state == null) {
             return;
@@ -420,16 +420,17 @@ public final class OneStepSettingsStore {
                     .put("restoreH", clampSizeRatio(state.restoreHeightRatio))
                     .put("restoreMaximized", state.restoreMaximized);
             preferences.edit()
-                    .putString(virtualWindowKey(displayId, packageKey), root.toString())
+                    .putString(virtualWindowKey(displayKey, packageKey), root.toString())
                     .apply();
         } catch (JSONException e) {
             throw new IllegalStateException("Unable to encode virtual window state", e);
         }
     }
 
-    private String virtualWindowKey(int displayId, String packageKey) {
+    private String virtualWindowKey(String displayKey, String packageKey) {
+        String display = TextUtils.isEmpty(displayKey) ? "unknown" : displayKey;
         String key = TextUtils.isEmpty(packageKey) ? "default" : packageKey;
-        return "virtual_window_" + displayId + "_" + key;
+        return "virtual_window_" + display + "_" + key;
     }
 
     private static int clampAspectIndex(int index) {
