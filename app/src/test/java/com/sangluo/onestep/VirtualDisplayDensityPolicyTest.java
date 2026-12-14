@@ -45,14 +45,11 @@ public class VirtualDisplayDensityPolicyTest {
     }
 
     @Test
-    public void floatingWindowKeepsConfiguredDensity() {
-        assertEquals(380, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(380));
-    }
-
-    @Test
-    public void floatingWindowDensityNeverDropsBelowMinimum() {
-        assertEquals(72, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(0));
-        assertEquals(72, VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(40));
+    public void floatingWindowDefaultsToItsOwnDensity() {
+        assertEquals(300, VirtualDisplayDensityPolicy.DEFAULT_WINDOW_DENSITY_DPI);
+        assertEquals(VirtualDisplayDensityPolicy.DEFAULT_WINDOW_DENSITY_DPI,
+                VirtualDisplayDensityPolicy.clampWindowDensityDpi(
+                        VirtualDisplayDensityPolicy.DEFAULT_WINDOW_DENSITY_DPI));
     }
 
     @Test

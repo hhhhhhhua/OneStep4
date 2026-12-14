@@ -1,12 +1,16 @@
 package com.sangluo.onestep.ui.virtualwindow;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -66,6 +70,14 @@ public final class VirtualWindowView extends FrameLayout {
 
         /** Current virtual-display density, used to seed the slider. */
         int currentDensityDpi();
+
+        /** The toolbar overlay was shown or hidden: resize the chrome host window. */
+        default void onToolbarToggled(boolean visible) {
+        }
+
+        /** A corner resize gesture started; the controller shows the corner arc. */
+        default void onResizeStarted(int handle) {
+        }
     }
 
     private static final int CARD_COLOR = 0xf21f2328;
@@ -76,7 +88,24 @@ public final class VirtualWindowView extends FrameLayout {
     private static final int TITLE_TEXT_COLOR = 0xffeef1f5;
     private static final int BUTTON_TEXT_COLOR = 0xffcdd3dc;
     private static final int CLOSE_TEXT_COLOR = 0xffff6b62;
-    private static final float CARD_RADIUS_DP = 14f;
+    private static final int HANDLE_DOT_COLOR = 0x40000000;
+    /** Handle tint over a light app backdrop. */
+    public static final int HANDLE_DOT_COLOR_LIGHT_BACKDROP = 0x40000000;
+    /** Handle tint over a dark app backdrop. */
+    public static final int HANDLE_DOT_COLOR_DARK_BACKDROP = 0x40ffffff;
+    /** Handle line thickness: about 5px at 380 dpi. */
+    private static final float HANDLE_BAR_HEIGHT_DP = 2.1f;
+    /** Handle bar length as a fraction of the window width (3/5). */
+    public static final float HANDLE_BAR_WIDTH_RATIO = 0.6f;
+    /** Handle/toolbar geometry, shared with the chrome host window in the controller. */
+    /** Touch band height; the handle bar sits just below the window's top edge. */
+    public static final int HANDLE_HEIGHT_DP = 10;
+    public static final int HANDLE_TOP_DP = 0;
+    /** Distance from the window's top edge to the bar; also the sampled top. */
+    public static final float HANDLE_DOT_TOP_DP = 5f;
+    public static final int TOOLBAR_GAP_DP = 2;
+    /** Rounded-corner radius of the window; the resize arc wraps it from outside. */
+    public static final float CARD_RADIUS_DP = 14f;
 
     private final Callbacks callbacks;
 
@@ -97,6 +126,7 @@ public final class VirtualWindowView extends FrameLayout {
     private final GradientDrawable contentBackground;
     private final GradientDrawable interactionOutline;
     private final LinearLayout titleBar;
+    private final FrameLayout handleBar;
     private final ImageView iconView;
     private final TextView titleView;
     private final ImageView densityButton;
@@ -108,12 +138,16 @@ public final class VirtualWindowView extends FrameLayout {
     private final View gripView;
     private final View rightHandle;
     private final View bottomHandle;
-    private final View cornerHandle;
+    private final View[] cornerHandles = new View[4];
+    private final View handleBarView;
+    private int handleDotColor = HANDLE_DOT_COLOR;
 
     private final int handleHitPx;
     private final int touchSlopPx;
 
     private boolean minimized;
+    private boolean toolbarVisible;
+    private boolean handleDragging;
     private int chipDockEdge = -1;
     private PopupWindow aspectPopup;
     private PopupWindow dpiPopup;
@@ -152,8 +186,11 @@ public final class VirtualWindowView extends FrameLayout {
         titleBar.setPadding(dp(10), 0, dp(6), 0);
         titleBarBackground = new GradientDrawable();
         titleBarBackground.setColor(TITLE_BAR_COLOR);
-        titleBarBackground.setCornerRadii(new float[]{dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
-                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP), 0, 0, 0, 0});
+        titleBarBackground.setCornerRadii(new float[]{
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP)});
         titleBar.setBackground(titleBarBackground);
         titleBar.setOnTouchListener(new DragTouchListener(true));
 
@@ -205,24 +242,44 @@ public final class VirtualWindowView extends FrameLayout {
         closeButton.setOnClickListener(v -> callbacks.onCloseClicked());
         titleBar.addView(closeButton, squareButton());
 
-        addView(titleBar, new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP),
-                Gravity.TOP));
-
-        // --- content ---------------------------------------------------------
+        // --- content: fills the whole window; the handle floats inside it ------
         contentContainer = new FrameLayout(context);
         contentContainer.setBackgroundColor(CONTENT_COLOR);
         contentBackground = new GradientDrawable();
         contentBackground.setColor(CONTENT_COLOR);
-        contentBackground.setCornerRadii(new float[]{0, 0, 0, 0,
+        contentBackground.setCornerRadii(new float[]{
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
+                dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
                 dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP),
                 dp(CARD_RADIUS_DP), dp(CARD_RADIUS_DP)});
         contentContainer.setBackground(contentBackground);
         contentContainer.setClipToOutline(true);
         LayoutParams contentLp = new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        contentLp.topMargin = dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP);
         addView(contentContainer, contentLp);
+
+        // --- handle: a hollow bar inside the app area, top centre --
+        handleBar = new FrameLayout(context);
+        handleBarView = new View(context) {
+            private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                trackPaint.setStyle(Paint.Style.FILL);
+                trackPaint.setColor(handleDotColor);
+                float radius = getHeight() / 2f;
+                canvas.drawRoundRect(new RectF(0, 0, getWidth(), getHeight()),
+                        radius, radius, trackPaint);
+            }
+        };
+        // The chrome host window sizes the bar to 3/5 of the window width.
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(HANDLE_BAR_HEIGHT_DP),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        barLp.topMargin = dp(HANDLE_DOT_TOP_DP);
+        handleBar.addView(handleBarView, barLp);
+        handleBar.setOnTouchListener(new HandleTouchListener());
 
         // --- resize grips ----------------------------------------------------
         gripView = new View(context);
@@ -239,7 +296,7 @@ public final class VirtualWindowView extends FrameLayout {
         rightHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_RIGHT);
         LayoutParams rightLp = new LayoutParams(handleHitPx, ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.END | Gravity.TOP);
-        rightLp.topMargin = dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP);
+        rightLp.topMargin = 0;
         rightLp.bottomMargin = handleHitPx;
         addView(rightHandle, rightLp);
 
@@ -247,9 +304,25 @@ public final class VirtualWindowView extends FrameLayout {
         addView(bottomHandle, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 handleHitPx, Gravity.BOTTOM));
 
-        cornerHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT);
-        addView(cornerHandle, new LayoutParams(handleHitPx, handleHitPx,
-                Gravity.BOTTOM | Gravity.END));
+        int[] cornerKinds = {
+                VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT,
+                VirtualWindowGeometryPolicy.HANDLE_TOP_RIGHT,
+                VirtualWindowGeometryPolicy.HANDLE_BOTTOM_LEFT,
+                VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT};
+        int[] cornerGravities = {
+                Gravity.TOP | Gravity.START, Gravity.TOP | Gravity.END,
+                Gravity.BOTTOM | Gravity.START, Gravity.BOTTOM | Gravity.END};
+        for (int i = 0; i < cornerKinds.length; i++) {
+            cornerHandles[i] = createHandle(cornerKinds[i]);
+            addView(cornerHandles[i], new LayoutParams(handleHitPx, handleHitPx,
+                    cornerGravities[i]));
+        }
+
+        // --- toolbar: hidden by default, shown by tapping the handle ----------
+        // Handle and toolbar are added to the controller's separate chrome overlay
+        // window: the hosted app surface punches through this window and hides any
+        // view drawn above it in the same window.
+        titleBar.setVisibility(GONE);
 
         // --- minimised chip: the app icon alone, no background -----------------
         chipView = new FrameLayout(context);
@@ -286,19 +359,48 @@ public final class VirtualWindowView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    /** Chrome views, hosted in the controller's separate overlay window. */
+    public View getHandleBar() {
+        return handleBar;
+    }
+
+    public View getTitleBar() {
+        return titleBar;
+    }
+
+    /** True while the toolbar overlay is shown. */
+    public boolean isToolbarVisible() {
+        return toolbarVisible && !minimized;
+    }
+
+    /** Tints the handle bar so it contrasts with the app content behind it. */
+    public void setHandleDotColor(int color) {
+        if (handleDotColor == color) {
+            return;
+        }
+        handleDotColor = color;
+        handleBarView.invalidate();
+    }
+
     public void setAspectLabel(String label) {
         aspectButton.setText(label);
     }
 
     public void setMinimized(boolean minimized) {
         this.minimized = minimized;
+        toolbarVisible = false;
         dismissAspectMenu();
-        titleBar.setVisibility(minimized ? GONE : VISIBLE);
+        titleBar.setVisibility(GONE);
+        handleBar.setVisibility(minimized ? GONE : VISIBLE);
         contentContainer.setVisibility(minimized ? GONE : VISIBLE);
         gripView.setVisibility(minimized ? GONE : VISIBLE);
         rightHandle.setVisibility(minimized ? GONE : VISIBLE);
         bottomHandle.setVisibility(minimized ? GONE : VISIBLE);
-        cornerHandle.setVisibility(minimized ? GONE : VISIBLE);
+        for (View corner : cornerHandles) {
+            if (corner != null) {
+                corner.setVisibility(minimized ? GONE : VISIBLE);
+            }
+        }
         chipView.setVisibility(minimized ? VISIBLE : GONE);
         // Minimised shows the bare app icon: no card, no black circle behind it.
         setBackground(minimized ? null : cardBackground);
@@ -336,9 +438,9 @@ public final class VirtualWindowView extends FrameLayout {
         float radius = maximized ? 0 : dp(CARD_RADIUS_DP);
         cardBackground.setCornerRadius(radius);
         titleBarBackground.setCornerRadii(new float[]{
-                radius, radius, radius, radius, 0, 0, 0, 0});
+                radius, radius, radius, radius, radius, radius, radius, radius});
         contentBackground.setCornerRadii(new float[]{
-                0, 0, 0, 0, radius, radius, radius, radius});
+                radius, radius, radius, radius, radius, radius, radius, radius});
         interactionOutline.setCornerRadius(radius);
     }
 
@@ -416,6 +518,71 @@ public final class VirtualWindowView extends FrameLayout {
         }
     }
 
+    private void toggleToolbar() {
+        toolbarVisible = !toolbarVisible;
+        titleBar.setVisibility(toolbarVisible ? VISIBLE : GONE);
+        if (!toolbarVisible) {
+            dismissAspectMenu();
+        }
+        callbacks.onToolbarToggled(toolbarVisible);
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    private final class HandleTouchListener implements OnTouchListener {
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            if (minimized) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    callbacks.onWindowTouched();
+                    dismissAspectMenu();
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    lastRawX = downRawX;
+                    lastRawY = downRawY;
+                    handleDragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - lastRawX;
+                    float dy = event.getRawY() - lastRawY;
+                    lastRawX = event.getRawX();
+                    lastRawY = event.getRawY();
+                    if (!handleDragging
+                            && (Math.abs(event.getRawX() - downRawX) > touchSlopPx
+                            || Math.abs(event.getRawY() - downRawY) > touchSlopPx)) {
+                        handleDragging = true;
+                        setInteractionOutline(true);
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
+                    if (handleDragging) {
+                        callbacks.onDragBy(dx, dy);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    if (handleDragging) {
+                        setInteractionOutline(false);
+                        callbacks.onDragEnd();
+                    } else {
+                        toggleToolbar();
+                    }
+                    handleDragging = false;
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    if (handleDragging) {
+                        setInteractionOutline(false);
+                        callbacks.onDragEnd();
+                    }
+                    handleDragging = false;
+                    return true;
+                default:
+                    return true;
+            }
+        }
+    }
+
     private boolean handleChipTouch(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -460,6 +627,13 @@ public final class VirtualWindowView extends FrameLayout {
         }
     }
 
+    private static boolean isCornerHandle(int handle) {
+        return handle == VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT
+                || handle == VirtualWindowGeometryPolicy.HANDLE_TOP_RIGHT
+                || handle == VirtualWindowGeometryPolicy.HANDLE_BOTTOM_LEFT
+                || handle == VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT;
+    }
+
     private View createHandle(int handle) {
         View handleView = new View(getContext());
         handleView.setOnTouchListener(new OnTouchListener() {
@@ -471,6 +645,9 @@ public final class VirtualWindowView extends FrameLayout {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         callbacks.onWindowTouched();
+                        if (isCornerHandle(handle)) {
+                            callbacks.onResizeStarted(handle);
+                        }
                         setInteractionOutline(true);
                         lastX = event.getRawX();
                         lastY = event.getRawY();

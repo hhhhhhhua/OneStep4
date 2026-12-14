@@ -9,6 +9,9 @@ public final class VirtualWindowGeometryPolicy {
     public static final int HANDLE_RIGHT = 1;
     public static final int HANDLE_BOTTOM = 2;
     public static final int HANDLE_BOTTOM_RIGHT = 3;
+    public static final int HANDLE_TOP_LEFT = 4;
+    public static final int HANDLE_TOP_RIGHT = 5;
+    public static final int HANDLE_BOTTOM_LEFT = 6;
 
     public static final int EDGE_LEFT = 0;
     public static final int EDGE_RIGHT = 1;
@@ -102,28 +105,44 @@ public final class VirtualWindowGeometryPolicy {
     }
 
     /**
-     * Drag-resizes the window from an edge or the bottom-right corner. The top-left
-     * anchor stays fixed, which matches the Windows resize affordance used here.
+     * Drag-resizes the window from an edge or one of the four corners. The corner or
+     * edge opposite the dragged one stays anchored, so dragging a top or left corner
+     * grows the window towards the screen origin as well.
      */
     public static VirtualWindowBounds resizeBy(int handle, VirtualWindowBounds start,
                                                int dx, int dy, float aspect,
                                                int areaWidth, int areaHeight,
                                                int minWidth, int minHeight) {
-        int maxWidth = Math.max(1, areaWidth - start.left);
-        int maxHeight = Math.max(1, areaHeight - start.top);
+        boolean resizeLeft = handle == HANDLE_TOP_LEFT || handle == HANDLE_BOTTOM_LEFT;
+        boolean resizeRight = handle == HANDLE_RIGHT || handle == HANDLE_TOP_RIGHT
+                || handle == HANDLE_BOTTOM_RIGHT;
+        boolean resizeTop = handle == HANDLE_TOP_LEFT || handle == HANDLE_TOP_RIGHT;
+        boolean resizeBottom = handle == HANDLE_BOTTOM || handle == HANDLE_BOTTOM_LEFT
+                || handle == HANDLE_BOTTOM_RIGHT;
+        boolean horizontal = resizeLeft || resizeRight;
+        boolean vertical = resizeTop || resizeBottom;
+
+        int maxWidth = resizeLeft
+                ? Math.max(1, start.right) : Math.max(1, areaWidth - start.left);
+        int maxHeight = resizeTop
+                ? Math.max(1, start.bottom) : Math.max(1, areaHeight - start.top);
         int minW = Math.min(minWidth, maxWidth);
         int minH = Math.min(minHeight, maxHeight);
 
         int width = start.width();
         int height = start.height();
-        if (handle == HANDLE_RIGHT || handle == HANDLE_BOTTOM_RIGHT) {
+        if (resizeRight) {
             width = clamp(width + dx, minW, maxWidth);
+        } else if (resizeLeft) {
+            width = clamp(width - dx, minW, maxWidth);
         }
-        if (handle == HANDLE_BOTTOM || handle == HANDLE_BOTTOM_RIGHT) {
+        if (resizeBottom) {
             height = clamp(height + dy, minH, maxHeight);
+        } else if (resizeTop) {
+            height = clamp(height - dy, minH, maxHeight);
         }
         if (aspect > 0f) {
-            if (handle == HANDLE_BOTTOM) {
+            if (vertical && !horizontal) {
                 width = clamp(Math.round(height * aspect), minW, maxWidth);
                 height = Math.max(1, Math.min(Math.round(width / aspect), maxHeight));
             } else {
@@ -131,8 +150,10 @@ public final class VirtualWindowGeometryPolicy {
                 width = Math.max(1, Math.min(Math.round(height * aspect), maxWidth));
             }
         }
-        return new VirtualWindowBounds(start.left, start.top,
-                start.left + Math.max(1, width), start.top + Math.max(1, height));
+        int left = resizeLeft ? start.right - width : start.left;
+        int top = resizeTop ? start.bottom - height : start.top;
+        return new VirtualWindowBounds(left, top,
+                left + Math.max(1, width), top + Math.max(1, height));
     }
 
     /** Full working area, inset so the window frame stays clear of the screen edge. */

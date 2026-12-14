@@ -4,10 +4,14 @@ package com.sangluo.onestep;
 public final class VirtualDisplayDensityPolicy {
     private static final int MIN_PHONE_DENSITY_DPI = 120;
     private static final int MIN_DENSITY_DPI = 300;
-    private static final int MIN_FLOATING_DENSITY_DPI = 72;
     /** Range offered by the floating window title-bar DPI slider. */
     public static final int MIN_WINDOW_DENSITY_DPI = 100;
     public static final int MAX_WINDOW_DENSITY_DPI = 600;
+    /**
+     * Default density of a floating window until its own slider stores a value. It is
+     * deliberately independent of the "设置dpi" used by the full virtual displays.
+     */
+    public static final int DEFAULT_WINDOW_DENSITY_DPI = 300;
     private static final int PHONE_LOGICAL_WIDTH_DP = 393;
     private static final int TABLET_MIN_LOGICAL_SHORT_EDGE_DP = 600;
     private static final int TABLET_TARGET_LOGICAL_SHORT_EDGE_DP = 800;
@@ -38,15 +42,6 @@ public final class VirtualDisplayDensityPolicy {
                 (int) Math.floor(virtualShortEdge * 160f
                         / TABLET_MIN_LOGICAL_SHORT_EDGE_DP));
         return Math.min(scaledHostDensityDpi, maxTabletDensityDpi);
-    }
-
-    /**
-     * Density for the floating window's virtual display: the configured "设置dpi" is used
-     * as-is, so text stays exactly as large as full-screen no matter how small the window
-     * is. The window shows a smaller logical viewport and the hosted app reflows into it.
-     */
-    public static int calculateFloatingDensityDpi(int screenDensityDpi) {
-        return Math.max(MIN_FLOATING_DENSITY_DPI, screenDensityDpi);
     }
 
     /** Clamps a per-window DPI override to the range the slider offers. */

@@ -116,6 +116,46 @@ public class VirtualWindowGeometryPolicyTest {
     }
 
     @Test
+    public void resizeFromTopLeftKeepsTheOppositeCornerAnchored() {
+        VirtualWindowBounds resized = VirtualWindowGeometryPolicy.resizeBy(
+                VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT,
+                new VirtualWindowBounds(400, 300, 1200, 900),
+                -100, -50, 0f, 2000, 1600, 200, 150);
+
+        assertEquals(1200, resized.right);
+        assertEquals(900, resized.bottom);
+        assertEquals(900, resized.width());
+        assertEquals(650, resized.height());
+        assertEquals(300, resized.left);
+        assertEquals(250, resized.top);
+    }
+
+    @Test
+    public void resizeFromTopRightHonoursTheLockedAspect() {
+        VirtualWindowBounds resized = VirtualWindowGeometryPolicy.resizeBy(
+                VirtualWindowGeometryPolicy.HANDLE_TOP_RIGHT,
+                new VirtualWindowBounds(100, 100, 900, 700),
+                200, 0, 16f / 9f, 2000, 1600, 200, 150);
+
+        assertEquals(16f / 9f, ratioOf(resized), 0.01f);
+        assertEquals(100, resized.left);
+        assertEquals(700, resized.bottom);
+    }
+
+    @Test
+    public void resizeFromBottomLeftKeepsTheTopRightCornerAnchored() {
+        VirtualWindowBounds resized = VirtualWindowGeometryPolicy.resizeBy(
+                VirtualWindowGeometryPolicy.HANDLE_BOTTOM_LEFT,
+                new VirtualWindowBounds(400, 300, 1200, 900),
+                -100, 50, 0f, 2000, 1600, 200, 150);
+
+        assertEquals(1200, resized.right);
+        assertEquals(300, resized.top);
+        assertEquals(900, resized.width());
+        assertEquals(650, resized.height());
+    }
+
+    @Test
     public void maximizeWithFreeAspectFillsTheWholeArea() {
         VirtualWindowBounds maximized =
                 VirtualWindowGeometryPolicy.maximize(2000, 1200, 0, 0f);

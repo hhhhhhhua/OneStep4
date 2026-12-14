@@ -3875,19 +3875,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     /**
-     * Density for the floating window's virtual display: the configured "设置dpi", used
-     * as-is so the window never scales the hosted UI. Read on every bounds change, so a
-     * density change in the settings applies the next time the window resizes.
+     * Density for the floating window's virtual display: the per-window slider value, or
+     * {@link VirtualDisplayDensityPolicy#DEFAULT_WINDOW_DENSITY_DPI} (300) when the user
+     * has not set one. It intentionally ignores the global "设置dpi".
      */
     private int calculateFloatingDensityDpi() {
         if (floatingDensityOverrideDpi > 0) {
             return floatingDensityOverrideDpi;
         }
-        int referenceDensity = callbacks.configuredDisplayDensityDpi();
-        if (referenceDensity <= 0) {
-            referenceDensity = owner.getResources().getDisplayMetrics().densityDpi;
-        }
-        return VirtualDisplayDensityPolicy.calculateFloatingDensityDpi(referenceDensity);
+        return VirtualDisplayDensityPolicy.DEFAULT_WINDOW_DENSITY_DPI;
     }
 
     private int getHostDisplayMaxLongEdge() {

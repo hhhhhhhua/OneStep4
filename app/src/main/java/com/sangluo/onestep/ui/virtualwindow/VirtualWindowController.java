@@ -11,11 +11,14 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.PixelCopy;
+import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.VirtualDisplayDensityPolicy;
@@ -38,8 +41,22 @@ import com.sangluo.onestep.model.LauncherApp;
 public final class VirtualWindowController {
     private static final String TAG = "OneStep40";
     private static final long REAPPLY_RETRY_DELAY_MS = 32L;
+    /** Gap between the window's rounded corner and the resize arc, and its stroke. */
+    private static final float RESIZE_ARC_GAP_DP = 3f;
+    private static final float RESIZE_ARC_STROKE_DP = 3.5f;
+    private static final int RESIZE_ARC_PAD_DP = 2;
+    /** Veil behind the rounded app surface corners: white, 90% transparent. */
+    private static final float SURFACE_CORNER_VEIL_ALPHA = 0.1f;
     /** Per-window positional offset applied to the default geometry (cascade). */
     private static final float CASCADE_OFFSET_RATIO = 0.035f;
+    /** Delays after launch at which the content under the handle dots is sampled. */
+    private static final long[] HANDLE_DOT_SAMPLE_DELAYS_MS = {600L, 1600L, 3200L};
+    /** Height of the content strip sampled under the handle bar. */
+    private static final float HANDLE_DOT_SAMPLE_HEIGHT_DP = 10f;
+    /** Delay after a width change before the bar backdrop is re-sampled. */
+    private static final long HANDLE_DOT_RESAMPLE_DELAY_MS = 200L;
+    /** Backdrop luminance (0..1) below which the dots turn white. */
+    private static final float HANDLE_DOT_LUMINANCE_THRESHOLD = 0.5f;
 
     public interface Host {
         Context context();
@@ -108,6 +125,22 @@ public final class VirtualWindowController {
     private VirtualWindowView windowView;
     private WindowManager.LayoutParams windowParams;
     private boolean windowAttached;
+    /**
+     * Handle + toolbar live in their own overlay window: the hosted app surface punches
+     * through the main window, so views drawn above it inside that window never show.
+     */
+    private FrameLayout chromeView;
+    private WindowManager.LayoutParams chromeParams;
+    private boolean chromeAttached;
+    private boolean handleSamplePending;
+    /** Arc shown outside the corner being dragged, in its own non-touchable window. */
+    private VirtualWindowCornerArcView cornerArcView;
+    private WindowManager.LayoutParams cornerArcParams;
+    private boolean cornerArcAttached;
+    private int cornerArcHandle = -1;
+    /** Last corner radius applied to the hosted surface, to avoid repeated transactions. */
+    private SurfaceControl roundedContentSurface;
+    private float roundedContentRadius = -1f;
     private VirtualWindowContent content;
     private LauncherApp app;
     private String packageName = "";
@@ -226,6 +259,109 @@ public final class VirtualWindowController {
         }
     }
 
+    /**
+     * Samples the app content under the handle dots shortly after launch and tints
+     * the dots for contrast: white over dark content, black over light content.
+     */
+    private void scheduleHandleDotSampling(VirtualWindowView view) {
+        for (long delay : HANDLE_DOT_SAMPLE_DELAYS_MS) {
+            view.postDelayed(() -> sampleHandleDotColor(view), delay);
+        }
+    }
+
+    private void sampleHandleDotColor(VirtualWindowView view) {
+        VirtualWindowContent backend = content;
+        if (view != windowView || backend == null || !windowAttached) {
+            return;
+        }
+        SurfaceView surfaceView = findSurfaceView(backend.getView());
+        if (surfaceView == null || surfaceView.getWidth() <= 0
+                || surfaceView.getHeight() <= 0) {
+            return;
+        }
+        SurfaceHolder holder = surfaceView.getHolder();
+        if (holder.getSurface() == null || !holder.getSurface().isValid()) {
+            return;
+        }
+        Rect frame = holder.getSurfaceFrame();
+        int surfaceWidth = frame.width() > 0 ? frame.width() : surfaceView.getWidth();
+        int surfaceHeight = frame.height() > 0 ? frame.height() : surfaceView.getHeight();
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) {
+            return;
+        }
+        int[] surfaceLoc = new int[2];
+        surfaceView.getLocationInWindow(surfaceLoc);
+        int[] windowLoc = new int[2];
+        view.getLocationInWindow(windowLoc);
+        float scaleX = surfaceWidth / (float) surfaceView.getWidth();
+        float scaleY = surfaceHeight / (float) surfaceView.getHeight();
+        int barWidth = Math.max(1,
+                Math.round(view.getWidth() * VirtualWindowView.HANDLE_BAR_WIDTH_RATIO));
+        int bandHeight = host.dp(HANDLE_DOT_SAMPLE_HEIGHT_DP);
+        // The handle bar is centred on the window's top edge; translate that band
+        // into the hosted surface's pixel space.
+        int left = (view.getWidth() - barWidth) / 2
+                - (surfaceLoc[0] - windowLoc[0]);
+        int top = host.dp(VirtualWindowView.HANDLE_DOT_TOP_DP)
+                - (surfaceLoc[1] - windowLoc[1]);
+        Rect src = new Rect(
+                Math.round(left * scaleX),
+                Math.round(top * scaleY),
+                Math.round((left + barWidth) * scaleX),
+                Math.round((top + bandHeight) * scaleY));
+        src.intersect(0, 0, surfaceWidth, surfaceHeight);
+        if (src.isEmpty()) {
+            return;
+        }
+        Handler handler = view.getHandler();
+        if (handler == null) {
+            return;
+        }
+        Bitmap target;
+        try {
+            target = Bitmap.createBitmap(src.width(), src.height(),
+                    Bitmap.Config.ARGB_8888);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "Handle dot sample bitmap failed: "
+                    + e.getClass().getSimpleName());
+            return;
+        }
+        try {
+            PixelCopy.request(surfaceView, src, target, result -> {
+                if (result == PixelCopy.SUCCESS) {
+                    applyHandleDotColor(view, target);
+                }
+                target.recycle();
+            }, handler);
+        } catch (RuntimeException e) {
+            target.recycle();
+            Log.w(TAG, "Handle dot sampling failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    private void applyHandleDotColor(VirtualWindowView view, Bitmap bitmap) {
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        double sum = 0;
+        for (int pixel : pixels) {
+            int red = (pixel >> 16) & 0xff;
+            int green = (pixel >> 8) & 0xff;
+            int blue = pixel & 0xff;
+            sum += 0.299 * red + 0.587 * green + 0.114 * blue;
+        }
+        float luminance = (float) (sum / pixels.length / 255.0);
+        view.setHandleDotColor(luminance < HANDLE_DOT_LUMINANCE_THRESHOLD
+                ? VirtualWindowView.HANDLE_DOT_COLOR_DARK_BACKDROP
+                : VirtualWindowView.HANDLE_DOT_COLOR_LIGHT_BACKDROP);
+        Log.d(TAG, "Handle bar tinted, backdrop luminance=" + luminance);
+    }
+
     /** The hosted app surface is nested inside the host frame; find it for previews. */
     private static SurfaceView findSurfaceView(View view) {
         if (view instanceof SurfaceView) {
@@ -311,6 +447,7 @@ public final class VirtualWindowController {
         host.onWindowVisibilityChanged(true);
         raise();
 
+        view.post(this::applyContentCornerRadius);
         if (!backend.start(target)) {
             String reason = backend.getUnavailableReason();
             String failedPackage = packageName;
@@ -318,6 +455,7 @@ public final class VirtualWindowController {
             host.onOpenFailed(failedPackage, reason);
             return false;
         }
+        scheduleHandleDotSampling(view);
         return true;
     }
 
@@ -348,6 +486,10 @@ public final class VirtualWindowController {
             detachWindow(view);
             host.onWindowVisibilityChanged(false);
         }
+        releaseChrome();
+        hideCornerArc();
+        roundedContentSurface = null;
+        roundedContentRadius = -1f;
         if (killApp && backend instanceof VirtualDisplayContent) {
             ((VirtualDisplayContent) backend).closeTaskAndKill(closingApp, null);
         } else if (backend != null) {
@@ -381,6 +523,10 @@ public final class VirtualWindowController {
             detachWindow(view);
             host.onWindowVisibilityChanged(false);
         }
+        releaseChrome();
+        hideCornerArc();
+        roundedContentSurface = null;
+        roundedContentRadius = -1f;
         if (backend instanceof VirtualDisplayContent) {
             ((VirtualDisplayContent) backend).closeTaskAndRelease(movedApp, onClosed);
         } else {
@@ -454,6 +600,7 @@ public final class VirtualWindowController {
             windowAttached = false;
             manager.addView(windowView, windowParams);
             windowAttached = true;
+            raiseChrome(manager);
             host.onWindowRaised();
         } catch (RuntimeException e) {
             Log.w(TAG, "Raise virtual window failed: " + e.getClass().getSimpleName());
@@ -461,6 +608,7 @@ public final class VirtualWindowController {
                 try {
                     manager.addView(windowView, windowParams);
                     windowAttached = true;
+                    raiseChrome(manager);
                     host.onWindowRaised();
                 } catch (RuntimeException ignored) {
                 }
@@ -525,11 +673,405 @@ public final class VirtualWindowController {
             return;
         }
         windowAttached = false;
+        detachChrome();
         try {
             host.windowManager().removeView(view);
         } catch (RuntimeException e) {
             Log.w(TAG, "Remove virtual window failed: " + e.getClass().getSimpleName());
         }
+    }
+
+    // ---------------------------------------------------------------- chrome
+
+    /**
+     * Positions the chrome overlay above the window's app area: a small handle window
+     * while the toolbar is hidden, the full window width once it is shown.
+     */
+    private void applyChromeBounds(VirtualWindowBounds bounds) {
+        VirtualWindowView view = windowView;
+        VirtualWindowState current = state;
+        if (view == null || current == null || current.minimized) {
+            detachChrome();
+            return;
+        }
+        WindowManager manager = host.windowManager();
+        if (manager == null) {
+            return;
+        }
+        if (bounds == null) {
+            bounds = currentBounds();
+        }
+        boolean toolbar = view.isToolbarVisible();
+        int handleWidth = Math.max(1,
+                Math.round(bounds.width() * VirtualWindowView.HANDLE_BAR_WIDTH_RATIO));
+        int width = toolbar ? bounds.width() : handleWidth;
+        int height = host.dp(VirtualWindowView.HANDLE_TOP_DP
+                + VirtualWindowView.HANDLE_HEIGHT_DP
+                + (toolbar ? VirtualWindowView.TOOLBAR_GAP_DP
+                        + OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP : 0));
+        int x = toolbar ? bounds.left : bounds.left + (bounds.width() - handleWidth) / 2;
+        int y = bounds.top;
+        applyHandleWidth(view, handleWidth);
+        if (chromeView == null) {
+            chromeView = buildChromeView(view, handleWidth);
+            chromeParams = createChromeParams(width, height);
+            chromeParams.x = x;
+            chromeParams.y = y;
+            try {
+                manager.addView(chromeView, chromeParams);
+                chromeAttached = true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Chrome overlay rejected: " + e.getClass().getSimpleName());
+                releaseChrome();
+            }
+            return;
+        }
+        WindowManager.LayoutParams params = chromeParams;
+        if (params == null) {
+            return;
+        }
+        if (params.x == x && params.y == y && params.width == width
+                && params.height == height && chromeAttached) {
+            return;
+        }
+        params.x = x;
+        params.y = y;
+        params.width = width;
+        params.height = height;
+        try {
+            if (chromeAttached) {
+                manager.updateViewLayout(chromeView, params);
+            } else {
+                manager.addView(chromeView, params);
+                chromeAttached = true;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Update chrome overlay failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Keeps the handle bar at 3/5 of the window width while the window resizes. */
+    private void applyHandleWidth(VirtualWindowView view, int handleWidth) {
+        View handle = view.getHandleBar();
+        ViewGroup.LayoutParams lp = handle.getLayoutParams();
+        if (lp == null || lp.width == handleWidth) {
+            return;
+        }
+        lp.width = handleWidth;
+        handle.requestLayout();
+        scheduleHandleDotResample(view);
+    }
+
+    /** Debounces one backdrop sample per resize burst so the bar keeps contrast. */
+    private void scheduleHandleDotResample(VirtualWindowView view) {
+        if (handleSamplePending) {
+            return;
+        }
+        handleSamplePending = true;
+        view.postDelayed(() -> {
+            handleSamplePending = false;
+            sampleHandleDotColor(view);
+        }, HANDLE_DOT_RESAMPLE_DELAY_MS);
+    }
+
+    private FrameLayout buildChromeView(VirtualWindowView view, int handleWidth) {
+        FrameLayout chrome = new FrameLayout(host.context());
+        View handle = view.getHandleBar();
+        detachFromParent(handle);
+        FrameLayout.LayoutParams handleLp = new FrameLayout.LayoutParams(
+                handleWidth,
+                host.dp(VirtualWindowView.HANDLE_HEIGHT_DP),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        handleLp.topMargin = host.dp(VirtualWindowView.HANDLE_TOP_DP);
+        chrome.addView(handle, handleLp);
+        View toolbar = view.getTitleBar();
+        detachFromParent(toolbar);
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                host.dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP), Gravity.TOP);
+        barLp.topMargin = host.dp(VirtualWindowView.HANDLE_TOP_DP
+                + VirtualWindowView.HANDLE_HEIGHT_DP + VirtualWindowView.TOOLBAR_GAP_DP);
+        barLp.leftMargin = host.dp(8);
+        barLp.rightMargin = host.dp(8);
+        chrome.addView(toolbar, barLp);
+        return chrome;
+    }
+
+    private static void detachFromParent(View child) {
+        ViewParent parent = child.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(child);
+        }
+    }
+
+    private void detachChrome() {
+        WindowManager manager = host.windowManager();
+        if (chromeView != null && chromeAttached && manager != null) {
+            try {
+                manager.removeView(chromeView);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Remove chrome overlay failed: " + e.getClass().getSimpleName());
+            }
+        }
+        chromeAttached = false;
+    }
+
+    /** Re-adds the chrome above the just-raised main window. */
+    private void raiseChrome(WindowManager manager) {
+        if (chromeView == null || chromeParams == null || !chromeAttached) {
+            return;
+        }
+        try {
+            manager.removeViewImmediate(chromeView);
+            manager.addView(chromeView, chromeParams);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Raise chrome overlay failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void releaseChrome() {
+        detachChrome();
+        chromeView = null;
+        chromeParams = null;
+    }
+
+    /**
+     * Rounds the hosted app surface itself: the SurfaceView is composited as its own
+     * layer, so the window's rounded background cannot clip it. Uses the hidden
+     * {@code SurfaceControl.Transaction#setCornerRadius} the window manager uses.
+     */
+    private void applyContentCornerRadius() {
+        VirtualWindowContent backend = content;
+        VirtualWindowState current = state;
+        if (backend == null || current == null) {
+            return;
+        }
+        SurfaceView surfaceView = findSurfaceView(backend.getView());
+        if (surfaceView == null) {
+            return;
+        }
+        // The visible app buffer is the SurfaceView's BLAST layer; rounding any parent
+        // layer does not clip it. Reach that layer directly.
+        SurfaceControl surfaceControl = blastSurfaceControl(surfaceView);
+        if (surfaceControl == null) {
+            surfaceControl = surfaceView.getSurfaceControl();
+        }
+        if (surfaceControl == null || !surfaceControl.isValid()) {
+            return;
+        }
+        float radius = current.maximized ? 0f
+                : host.dp(VirtualWindowView.CARD_RADIUS_DP);
+        if (surfaceControl == roundedContentSurface && radius == roundedContentRadius) {
+            return;
+        }
+        try {
+            Class<?> transactionClass = Class.forName("android.view.SurfaceControl$Transaction");
+            Object transaction = transactionClass.getConstructor().newInstance();
+            transactionClass.getMethod("setCornerRadius", SurfaceControl.class, float.class)
+                    .invoke(transaction, surfaceControl, radius);
+            // The SurfaceView's opaque black background layer fills the wedge the rounded
+            // corners cut away; turn it into a 90%-transparent white veil.
+            setSurfaceBackgroundBaseColor(surfaceView);
+            SurfaceControl background = surfaceBackgroundControl(surfaceView);
+            if (background != null) {
+                transactionClass.getMethod("setColor", SurfaceControl.class, float[].class)
+                        .invoke(transaction, background, new float[]{1f, 1f, 1f});
+                transactionClass.getMethod("setAlpha", SurfaceControl.class, float.class)
+                        .invoke(transaction, background, SURFACE_CORNER_VEIL_ALPHA);
+            }
+            transactionClass.getMethod("apply").invoke(transaction);
+            if (transaction instanceof AutoCloseable) {
+                ((AutoCloseable) transaction).close();
+            }
+            roundedContentSurface = surfaceControl;
+            roundedContentRadius = radius;
+            Log.i(TAG, "Floating window corner radius applied: " + radius);
+        } catch (Exception e) {
+            Log.w(TAG, "Rounded content corners unavailable: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Makes the SurfaceView's own background colour updates use white, not black. */
+    private static void setSurfaceBackgroundBaseColor(SurfaceView surfaceView) {
+        try {
+            java.lang.reflect.Field field = SurfaceView.class.getDeclaredField(
+                    "mBackgroundColor");
+            field.setAccessible(true);
+            field.setInt(surfaceView, 0xffffffff);
+        } catch (Exception e) {
+            Log.w(TAG, "Surface background colour unavailable: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    /** The surface layer SurfaceView draws behind its buffer (black by default). */
+    private static SurfaceControl surfaceBackgroundControl(SurfaceView surfaceView) {
+        try {
+            java.lang.reflect.Field field = SurfaceView.class.getDeclaredField(
+                    "mBackgroundControl");
+            field.setAccessible(true);
+            Object value = field.get(surfaceView);
+            if (value instanceof SurfaceControl && ((SurfaceControl) value).isValid()) {
+                return (SurfaceControl) value;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Surface background control unavailable: "
+                    + e.getClass().getSimpleName());
+        }
+        return null;
+    }
+
+    /** The BLAST buffer layer of a SurfaceView, where the hosted app pixels live. */
+    private static SurfaceControl blastSurfaceControl(SurfaceView surfaceView) {
+        try {
+            java.lang.reflect.Field field = SurfaceView.class.getDeclaredField(
+                    "mBlastSurfaceControl");
+            field.setAccessible(true);
+            Object value = field.get(surfaceView);
+            if (value instanceof SurfaceControl && ((SurfaceControl) value).isValid()) {
+                return (SurfaceControl) value;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "BLAST surface unavailable: " + e.getClass().getSimpleName());
+        }
+        return null;
+    }
+
+    // -------------------------------------------------------- resize corner arc
+
+    /** Shows the arc around the corner the user just pressed. */
+    private void showCornerArc(int handle) {
+        cornerArcHandle = handle;
+        updateCornerArc(currentBounds());
+    }
+
+    private void updateCornerArc(VirtualWindowBounds bounds) {
+        VirtualWindowView view = windowView;
+        VirtualWindowState current = state;
+        if (cornerArcHandle < 0 || view == null || current == null || current.minimized) {
+            hideCornerArc();
+            return;
+        }
+        WindowManager manager = host.windowManager();
+        if (manager == null) {
+            return;
+        }
+        float windowRadius = current.maximized ? 0f
+                : host.dp(VirtualWindowView.CARD_RADIUS_DP);
+        float arcRadius = windowRadius + host.dp(RESIZE_ARC_GAP_DP);
+        float stroke = host.dp(RESIZE_ARC_STROKE_DP);
+        int pad = Math.max(1, host.dp(RESIZE_ARC_PAD_DP));
+        float size = arcRadius + stroke + pad * 2f;
+        float halfStroke = stroke / 2f;
+        float cx;
+        float cy;
+        boolean leftCorner = cornerArcHandle == VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT
+                || cornerArcHandle == VirtualWindowGeometryPolicy.HANDLE_BOTTOM_LEFT;
+        boolean topCorner = cornerArcHandle == VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT
+                || cornerArcHandle == VirtualWindowGeometryPolicy.HANDLE_TOP_RIGHT;
+        cx = leftCorner ? bounds.left + windowRadius : bounds.right - windowRadius;
+        cy = topCorner ? bounds.top + windowRadius : bounds.bottom - windowRadius;
+        float localX = leftCorner ? size - pad - halfStroke : pad + halfStroke;
+        float localY = topCorner ? size - pad - halfStroke : pad + halfStroke;
+        int x = Math.round(cx - localX);
+        int y = Math.round(cy - localY);
+        int dimension = Math.round(size);
+        if (cornerArcView == null) {
+            cornerArcView = new VirtualWindowCornerArcView(host.context());
+            cornerArcView.setPadding(pad, pad, pad, pad);
+            cornerArcParams = createCornerArcParams(dimension);
+            cornerArcParams.x = x;
+            cornerArcParams.y = y;
+            try {
+                manager.addView(cornerArcView, cornerArcParams);
+                cornerArcAttached = true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Resize arc rejected: " + e.getClass().getSimpleName());
+                hideCornerArc();
+                return;
+            }
+        } else {
+            WindowManager.LayoutParams params = cornerArcParams;
+            if (params != null && (params.x != x || params.y != y
+                    || params.width != dimension || params.height != dimension)) {
+                params.x = x;
+                params.y = y;
+                params.width = dimension;
+                params.height = dimension;
+                try {
+                    if (cornerArcAttached) {
+                        manager.updateViewLayout(cornerArcView, params);
+                    } else {
+                        manager.addView(cornerArcView, params);
+                        cornerArcAttached = true;
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Update resize arc failed: " + e.getClass().getSimpleName());
+                }
+            }
+        }
+        cornerArcView.update(cornerArcHandle, arcRadius, stroke);
+    }
+
+    private void hideCornerArc() {
+        cornerArcHandle = -1;
+        WindowManager manager = host.windowManager();
+        if (cornerArcView != null && cornerArcAttached && manager != null) {
+            try {
+                manager.removeView(cornerArcView);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Remove resize arc failed: " + e.getClass().getSimpleName());
+            }
+        }
+        cornerArcAttached = false;
+        cornerArcView = null;
+        cornerArcParams = null;
+    }
+
+    private WindowManager.LayoutParams createCornerArcParams(int dimension) {
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                Math.max(1, dimension), Math.max(1, dimension),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("OneStep resize arc");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.setFitInsetsTypes(0);
+        }
+        return params;
+    }
+
+    private WindowManager.LayoutParams createChromeParams(int width, int height) {
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                Math.max(1, width), Math.max(1, height),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("OneStep window chrome");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.setFitInsetsTypes(0);
+        }
+        return params;
     }
 
     // ------------------------------------------------------------- geometry
@@ -642,6 +1184,9 @@ public final class VirtualWindowController {
                 }
             }
         }
+        applyChromeBounds(bounds);
+        updateCornerArc(bounds);
+        applyContentCornerRadius();
         if (!notifyContent) {
             return;
         }
@@ -809,10 +1354,16 @@ public final class VirtualWindowController {
                 }
 
                 @Override
+                public void onResizeStarted(int handle) {
+                    showCornerArc(handle);
+                }
+
+                @Override
                 public void onResizeEnd() {
                     applyBounds(false);
                     finishContentBoundsChange();
                     saveState();
+                    hideCornerArc();
                 }
 
                 @Override
@@ -891,6 +1442,14 @@ public final class VirtualWindowController {
                 @Override
                 public int currentDensityDpi() {
                     return VirtualWindowController.this.currentDensityDpi();
+                }
+
+                @Override
+                public void onToolbarToggled(boolean visible) {
+                    VirtualWindowView view = windowView;
+                    if (view != null) {
+                        view.post(() -> applyChromeBounds(null));
+                    }
                 }
             };
 
