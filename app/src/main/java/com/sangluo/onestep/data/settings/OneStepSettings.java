@@ -4,7 +4,8 @@ package com.sangluo.onestep.data.settings;
 public final class OneStepSettings {
     public static final int MIN_SIDE_WINDOWS = 3;
     public static final int DEFAULT_SIDE_WINDOWS = 6;
-    public static final int MAX_SIDE_WINDOWS = 6;
+    /** Capacity for side previews; the visible count is computed from the workspace. */
+    public static final int MAX_SIDE_WINDOWS = 12;
     public static final int DESKTOP_PAGE_ROWS = 4;
     public static final int DESKTOP_PAGE_COLUMNS = 3;
     /** Upper bound of the second floating-ball layer (user-picked launcher apps). */
@@ -68,7 +69,6 @@ public final class OneStepSettings {
     public final boolean topComponentsVisible;
     public final boolean statusBarSpacingEnabled;
     public final boolean verticalWindowLayout;
-    public final int sideWindowCount;
     public final int floatingWindowCount;
     public final int topNavVerticalMarginScalePct;
     public final int oneStepTriggerAreaScalePct;
@@ -80,7 +80,7 @@ public final class OneStepSettings {
                            int topAppIconScalePct, int topAppStripSpacingScalePct,
                            int topAppStripVerticalPaddingScalePct, boolean topComponentsVisible,
                            boolean statusBarSpacingEnabled, boolean verticalWindowLayout,
-                           int sideWindowCount, int floatingWindowCount,
+                           int floatingWindowCount,
                            int topNavVerticalMarginScalePct, int oneStepTriggerAreaScalePct,
                            int cornerTriggerSensitivityPct, boolean logRecordingEnabled,
                            int hdmiDensity) {
@@ -92,7 +92,6 @@ public final class OneStepSettings {
         this.topComponentsVisible = topComponentsVisible;
         this.statusBarSpacingEnabled = statusBarSpacingEnabled;
         this.verticalWindowLayout = verticalWindowLayout;
-        this.sideWindowCount = sideWindowCount;
         this.floatingWindowCount = sanitizeFloatingWindowCount(floatingWindowCount);
         this.topNavVerticalMarginScalePct = topNavVerticalMarginScalePct;
         this.oneStepTriggerAreaScalePct = oneStepTriggerAreaScalePct;
@@ -158,19 +157,6 @@ public final class OneStepSettings {
 
     public static boolean canUseFloatingWindowCount(int count) {
         return count >= MIN_FLOATING_WINDOWS && count <= MAX_FLOATING_WINDOWS;
-    }
-
-    public static int sanitizeSideWindowCount(int count) {
-        return clamp(count, MIN_SIDE_WINDOWS, MAX_SIDE_WINDOWS);
-    }
-
-    public static int sanitizeAllowedSideWindowCount(int count) {
-        int sanitized = sanitizeSideWindowCount(count);
-        return canUseSideWindowCount(sanitized) ? sanitized : DEFAULT_SIDE_WINDOWS;
-    }
-
-    public static boolean canUseSideWindowCount(int count) {
-        return count >= MIN_SIDE_WINDOWS && count <= MAX_SIDE_WINDOWS;
     }
 
     public static boolean isSupportedGridLayout(int rows, int columns) {

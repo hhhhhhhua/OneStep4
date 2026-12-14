@@ -9,7 +9,6 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.HDMI_DENSITY_MIN
 import static com.sangluo.onestep.data.settings.OneStepSettings.DEFAULT_FLOATING_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.MAX_FLOATING_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.MIN_FLOATING_WINDOWS;
-import static com.sangluo.onestep.data.settings.OneStepSettings.MIN_SIDE_WINDOWS;
 import static com.sangluo.onestep.data.settings.OneStepSettings.ONE_STEP_TRIGGER_AREA_SCALE_MAX;
 import static com.sangluo.onestep.data.settings.OneStepSettings.ONE_STEP_TRIGGER_AREA_SCALE_MIN;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_ICON_SCALE_MAX;
@@ -20,10 +19,8 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_VE
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_VERTICAL_PADDING_SCALE_MIN;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_VERTICAL_MARGIN_SCALE_MAX;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_VERTICAL_MARGIN_SCALE_MIN;
-import static com.sangluo.onestep.data.settings.OneStepSettings.canUseSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.clamp;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeFloatingWindowCount;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -140,7 +137,6 @@ public final class SettingsPanelController {
         int floatingBallOpacity();
         boolean logRecordingEnabled();
         int hdmiDensity();
-        int sideWindowCount();
         int floatingWindowCount();
         List<LauncherApp> topAppCandidates();
         Set<String> selectedTopAppInstanceKeys();
@@ -170,7 +166,6 @@ public final class SettingsPanelController {
         void saveFloatingBallOpacity(int opacityPct);
         void saveLogRecordingEnabled(boolean enabled);
         void saveHdmiDensity(int density);
-        void saveSideWindowCount(int count);
         void saveFloatingWindowCount(int count);
         void exportSessionLog();
         boolean rootAuthorizationGranted();
@@ -224,7 +219,6 @@ public final class SettingsPanelController {
     private TextView topNavShowSecondsValueView;
     private TextView verticalWindowLayoutValueView;
     private TextView floatingBallSettingsValueView;
-    private TextView sideWindowCountValueView;
     private TextView topNavVerticalMarginValueView;
     private TextView oneStepTriggerAreaValueView;
     private TextView cornerTriggerSensitivityValueView;
@@ -281,7 +275,6 @@ public final class SettingsPanelController {
     private boolean rootAuthorizationGranted;
     private boolean rootAuthorizationRequestInFlight;
     private int hookSettingsRequestGeneration;
-    private int sideWindowCount;
     private int floatingWindowCount = DEFAULT_FLOATING_WINDOWS;
     private TextView floatingWindowCountValueView;
     private List<LauncherApp> builtInDesktopApps = Collections.emptyList();
@@ -1214,15 +1207,6 @@ public final class SettingsPanelController {
         // 点击编辑白名单
         lauchAppWhiteLayout.setOnClickListener(v -> showWhiteListDialog());
 
-        LinearLayout sideWindowCountItem = createSettingsItem("小窗口数量",
-                getSideWindowCountLabel());
-        sideWindowCountValueView = (TextView) sideWindowCountItem.getTag();
-        sideWindowCountItem.setOnClickListener(v -> showSideWindowCountDialog());
-        LinearLayout.LayoutParams sideWindowCountLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(68));
-        sideWindowCountLp.topMargin = dp(12);
-        list.addView(sideWindowCountItem, sideWindowCountLp);
-
         LinearLayout floatingWindowCountItem = createSettingsItem("浮窗数量",
                 getFloatingWindowCountLabel());
         floatingWindowCountValueView = (TextView) floatingWindowCountItem.getTag();
@@ -2107,9 +2091,6 @@ public final class SettingsPanelController {
         if (hdmiDensityValueView != null) {
             hdmiDensityValueView.setText(hdmiDensity + " dpi");
         }
-        if (sideWindowCountValueView != null) {
-            sideWindowCountValueView.setText(getSideWindowCountLabel());
-        }
         if (floatingWindowCountValueView != null) {
             floatingWindowCountValueView.setText(getFloatingWindowCountLabel());
         }
@@ -2364,10 +2345,6 @@ public final class SettingsPanelController {
                     OneStepToast.makeText(activity, "正在重启", Toast.LENGTH_SHORT).show();
                     callbacks.rebootDevice();
                 }));
-    }
-
-    private String getSideWindowCountLabel() {
-        return sideWindowCount + "个";
     }
 
     private String getFloatingWindowCountLabel() {
@@ -2956,33 +2933,6 @@ public final class SettingsPanelController {
                 }));
     }
 
-    private void showSideWindowCountDialog() {
-        String[] labels = {"3个", "4个", "5个", "6个"};
-        int checked = sanitizeSideWindowCount(sideWindowCount) - MIN_SIDE_WINDOWS;
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(activity,
-                android.R.layout.select_dialog_singlechoice, labels) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                CheckedTextView row = (CheckedTextView) super.getView(
-                        position, convertView, parent);
-                styleSingleChoiceRow(row);
-                return row;
-            }
-        };
-        showRoundedDialog(new AlertDialog.Builder(activity)
-                .setTitle("小窗口数量")
-                .setSingleChoiceItems(adapter, checked, (dialog, which) -> {
-                    int count = MIN_SIDE_WINDOWS + which;
-                    if (!canUseSideWindowCount(count)) {
-                        OneStepToast.makeText(activity, "不支持该小窗口数量",
-                                Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    saveSideWindowCount(count);
-                    dialog.dismiss();
-                }));
-    }
-
     private void styleSingleChoiceRow(CheckedTextView row) {
         row.setCheckMarkTintList(DIALOG_CHOICE_TINT);
     }
@@ -3020,7 +2970,6 @@ public final class SettingsPanelController {
         floatingBallOpacity = callbacks.floatingBallOpacity();
         logRecordingEnabled = callbacks.logRecordingEnabled();
         hdmiDensity = callbacks.hdmiDensity();
-        sideWindowCount = callbacks.sideWindowCount();
         floatingWindowCount = callbacks.floatingWindowCount();
         List<LauncherApp> candidates = callbacks.topAppCandidates();
         topAppCandidates = candidates == null
@@ -3070,7 +3019,6 @@ public final class SettingsPanelController {
         callbacks.saveFloatingBallOpacity(floatingBallOpacity);
         refreshFloatingBallSummary();
     }
-    private void saveSideWindowCount(int v){callbacks.saveSideWindowCount(v);refresh();}
     private void saveFloatingWindowCount(int v){
         floatingWindowCount = sanitizeFloatingWindowCount(v);
         callbacks.saveFloatingWindowCount(floatingWindowCount);

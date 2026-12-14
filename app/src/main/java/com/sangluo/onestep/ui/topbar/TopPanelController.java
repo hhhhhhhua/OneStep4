@@ -140,12 +140,9 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_D
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_DEFAULT;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_MAX;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_MIN;
-import static com.sangluo.onestep.data.settings.OneStepSettings.canUseSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.clamp;
 import static com.sangluo.onestep.data.settings.OneStepSettings.isSupportedGridLayout;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeAllowedSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeCornerTriggerSensitivity;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppIconScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripSpacingScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripVerticalPaddingScale;

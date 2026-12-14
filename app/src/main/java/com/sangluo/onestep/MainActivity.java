@@ -55,6 +55,7 @@ import android.provider.Settings;
 import android.provider.MediaStore;
 import android.service.notification.NotificationListenerService;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
@@ -191,14 +192,11 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_SP
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_APP_STRIP_VERTICAL_PADDING_SCALE_DEFAULT;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_CONTENT_HEIGHT_DP;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_VERTICAL_MARGIN_SCALE_DEFAULT;
-import static com.sangluo.onestep.data.settings.OneStepSettings.canUseSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.isSupportedGridLayout;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeAllowedSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeCornerTriggerSensitivity;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeFloatingWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeHdmiDensity;
 import static com.sangluo.onestep.data.settings.OneStepSettings.oneStepTriggerAreaSizeDp;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppIconScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripSpacingScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripVerticalPaddingScale;
@@ -3306,8 +3304,10 @@ public class MainActivity extends Activity {
         });
         root.addView(workspace, matchFrame());
 
+        // Aspect-locked slot frames can leave workspace space around the panes; let the
+        // shared wallpaper background show through instead of painting black bars there.
         screenContainerBackground = new View(this);
-        screenContainerBackground.setBackgroundColor(Color.BLACK);
+        screenContainerBackground.setBackgroundColor(Color.TRANSPARENT);
         workspace.addView(screenContainerBackground, matchFrame());
 
         topChromeContainer = new FrameLayout(this);
@@ -3490,6 +3490,7 @@ public class MainActivity extends Activity {
             layoutFirstMainSlot = secondMainSlot;
             layoutSecondMainSlot = firstMainSlot;
         }
+        updateSideWindowCountFromLayout();
         return WindowLayoutCalculator.calculate(
                 MAX_WINDOWS,
                 workspace.getWidth(),
@@ -3504,7 +3505,47 @@ public class MainActivity extends Activity {
                 sideSlotOrder,
                 getVisibleSideWindowCount(),
                 mainOnLeft,
-                dp(3));
+                dp(3),
+                getHostDisplayAspectRatio());
+    }
+
+    /**
+     * Side slot count is no longer user-configurable: every slot renders at the host display
+     * resolution, so the number of previews that fit completely is a function of the current
+     * workspace and display aspect ratio.
+     */
+    private void updateSideWindowCountFromLayout() {
+        if (workspace == null) {
+            return;
+        }
+        int width = workspace.getWidth();
+        int height = workspace.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        int count = WindowLayoutCalculator.calculateSideSlotCount(
+                width,
+                height,
+                getTopChromeHeight(),
+                verticalWindowLayout,
+                getHostDisplayAspectRatio(),
+                dp(2),
+                MAX_SIDE_WINDOWS,
+                sideSlotOrder.size());
+        sideWindowCount = Math.max(0, count);
+    }
+
+    /**
+     * Aspect ratio of the display that hosts this activity. It matches the resolution every
+     * slot's virtual display is created with, so slot frames that keep this ratio render the
+     * remote app at 1:1 with no distortion and no letterbox bars.
+     */
+    private float getHostDisplayAspectRatio() {
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+            return metrics.widthPixels / (float) metrics.heightPixels;
+        }
+        return 1f;
     }
 
     private ImageView createMainPaneSwapControl() {
@@ -5032,7 +5073,6 @@ public class MainActivity extends Activity {
         topNavShowSeconds = settingsStore.isTopNavShowSeconds();
         statusBarSpacingEnabled = settings.statusBarSpacingEnabled;
         verticalWindowLayout = settings.verticalWindowLayout;
-        sideWindowCount = settings.sideWindowCount;
         floatingWindowCount = Math.min(settings.floatingWindowCount, FLOATING_SLOT_COUNT);
         windowLaunchEnabled = settingsStore.isWindowLaunchEnabled();
         topNavVerticalMarginScalePct = settings.topNavVerticalMarginScalePct;
@@ -5496,7 +5536,6 @@ public class MainActivity extends Activity {
             @Override public int floatingBallOpacity() { return floatingBallOpacity; }
             @Override public boolean logRecordingEnabled() { return logRecordingEnabled; }
             @Override public int hdmiDensity() { return hdmiDensity; }
-            @Override public int sideWindowCount() { return sideWindowCount; }
             @Override public int floatingWindowCount() { return floatingWindowCount; }
             @Override public List<LauncherApp> topAppCandidates() {
                 return new ArrayList<>(orderedTopAppCandidates);
@@ -5585,9 +5624,6 @@ public class MainActivity extends Activity {
             }
             @Override public void saveHdmiDensity(int density) {
                 MainActivity.this.saveHdmiDensity(density);
-            }
-            @Override public void saveSideWindowCount(int count) {
-                MainActivity.this.saveSideWindowCount(count);
             }
             @Override public void saveFloatingWindowCount(int count) {
                 MainActivity.this.saveFloatingWindowCount(count);
@@ -6243,9 +6279,9 @@ public class MainActivity extends Activity {
         }
         verticalWindowLayout = enabled;
         settingsStore.saveVerticalWindowLayout(enabled);
-        enforceSideWindowCountLimit();
         updateSettingsPageViews();
         rebuildTopChromeContent();
+        applyWindowLayout(true);
         scheduleEmbeddedSlotRefresh();
     }
 
@@ -6346,32 +6382,6 @@ public class MainActivity extends Activity {
                 controller.closeWindow(true);
             }
         }
-    }
-
-    private void saveSideWindowCount(int count) {
-        int sanitized = sanitizeSideWindowCount(count);
-        if (!canUseSideWindowCount(sanitized)) {
-            OneStepToast.makeText(this, "不支持该小窗口数量",
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (sanitized == sideWindowCount) {
-            return;
-        }
-        sideWindowCount = sanitized;
-        settingsStore.saveSideWindowCount(sanitized);
-        updateSettingsPageViews();
-        applyWindowLayout(true);
-        scheduleEmbeddedSlotRefresh();
-    }
-
-    private void enforceSideWindowCountLimit() {
-        int sanitized = sanitizeAllowedSideWindowCount(sideWindowCount);
-        if (sanitized == sideWindowCount) {
-            return;
-        }
-        sideWindowCount = sanitized;
-        settingsStore.saveSideWindowCount(sanitized);
     }
 
     private void saveTopNavVerticalMarginScale(int scalePct) {

@@ -161,12 +161,9 @@ import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_D
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_DEFAULT;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_MAX;
 import static com.sangluo.onestep.data.settings.OneStepSettings.TOP_NAV_HEIGHT_SCALE_MIN;
-import static com.sangluo.onestep.data.settings.OneStepSettings.canUseSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.clamp;
 import static com.sangluo.onestep.data.settings.OneStepSettings.isSupportedGridLayout;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeAllowedSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeCornerTriggerSensitivity;
-import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeSideWindowCount;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppIconScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripSpacingScale;
 import static com.sangluo.onestep.data.settings.OneStepSettings.sanitizeTopAppStripVerticalPaddingScale;
@@ -1402,7 +1399,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     boolean needsSizeRefreshForTargetAspect(int targetWidth, int targetHeight) {
-        return VirtualDisplayViewportPolicy.shouldRefreshForTargetAspect(
+        // Slot displays no longer follow their view aspect, so a layout change never needs a
+        // virtual display resize.
+        return floatingMode && VirtualDisplayViewportPolicy.shouldRefreshForTargetAspect(
                 displayWidth, displayHeight, targetWidth, targetHeight);
     }
 
@@ -3639,6 +3638,32 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             createVirtualDisplay(holder, viewWidth, viewHeight);
             return;
         }
+        if (floatingMode) {
+            refreshFloatingDisplaySize(holder, viewWidth, viewHeight,
+                    forceVirtualDisplayResize);
+            return;
+        }
+        // Slot displays are pinned to the host display resolution. Layout changes only
+        // rescale the SurfaceView buffer, so OneStep/fullscreen switching and main/side
+        // swaps must never resize the display (that would re-render and relaunch the app).
+        // A resize is only needed when the host display itself changed (rotation etc.).
+        VirtualDisplaySpec targetSpec = makeHostDisplaySpec();
+        boolean geometryMatches = displayWidth == targetSpec.width
+                && displayHeight == targetSpec.height;
+        boolean densityMatches = displayDensityDpi == targetSpec.densityDpi;
+        if ((!geometryMatches || !densityMatches) && resizeVirtualDisplay(targetSpec)) {
+            holder.setFixedSize(displayWidth, displayHeight);
+            lastViewWidth = viewWidth;
+            lastViewHeight = viewHeight;
+            return;
+        }
+        keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
+    }
+
+    /** Floating windows still follow their own surface size and DPI slider. */
+    private void refreshFloatingDisplaySize(SurfaceHolder holder,
+                                            int viewWidth, int viewHeight,
+                                            boolean forceVirtualDisplayResize) {
         if (containerResizeSuspended) {
             keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
             return;
@@ -3646,33 +3671,21 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         boolean targetDualMainLayout = callbacks.isDualMainLayout();
         boolean leavingDualMainLayout = displayUsesDualMainLayout
                 && !targetDualMainLayout;
-        boolean mainPaneSlot = callbacks.isMainPaneSlot(slot);
-        // A main pane whose own view drifted from the display aspect beyond the 10% tolerance
-        // letterboxes as a bottom black bar. Allow the aspect-correction resize even on layouts
-        // that normally pin the shared device-sized viewport; density stays pinned so the hosted
-        // app is not relaunched.
-        boolean aspectDrivesResize = mainPaneSlot
-                && displayWidth > 0 && displayHeight > 0
-                && VirtualDisplayViewportPolicy.shouldRefreshForTargetAspect(
-                displayWidth, displayHeight, viewWidth, viewHeight);
         if (!forceVirtualDisplayResize
                 && !VirtualDisplayViewportPolicy.shouldResizeForContainerLayout(
-                callbacks.isLargeScreenDevice(), targetDualMainLayout, leavingDualMainLayout)
-                && !aspectDrivesResize) {
+                callbacks.isLargeScreenDevice(), targetDualMainLayout, leavingDualMainLayout)) {
             keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
             return;
         }
         Rect layoutReferenceRect = getReferenceRenderRect();
         if (!forceVirtualDisplayResize
                 && !hasMatchingAspectRatio(viewWidth, viewHeight,
-                layoutReferenceRect.width(), layoutReferenceRect.height())
-                && !aspectDrivesResize) {
+                layoutReferenceRect.width(), layoutReferenceRect.height())) {
             keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
             return;
         }
         VirtualDisplaySpec targetSpec = applyMainPaneAspectCorrection(
-                leavingDualMainLayout
-                        && !callbacks.isMultiWindowMode()
+                leavingDualMainLayout && !callbacks.isMultiWindowMode()
                         ? makeWorkspaceVirtualDisplaySpec() : makeTargetVirtualDisplaySpec());
         boolean targetAspectMatches = hasMatchingAspectRatio(
                 displayWidth, displayHeight, targetSpec.width, targetSpec.height);
@@ -3731,6 +3744,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private VirtualDisplaySpec makeVirtualDisplaySpec() {
+        if (!floatingMode) {
+            return makeHostDisplaySpec();
+        }
         if (displayWidth > 0 && displayHeight > 0 && displayDensityDpi > 0) {
             return new VirtualDisplaySpec(displayWidth, displayHeight, displayDensityDpi);
         }
@@ -3738,8 +3754,25 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private VirtualDisplaySpec makeTargetVirtualDisplaySpec() {
+        if (!floatingMode) {
+            return makeHostDisplaySpec();
+        }
         return applyMainPaneAspectCorrection(
                 makeVirtualDisplaySpecForRect(resolveReferenceRectForSlot()));
+    }
+
+    /**
+     * Resolution every on-screen slot runs at: exactly the display that hosts this activity.
+     * Slot frames only uniformly scale that buffer, so moving an app between the main pane,
+     * a side slot and fullscreen never changes the display mode and never re-renders or
+     * relaunches the hosted app.
+     */
+    private VirtualDisplaySpec makeHostDisplaySpec() {
+        android.util.DisplayMetrics metrics = owner.getResources().getDisplayMetrics();
+        return new VirtualDisplaySpec(
+                Math.max(1, metrics.widthPixels),
+                Math.max(1, metrics.heightPixels),
+                Math.max(1, metrics.densityDpi));
     }
 
     /**
@@ -3786,8 +3819,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      * display without relaunching the hosted app or oscillating during main/side swaps.
      */
     private VirtualDisplaySpec applyMainPaneAspectCorrection(VirtualDisplaySpec baseSpec) {
-        if (baseSpec == null) {
-            return null;
+        if (baseSpec == null || !floatingMode) {
+            // Slot displays are pinned to the host display resolution; their frames keep the
+            // same aspect ratio, so no per-slot aspect correction is needed or allowed.
+            return baseSpec;
         }
         Rect ownRect = resolveOwnAspectRect();
         if (ownRect == null
@@ -3818,6 +3853,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private VirtualDisplaySpec makeWorkspaceVirtualDisplaySpec() {
+        if (!floatingMode) {
+            return makeHostDisplaySpec();
+        }
         View workspace = callbacks.workspace();
         if (workspace == null || workspace.getWidth() <= 0 || workspace.getHeight() <= 0) {
             return makeTargetVirtualDisplaySpec();
@@ -3969,21 +4007,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     private Rect getReferenceRenderRect() {
         View workspace = callbacks.workspace();
-        if (workspace == null || workspace.getWidth() <= 0 || workspace.getHeight() <= 0) {
-            int width = Math.max(1, owner.getResources().getDisplayMetrics().widthPixels);
-            int height = Math.max(1, owner.getResources().getDisplayMetrics().heightPixels);
-            return new Rect(0, 0, width, height);
-        }
-        int activeMainSlot = callbacks.activeMainSlot();
-        if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS) {
+        if (workspace != null && workspace.getWidth() > 0 && workspace.getHeight() > 0) {
             return new Rect(0, 0, workspace.getWidth(), workspace.getHeight());
         }
-        Rect[] rects = callbacks.calculateWindowRects();
-        Rect mainRect = rects[activeMainSlot];
-        if (mainRect == null || mainRect.width() <= 0 || mainRect.height() <= 0) {
-            return new Rect(0, 0, workspace.getWidth(), workspace.getHeight());
-        }
-        return mainRect;
+        int width = Math.max(1, owner.getResources().getDisplayMetrics().widthPixels);
+        int height = Math.max(1, owner.getResources().getDisplayMetrics().heightPixels);
+        return new Rect(0, 0, width, height);
     }
 
     private float calculateMinimumQualityScale(int width, int height) {

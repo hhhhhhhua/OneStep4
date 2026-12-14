@@ -48,7 +48,6 @@ public final class OneStepSettingsStore {
     private static final String PREF_MEDIA_PLAYER_DEFAULT_APPLIED_LEGACY =
             "media_player_default_applied";
     private static final String PREF_VERTICAL_WINDOW_LAYOUT = "vertical_window_layout";
-    private static final String PREF_SIDE_WINDOW_COUNT = "side_window_count";
     private static final String PREF_FLOATING_WINDOW_COUNT = "floating_window_count";
     private static final String PREF_WINDOW_LAUNCH_ENABLED = "window_launch_enabled";
     private static final String PREF_TOP_NAV_VERTICAL_MARGIN_SCALE =
@@ -110,8 +109,6 @@ public final class OneStepSettingsStore {
                 topComponentsVisible,
                 preferences.getBoolean(PREF_STATUS_BAR_SPACING_ENABLED, false),
                 verticalWindowLayout,
-                OneStepSettings.sanitizeAllowedSideWindowCount(preferences.getInt(
-                        PREF_SIDE_WINDOW_COUNT, OneStepSettings.DEFAULT_SIDE_WINDOWS)),
                 OneStepSettings.sanitizeFloatingWindowCount(preferences.getInt(
                         PREF_FLOATING_WINDOW_COUNT,
                         OneStepSettings.DEFAULT_FLOATING_WINDOWS)),
@@ -240,10 +237,6 @@ public final class OneStepSettingsStore {
 
     public void saveVerticalWindowLayout(boolean vertical) {
         preferences.edit().putBoolean(PREF_VERTICAL_WINDOW_LAYOUT, vertical).apply();
-    }
-
-    public void saveSideWindowCount(int count) {
-        preferences.edit().putInt(PREF_SIDE_WINDOW_COUNT, count).apply();
     }
 
     public void saveFloatingWindowCount(int count) {
