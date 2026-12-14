@@ -15,9 +15,11 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.sangluo.onestep.R;
+import com.sangluo.onestep.VirtualDisplayDensityPolicy;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 
 /**
@@ -58,6 +60,12 @@ public final class VirtualWindowView extends FrameLayout {
 
         /** Title-bar action: move the app into an empty side slot. */
         void onMoveToSlotClicked();
+
+        /** Title-bar DPI slider committed a value: apply and persist it. */
+        void onDensitySelected(int densityDpi);
+
+        /** Current virtual-display density, used to seed the slider. */
+        int currentDensityDpi();
     }
 
     private static final int CARD_COLOR = 0xf21f2328;
@@ -91,6 +99,7 @@ public final class VirtualWindowView extends FrameLayout {
     private final LinearLayout titleBar;
     private final ImageView iconView;
     private final TextView titleView;
+    private final ImageView densityButton;
     private final TextView aspectButton;
     private final TextView maximizeButton;
     private final FrameLayout contentContainer;
@@ -107,6 +116,7 @@ public final class VirtualWindowView extends FrameLayout {
     private boolean minimized;
     private int chipDockEdge = -1;
     private PopupWindow aspectPopup;
+    private PopupWindow dpiPopup;
 
     private float lastRawX;
     private float lastRawY;
@@ -160,6 +170,15 @@ public final class VirtualWindowView extends FrameLayout {
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleBar.addView(titleView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        densityButton = new ImageView(context);
+        densityButton.setImageResource(R.drawable.ic_window_dpi);
+        densityButton.setColorFilter(BUTTON_TEXT_COLOR);
+        densityButton.setPadding(dp(5), dp(5), dp(5), dp(5));
+        densityButton.setContentDescription("调节虚拟屏 DPI");
+        densityButton.setClickable(true);
+        densityButton.setOnClickListener(v -> showDensityMenu());
+        titleBar.addView(densityButton, squareButton());
 
         aspectButton = createBarButton("自由", BUTTON_TEXT_COLOR);
         aspectButton.setPadding(dp(6), dp(4), dp(6), dp(4));
@@ -332,10 +351,22 @@ public final class VirtualWindowView extends FrameLayout {
     }
 
     public void dismissAspectMenu() {
+        closeAspectPopup();
+        dismissDpiMenu();
+    }
+
+    private void closeAspectPopup() {
         if (aspectPopup != null && aspectPopup.isShowing()) {
             aspectPopup.dismiss();
         }
         aspectPopup = null;
+    }
+
+    private void dismissDpiMenu() {
+        if (dpiPopup != null && dpiPopup.isShowing()) {
+            dpiPopup.dismiss();
+        }
+        dpiPopup = null;
     }
 
     // --------------------------------------------------------------- gestures
@@ -468,6 +499,7 @@ public final class VirtualWindowView extends FrameLayout {
     // ------------------------------------------------------------ aspect menu
 
     private void showAspectMenu() {
+        dismissDpiMenu();
         if (aspectPopup != null && aspectPopup.isShowing()) {
             aspectPopup.dismiss();
             aspectPopup = null;
@@ -508,6 +540,76 @@ public final class VirtualWindowView extends FrameLayout {
         aspectPopup.setOutsideTouchable(true);
         aspectPopup.setElevation(dp(8));
         aspectPopup.showAsDropDown(aspectButton, 0, dp(6), Gravity.END);
+    }
+
+    /** DPI slider: 100..600, committed on finger up and persisted by the controller. */
+    private void showDensityMenu() {
+        closeAspectPopup();
+        if (dpiPopup != null && dpiPopup.isShowing()) {
+            dpiPopup.dismiss();
+            dpiPopup = null;
+            return;
+        }
+        int min = VirtualDisplayDensityPolicy.MIN_WINDOW_DENSITY_DPI;
+        int max = VirtualDisplayDensityPolicy.MAX_WINDOW_DENSITY_DPI;
+        int current = callbacks.currentDensityDpi();
+        if (current <= 0) {
+            current = Math.max(min, Math.min(max,
+                    getResources().getDisplayMetrics().densityDpi));
+        }
+        current = Math.max(min, Math.min(max, current));
+
+        LinearLayout panel = new LinearLayout(getContext());
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(14), dp(10), dp(14), dp(12));
+        GradientDrawable panelBackground = new GradientDrawable();
+        panelBackground.setColor(0xf22b3038);
+        panelBackground.setCornerRadius(dp(12));
+        panelBackground.setStroke(Math.max(1, dp(1)), CARD_STROKE);
+        panel.setBackground(panelBackground);
+
+        TextView valueLabel = new TextView(getContext());
+        valueLabel.setTextColor(TITLE_TEXT_COLOR);
+        valueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        valueLabel.setText("DPI " + current);
+        panel.addView(valueLabel);
+
+        SeekBar seekBar = new SeekBar(getContext());
+        seekBar.setMax(max - min);
+        seekBar.setProgress(current - min);
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                valueLabel.setText("DPI " + (min + progress));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+                callbacks.onDensitySelected(min + bar.getProgress());
+            }
+        });
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.topMargin = dp(6);
+        panel.addView(seekBar, seekLp);
+
+        TextView hint = new TextView(getContext());
+        hint.setTextColor(BUTTON_TEXT_COLOR);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hint.setText(min + " - " + max + "，松手后保存");
+        panel.addView(hint);
+
+        dpiPopup = new PopupWindow(panel, dp(230),
+                ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        dpiPopup.setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        dpiPopup.setOutsideTouchable(true);
+        dpiPopup.setElevation(dp(8));
+        dpiPopup.showAsDropDown(densityButton, 0, dp(6), Gravity.END);
     }
 
     private void addMenuRow(LinearLayout menu, String label, int aspectIndex) {

@@ -384,6 +384,7 @@ public final class OneStepSettingsStore {
             state.landscape = root.optBoolean("landscape", true);
             state.maximized = root.optBoolean("maximized", false);
             state.minimized = root.optBoolean("minimized", false);
+            state.densityDpi = root.optInt("dpi", 0);
             state.dockedEdge = root.optInt("edge", VirtualWindowState.EDGE_RIGHT)
                     == VirtualWindowState.EDGE_LEFT
                     ? VirtualWindowState.EDGE_LEFT : VirtualWindowState.EDGE_RIGHT;
@@ -416,6 +417,7 @@ public final class OneStepSettingsStore {
                     .put("landscape", state.landscape)
                     .put("maximized", state.maximized)
                     .put("minimized", state.minimized)
+                    .put("dpi", state.densityDpi)
                     .put("edge", state.dockedEdge)
                     .put("dockY", clampRatio(state.dockedYRatio))
                     .put("dockX", state.dockedXRatio)

@@ -18,6 +18,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
+import com.sangluo.onestep.VirtualDisplayDensityPolicy;
 import com.sangluo.onestep.data.settings.OneStepSettings;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.model.LauncherApp;
@@ -133,6 +134,34 @@ public final class VirtualWindowController {
     /** The app hosted in this window, or null while it is closed. */
     public LauncherApp currentApp() {
         return app;
+    }
+
+    /** Density shown by the title-bar slider: the saved override or the live display. */
+    public int currentDensityDpi() {
+        if (state != null && state.densityDpi > 0) {
+            return state.densityDpi;
+        }
+        VirtualWindowContent backend = content;
+        return backend == null ? 0 : backend.getDensityDpi();
+    }
+
+    /** Applies and persists a title-bar DPI value, clamped to 100..600. */
+    public void setDensityDpi(int densityDpi) {
+        if (state == null) {
+            return;
+        }
+        int clamped = VirtualDisplayDensityPolicy.clampWindowDensityDpi(densityDpi);
+        if (state.densityDpi == clamped) {
+            return;
+        }
+        state.densityDpi = clamped;
+        VirtualWindowContent backend = content;
+        if (backend != null) {
+            backend.setDensityDpi(clamped);
+        }
+        saveState();
+        Log.i(TAG, "Floating window density set: package=" + packageName
+                + ", dpi=" + clamped);
     }
 
     /** Brings the window to the front, restoring it first when it is minimized. */
@@ -269,6 +298,9 @@ public final class VirtualWindowController {
         this.packageName = packageName;
         this.state = loadState(packageName);
         this.boundsRetryCount = 0;
+        if (state.densityDpi > 0) {
+            backend.setDensityDpi(state.densityDpi);
+        }
 
         view.setAspectLabel(state.aspectLabel());
         view.setMinimized(false);
@@ -849,6 +881,16 @@ public final class VirtualWindowController {
                     if (!TextUtils.isEmpty(packageName)) {
                         host.onMoveToSideSlot(packageName);
                     }
+                }
+
+                @Override
+                public void onDensitySelected(int densityDpi) {
+                    setDensityDpi(densityDpi);
+                }
+
+                @Override
+                public int currentDensityDpi() {
+                    return VirtualWindowController.this.currentDensityDpi();
                 }
             };
 

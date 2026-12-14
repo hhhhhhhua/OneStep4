@@ -40,6 +40,16 @@ public final class VirtualDisplayContent implements VirtualWindowContent {
     }
 
     @Override
+    public void setDensityDpi(int densityDpi) {
+        host.setFloatingDensityDpi(densityDpi);
+    }
+
+    @Override
+    public int getDensityDpi() {
+        return host.getDensityDpi();
+    }
+
+    @Override
     public void onBoundsChanged() {
         host.refreshContainerSize(true);
     }

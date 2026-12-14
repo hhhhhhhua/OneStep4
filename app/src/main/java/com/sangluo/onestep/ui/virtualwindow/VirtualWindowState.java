@@ -23,6 +23,9 @@ public final class VirtualWindowState {
     public boolean maximized;
     public boolean minimized;
 
+    /** Per-window virtual-display DPI override; 0 keeps the configured display DPI. */
+    public int densityDpi;
+
     /** Where the minimised chip docks and its vertical position as a screen ratio. */
     public int dockedEdge = EDGE_RIGHT;
     public float dockedYRatio = 0.5f;
@@ -65,6 +68,7 @@ public final class VirtualWindowState {
         copy.landscape = landscape;
         copy.maximized = maximized;
         copy.minimized = minimized;
+        copy.densityDpi = densityDpi;
         copy.dockedEdge = dockedEdge;
         copy.dockedYRatio = dockedYRatio;
         copy.dockedXRatio = dockedXRatio;

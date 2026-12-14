@@ -346,6 +346,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private int displayWidth;
     private int displayHeight;
     private int displayDensityDpi;
+    /** Title-bar DPI override for this floating window; 0 follows the configured DPI. */
+    private int floatingDensityOverrideDpi;
     private int virtualNavigationBarHeightPx;
     private boolean virtualDisplayHasSystemDecorations;
     private boolean displayUsesDualMainLayout;
@@ -3693,6 +3695,29 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         keepVirtualDisplaySurfaceSize(holder, viewWidth, viewHeight);
     }
 
+    /**
+     * Applies the title-bar DPI slider to this floating window and resizes the virtual
+     * display when it is already running. 0 restores the configured display DPI.
+     */
+    public void setFloatingDensityDpi(int densityDpi) {
+        int clamped = densityDpi <= 0 ? 0
+                : VirtualDisplayDensityPolicy.clampWindowDensityDpi(densityDpi);
+        if (floatingDensityOverrideDpi == clamped) {
+            return;
+        }
+        floatingDensityOverrideDpi = clamped;
+        Log.i(TAG, "Floating window density override: slot=" + slot
+                + ", display=" + displayId + ", densityDpi=" + clamped);
+        if (displayId >= 0 && hasVirtualDisplay()) {
+            refreshContainerSize(true);
+        }
+    }
+
+    /** Current virtual-display density, or 0 before the display exists. */
+    public int getDensityDpi() {
+        return displayDensityDpi;
+    }
+
     private void keepVirtualDisplaySurfaceSize(SurfaceHolder holder,
                                                int viewWidth, int viewHeight) {
         Rect surfaceFrame = holder.getSurfaceFrame();
@@ -3855,6 +3880,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      * density change in the settings applies the next time the window resizes.
      */
     private int calculateFloatingDensityDpi() {
+        if (floatingDensityOverrideDpi > 0) {
+            return floatingDensityOverrideDpi;
+        }
         int referenceDensity = callbacks.configuredDisplayDensityDpi();
         if (referenceDensity <= 0) {
             referenceDensity = owner.getResources().getDisplayMetrics().densityDpi;

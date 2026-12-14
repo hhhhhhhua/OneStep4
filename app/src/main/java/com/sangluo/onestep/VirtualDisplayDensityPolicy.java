@@ -5,6 +5,9 @@ public final class VirtualDisplayDensityPolicy {
     private static final int MIN_PHONE_DENSITY_DPI = 120;
     private static final int MIN_DENSITY_DPI = 300;
     private static final int MIN_FLOATING_DENSITY_DPI = 72;
+    /** Range offered by the floating window title-bar DPI slider. */
+    public static final int MIN_WINDOW_DENSITY_DPI = 100;
+    public static final int MAX_WINDOW_DENSITY_DPI = 600;
     private static final int PHONE_LOGICAL_WIDTH_DP = 393;
     private static final int TABLET_MIN_LOGICAL_SHORT_EDGE_DP = 600;
     private static final int TABLET_TARGET_LOGICAL_SHORT_EDGE_DP = 800;
@@ -44,6 +47,12 @@ public final class VirtualDisplayDensityPolicy {
      */
     public static int calculateFloatingDensityDpi(int screenDensityDpi) {
         return Math.max(MIN_FLOATING_DENSITY_DPI, screenDensityDpi);
+    }
+
+    /** Clamps a per-window DPI override to the range the slider offers. */
+    public static int clampWindowDensityDpi(int densityDpi) {
+        return Math.max(MIN_WINDOW_DENSITY_DPI,
+                Math.min(MAX_WINDOW_DENSITY_DPI, densityDpi));
     }
 
     public static float calculateTabletPixelScale(

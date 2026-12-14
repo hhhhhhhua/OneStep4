@@ -14,6 +14,15 @@ public interface VirtualWindowContent {
 
     void sendBack();
 
+    /** Overrides the virtual-display density; 0 restores the backend default. */
+    default void setDensityDpi(int densityDpi) {
+    }
+
+    /** Current virtual-display density, or 0 when unknown. */
+    default int getDensityDpi() {
+        return 0;
+    }
+
     /** The window frame changed; virtual-display backends resize their display here. */
     default void onBoundsChanged() {
     }
