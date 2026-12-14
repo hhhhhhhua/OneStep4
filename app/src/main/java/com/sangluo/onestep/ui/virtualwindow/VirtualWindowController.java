@@ -1189,9 +1189,11 @@ public final class VirtualWindowController {
         int top = Math.round(state.yRatio * areaH);
         int width = Math.round(state.widthRatio * areaW);
         int height = Math.round(state.heightRatio * areaH);
+        // Minimum sizes are enforced when the user resizes or types a size; a saved
+        // rectangle (and an orientation swap) is rendered exactly as it is.
         return VirtualWindowGeometryPolicy.clampToArea(
                 new VirtualWindowBounds(left, top, left + width, top + height),
-                areaW, areaH, minWidthPx(), minHeightPx());
+                areaW, areaH, 1, 1);
     }
 
     private void writeRatios(VirtualWindowBounds bounds, int areaW, int areaH) {
@@ -1522,7 +1524,7 @@ public final class VirtualWindowController {
                     int areaH = areaHeight();
                     if (areaW > 0 && areaH > 0) {
                         VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
-                                currentBounds(), areaW, areaH, minWidthPx(), minHeightPx());
+                                currentBounds(), areaW, areaH);
                         writeRatios(rotated, areaW, areaH);
                         applyBounds();
                     }
