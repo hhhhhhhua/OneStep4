@@ -66,6 +66,14 @@ public final class FloatingBallController {
     private static final long RAISE_THROTTLE_MS = 250L;
     /** Slack around the ring disc that still counts as the expanded area on hover. */
     private static final float HOVER_REGION_SLOP_DP = 8f;
+    /** One extra icon ring of tolerance before the pointer counts as having left. */
+    private static final float HOVER_REGION_EXTRA_RING_DP =
+            2f * FloatingBallLayoutPolicy.ITEM_RADIUS_DP;
+    /**
+     * Pressing a mouse button makes Android emit a hover exit right before the down
+     * event; wait this long so a click is not mistaken for the pointer leaving.
+     */
+    private static final long HOVER_EXIT_GRACE_MS = 150L;
     /**
      * Side slots with content install their own {@code TYPE_APPLICATION_PANEL} touch
      * shields, which sit above any panel sub-window added earlier and swallow the ball's
@@ -199,6 +207,9 @@ public final class FloatingBallController {
     private boolean hoverHighlighting;
     /** Pointer currently rests inside the expanded ring / satellite area. */
     private boolean hoverInsideRing;
+    /** True between an overlay ACTION_DOWN and its UP/CANCEL. */
+    private boolean overlayPointerDown;
+    private Runnable hoverExitCollapseRunnable;
 
     private List<FloatingBallItem> ringItems = Collections.emptyList();
     private float[] ringCenters = new float[0];
@@ -307,6 +318,7 @@ public final class FloatingBallController {
         cancelLongPress();
         cancelDwell();
         cancelLockTimeout();
+        cancelHoverExitCollapse();
         MediaNotificationListenerService.removeNotificationUpdateListener(
                 notificationUpdateListener);
         notificationPanelShown = false;
@@ -608,8 +620,10 @@ public final class FloatingBallController {
         cancelLongPress();
         cancelDwell();
         cancelLockTimeout();
+        cancelHoverExitCollapse();
         state = State.IDLE;
         hoverInsideRing = false;
+        overlayPointerDown = false;
         highlightIndex = -1;
         ocrHighlighted = false;
         killHighlighted = false;
@@ -899,8 +913,8 @@ public final class FloatingBallController {
 
     /**
      * Mouse hover: resting the pointer on the ball opens the ring like a tap does.
-     * While the pointer stays inside the ring the idle timeout is suspended, so the
-     * ring only folds away 1 second after the pointer leaves.
+     * While the pointer stays inside the ring the idle timeout is suspended; once the
+     * pointer leaves the ring the menu folds away immediately.
      */
     private void onBallHover(boolean hovered) {
         if (!callbacks.isEnabled() || suppressed) {
@@ -915,8 +929,8 @@ public final class FloatingBallController {
             hoverInsideRing = true;
             cancelLockTimeout();
         } else if (isExpanded() && !hoverInsideRing) {
-            // Leaving the ball arms the fold-away; ring hover re-enters cancel it.
-            armLockTimeout();
+            // Pointer-driven expansion folds away the moment the pointer leaves.
+            collapse();
         }
     }
 
@@ -927,6 +941,7 @@ public final class FloatingBallController {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
+                cancelHoverExitCollapse();
                 hoverHighlighting = true;
                 updateHighlightAt(event.getRawX(), event.getRawY());
                 hoverHighlighting = false;
@@ -935,15 +950,16 @@ public final class FloatingBallController {
                 if (hoverInsideRing) {
                     cancelLockTimeout();
                 } else {
-                    // Continuous movement outside the ring must not keep pushing the
-                    // fold-away back: arm it once and let it fire 1s after leaving.
-                    armLockTimeout();
+                    // The pointer left the menu: fold it away immediately.
+                    collapse();
                 }
                 break;
             case MotionEvent.ACTION_HOVER_EXIT:
                 hoverInsideRing = false;
                 clearHoverHighlight();
-                armLockTimeout();
+                if (!overlayPointerDown) {
+                    scheduleHoverExitCollapse();
+                }
                 break;
             default:
                 break;
@@ -951,8 +967,8 @@ public final class FloatingBallController {
     }
 
     /**
-     * True while the pointer rests on the ball, inside the ring, or on one of the
-     * satellite controls. Kept tight so moving away folds the ring without waiting.
+     * True while the pointer rests on the ball, inside the icon ring plus one extra
+     * ring of tolerance, or on one of the satellite controls.
      */
     private boolean isWithinExpandedRegion(float rawX, float rawY) {
         if (overlay == null || !overlayWindowAttached) {
@@ -963,7 +979,8 @@ public final class FloatingBallController {
         float x = rawX - location[0];
         float y = rawY - location[1];
         float[] geometry = computeGeometry();
-        float ringRadius = geometry[2] + itemRadiusPx + dp(HOVER_REGION_SLOP_DP);
+        float ringRadius = geometry[2] + itemRadiusPx
+                + dp(HOVER_REGION_EXTRA_RING_DP) + dp(HOVER_REGION_SLOP_DP);
         if (distanceSquared(x, y, geometry[0], geometry[1]) <= ringRadius * ringRadius) {
             return true;
         }
@@ -982,6 +999,29 @@ public final class FloatingBallController {
     private static boolean isNear(float x, float y, float centerX, float centerY,
                                   float radius) {
         return distanceSquared(x, y, centerX, centerY) <= radius * radius;
+    }
+
+    /** Folds the ring away just after the pointer leaves, unless a press came first. */
+    private void scheduleHoverExitCollapse() {
+        cancelHoverExitCollapse();
+        if (ball == null) {
+            collapse();
+            return;
+        }
+        hoverExitCollapseRunnable = () -> {
+            hoverExitCollapseRunnable = null;
+            if (isExpanded() && !hoverInsideRing) {
+                collapse();
+            }
+        };
+        ball.postDelayed(hoverExitCollapseRunnable, HOVER_EXIT_GRACE_MS);
+    }
+
+    private void cancelHoverExitCollapse() {
+        if (hoverExitCollapseRunnable != null && ball != null) {
+            ball.removeCallbacks(hoverExitCollapseRunnable);
+        }
+        hoverExitCollapseRunnable = null;
     }
 
     /** Clears the pointer highlight without the touch-mode haptics. */
@@ -1829,6 +1869,13 @@ public final class FloatingBallController {
         float rawY = event.getRawY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                overlayPointerDown = true;
+                cancelHoverExitCollapse();
+                lastRawX = rawX;
+                lastRawY = rawY;
+                updateHighlightAt(rawX, rawY);
+                resetLockTimeout();
+                return true;
             case MotionEvent.ACTION_MOVE:
                 lastRawX = rawX;
                 lastRawY = rawY;
@@ -1836,6 +1883,7 @@ public final class FloatingBallController {
                 resetLockTimeout();
                 return true;
             case MotionEvent.ACTION_UP:
+                overlayPointerDown = false;
                 lastRawX = rawX;
                 lastRawY = rawY;
                 updateHighlightAt(rawX, rawY);
@@ -1873,6 +1921,7 @@ public final class FloatingBallController {
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                overlayPointerDown = false;
                 collapse();
                 return true;
             default:
@@ -1917,13 +1966,6 @@ public final class FloatingBallController {
 
     private void resetLockTimeout() {
         if (state == State.LOCKED) {
-            scheduleLockTimeout();
-        }
-    }
-
-    /** Starts the fold-away unless it is already counting down. */
-    private void armLockTimeout() {
-        if (lockTimeoutRunnable == null) {
             scheduleLockTimeout();
         }
     }
