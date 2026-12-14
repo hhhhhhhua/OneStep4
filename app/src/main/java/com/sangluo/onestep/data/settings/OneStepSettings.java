@@ -20,8 +20,18 @@ public final class OneStepSettings {
     /** Capacity of the per-slot arrays: the configured count can never exceed this. */
     public static final int MAX_FLOATING_WINDOWS = 6;
     public static final int VIRTUAL_WINDOW_TITLE_BAR_DP = 36;
-    public static final int VIRTUAL_WINDOW_MIN_WIDTH_DP = 280;
-    public static final int VIRTUAL_WINDOW_MIN_HEIGHT_DP = 200;
+    /**
+     * Smallest allowed short and long sides of a floating window, in pixels. A
+     * landscape window is therefore limited by height 400 / width 711, a portrait
+     * window by width 400 / height 711.
+     */
+    public static final int VIRTUAL_WINDOW_MIN_SIDE_PX = 400;
+    public static final int VIRTUAL_WINDOW_MIN_LONG_SIDE_PX = 711;
+    /**
+     * Width a floating window opens at when the app has no saved geometry, in pixels.
+     * The portrait long side follows the hosting display's own aspect ratio.
+     */
+    public static final int VIRTUAL_WINDOW_DEFAULT_WIDTH_PX = 625;
     public static final int VIRTUAL_WINDOW_CHIP_SIZE_DP = 57;
     public static final int VIRTUAL_WINDOW_EDGE_MARGIN_DP = 12;
     public static final float VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO = 0.46f;

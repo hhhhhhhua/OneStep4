@@ -736,9 +736,14 @@ public final class VirtualWindowController {
                 Math.round(bounds.width() * VirtualWindowView.HANDLE_BAR_WIDTH_RATIO));
         int width = toolbar ? bounds.width() : handleWidth;
         int height = host.dp(VirtualWindowView.HANDLE_TOP_DP
-                + VirtualWindowView.HANDLE_HEIGHT_DP
-                + (toolbar ? VirtualWindowView.TOOLBAR_GAP_DP
-                        + OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP : 0));
+                + VirtualWindowView.HANDLE_HEIGHT_DP);
+        if (toolbar) {
+            // Narrow windows wrap the toolbar onto extra rows; the chrome window has
+            // to grow with it so every button stays visible.
+            int barWidth = Math.max(0, width - 2 * host.dp(8));
+            height += host.dp(VirtualWindowView.TOOLBAR_GAP_DP)
+                    + view.toolbarHeightPx(barWidth);
+        }
         int x = toolbar ? bounds.left : bounds.left + (bounds.width() - handleWidth) / 2;
         int y = bounds.top;
         applyHandleWidth(view, handleWidth);
@@ -836,7 +841,7 @@ public final class VirtualWindowController {
         detachFromParent(toolbar);
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                host.dp(OneStepSettings.VIRTUAL_WINDOW_TITLE_BAR_DP), Gravity.TOP);
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP);
         barLp.topMargin = host.dp(VirtualWindowView.HANDLE_TOP_DP
                 + VirtualWindowView.HANDLE_HEIGHT_DP + VirtualWindowView.TOOLBAR_GAP_DP);
         barLp.leftMargin = host.dp(8);
@@ -1136,12 +1141,23 @@ public final class VirtualWindowController {
         return host.areaHeight();
     }
 
+    /** True while the window orientation is landscape (or not yet known). */
+    private boolean isLandscapeWindow() {
+        return state == null || state.landscape;
+    }
+
     private int minWidthPx() {
-        return host.dp(OneStepSettings.VIRTUAL_WINDOW_MIN_WIDTH_DP);
+        // Short side 400, long side 711: a landscape window is held by its height,
+        // a portrait one by its width.
+        return isLandscapeWindow()
+                ? OneStepSettings.VIRTUAL_WINDOW_MIN_LONG_SIDE_PX
+                : OneStepSettings.VIRTUAL_WINDOW_MIN_SIDE_PX;
     }
 
     private int minHeightPx() {
-        return host.dp(OneStepSettings.VIRTUAL_WINDOW_MIN_HEIGHT_DP);
+        return isLandscapeWindow()
+                ? OneStepSettings.VIRTUAL_WINDOW_MIN_SIDE_PX
+                : OneStepSettings.VIRTUAL_WINDOW_MIN_LONG_SIDE_PX;
     }
 
     private int chipSizePx() {
@@ -1303,14 +1319,49 @@ public final class VirtualWindowController {
         host.onWindowStateChanged();
     }
 
+    /** Aspect-menu entry matching the display's long/short ratio, or "free". */
+    private static int displayAspectIndex(int areaWidth, int areaHeight) {
+        if (areaWidth <= 0 || areaHeight <= 0) {
+            return VirtualWindowState.ASPECT_FREE;
+        }
+        float ratio = Math.max(areaWidth, areaHeight)
+                / (float) Math.max(1, Math.min(areaWidth, areaHeight));
+        if (Math.abs(ratio - 16f / 9f) <= 0.03f) {
+            return VirtualWindowState.ASPECT_16_9;
+        }
+        if (Math.abs(ratio - 16f / 10f) <= 0.03f) {
+            return VirtualWindowState.ASPECT_16_10;
+        }
+        if (Math.abs(ratio - 4f / 3f) <= 0.03f) {
+            return VirtualWindowState.ASPECT_4_3;
+        }
+        return VirtualWindowState.ASPECT_FREE;
+    }
+
     private VirtualWindowState loadState(String packageName) {
         OneStepSettingsStore store = host.settingsStore();
         VirtualWindowState loaded = store == null ? null
                 : store.loadVirtualWindowState(host.displayKey(), packageName);
         if (loaded == null) {
             loaded = new VirtualWindowState();
-            loaded.widthRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO;
-            loaded.heightRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_HEIGHT_RATIO;
+            int areaW = areaWidth();
+            int areaH = areaHeight();
+            if (areaW > 0 && areaH > 0) {
+                // New windows are portrait, 625 wide, with the long side following
+                // the display's own aspect ratio. When that ratio is one of the
+                // aspect-menu entries the window locks to it as well.
+                float displayRatio = Math.max(areaW, areaH)
+                        / (float) Math.max(1, Math.min(areaW, areaH));
+                int width = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_PX;
+                int height = Math.max(1, Math.round(width * displayRatio));
+                loaded.landscape = false;
+                loaded.aspectIndex = displayAspectIndex(areaW, areaH);
+                loaded.widthRatio = Math.min(1f, width / (float) areaW);
+                loaded.heightRatio = Math.min(1f, height / (float) areaH);
+            } else {
+                loaded.widthRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO;
+                loaded.heightRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_HEIGHT_RATIO;
+            }
             // Cascade by window index so several windows opened one after another stay
             // individually reachable instead of landing on the exact same rect.
             float shift = CASCADE_OFFSET_RATIO * Math.max(0, host.floatingWindowIndex());
@@ -1334,6 +1385,14 @@ public final class VirtualWindowController {
         if (loaded.widthRatio <= 0.05f || loaded.heightRatio <= 0.05f) {
             loaded.widthRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_RATIO;
             loaded.heightRatio = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_HEIGHT_RATIO;
+        }
+        // A free window follows its actual shape, so the side minimums (and the
+        // orientation toggle) match what is on screen.
+        int areaW = areaWidth();
+        int areaH = areaHeight();
+        if (loaded.aspectIndex == VirtualWindowState.ASPECT_FREE && areaW > 0 && areaH > 0) {
+            loaded.landscape = Math.round(loaded.widthRatio * areaW)
+                    >= Math.round(loaded.heightRatio * areaH);
         }
         return loaded;
     }
@@ -1488,6 +1547,47 @@ public final class VirtualWindowController {
                 }
 
                 @Override
+                public int windowWidthPx() {
+                    return state == null ? 0 : currentBounds().width();
+                }
+
+                @Override
+                public int windowHeightPx() {
+                    return state == null ? 0 : currentBounds().height();
+                }
+
+                @Override
+                public int windowMinWidthPx() {
+                    return minWidthPx();
+                }
+
+                @Override
+                public int windowMinHeightPx() {
+                    return minHeightPx();
+                }
+
+                @Override
+                public int windowMaxWidthPx() {
+                    return areaWidth();
+                }
+
+                @Override
+                public int windowMaxHeightPx() {
+                    return areaHeight();
+                }
+
+                @Override
+                public float lockedAspectRatio() {
+                    return state == null ? 0f : VirtualWindowGeometryPolicy.aspectRatio(
+                            state.aspectIndex, state.landscape);
+                }
+
+                @Override
+                public void onSizeSelected(int widthPx, int heightPx) {
+                    applyCustomSize(widthPx, heightPx);
+                }
+
+                @Override
                 public void onToolbarToggled(boolean visible) {
                     VirtualWindowView view = windowView;
                     if (view != null) {
@@ -1546,6 +1646,39 @@ public final class VirtualWindowController {
         windowView.setMaximized(state.maximized);
         applyBounds();
         saveState();
+    }
+
+    /**
+     * Applies a size typed into the aspect menu's width/height fields. The size was
+     * already clamped and aspect-matched by the view; the top-left corner is kept so
+     * the toolbar (and its open popup) stays put, shifting only when it would leave
+     * the screen. A maximised window is restored before taking the custom size.
+     */
+    private void applyCustomSize(int widthPx, int heightPx) {
+        if (state == null || windowView == null) {
+            return;
+        }
+        int areaW = areaWidth();
+        int areaH = areaHeight();
+        if (areaW <= 0 || areaH <= 0) {
+            return;
+        }
+        int minW = Math.min(minWidthPx(), areaW);
+        int minH = Math.min(minHeightPx(), areaH);
+        int width = Math.max(minW, Math.min(areaW, widthPx));
+        int height = Math.max(minH, Math.min(areaH, heightPx));
+        VirtualWindowBounds current = currentBounds();
+        VirtualWindowBounds bounds = VirtualWindowGeometryPolicy.clampToArea(
+                new VirtualWindowBounds(current.left, current.top,
+                        current.left + width, current.top + height),
+                areaW, areaH, minW, minH);
+        state.maximized = false;
+        windowView.setMaximized(false);
+        writeRatios(bounds, areaW, areaH);
+        applyBounds();
+        saveState();
+        Log.d(TAG, "virtual window custom size=" + width + "x" + height
+                + " bounds=" + bounds);
     }
 
     private void applyAspectSelection(int aspectIndex, boolean keepWidth) {

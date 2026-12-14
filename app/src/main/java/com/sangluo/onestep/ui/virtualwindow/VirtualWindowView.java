@@ -8,7 +8,11 @@ import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -16,6 +20,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -66,6 +72,41 @@ public final class VirtualWindowView extends FrameLayout {
         /** Current virtual-display density, used to seed the slider. */
         int currentDensityDpi();
 
+        /** Current floating-window frame size in pixels, seeding the custom size fields. */
+        default int windowWidthPx() {
+            return 0;
+        }
+
+        default int windowHeightPx() {
+            return 0;
+        }
+
+        /** Smallest and largest frame size the custom fields may commit, in pixels. */
+        default int windowMinWidthPx() {
+            return 1;
+        }
+
+        default int windowMinHeightPx() {
+            return 1;
+        }
+
+        default int windowMaxWidthPx() {
+            return Integer.MAX_VALUE;
+        }
+
+        default int windowMaxHeightPx() {
+            return Integer.MAX_VALUE;
+        }
+
+        /** Locked width/height ratio in the current orientation; 0 for a free window. */
+        default float lockedAspectRatio() {
+            return 0f;
+        }
+
+        /** The custom size fields committed a new frame size, in pixels. */
+        default void onSizeSelected(int widthPx, int heightPx) {
+        }
+
         /** The toolbar overlay was shown or hidden: resize the chrome host window. */
         default void onToolbarToggled(boolean visible) {
         }
@@ -101,6 +142,9 @@ public final class VirtualWindowView extends FrameLayout {
     public static final int TOOLBAR_GAP_DP = 2;
     /** A hover-opened toolbar folds away this long after the pointer leaves it. */
     private static final long TOOLBAR_HOVER_HIDE_DELAY_MS = 1000L;
+    /** Height of one toolbar row, plus the padding above and below the rows. */
+    private static final int TOOLBAR_ROW_HEIGHT_DP = 32;
+    private static final int TOOLBAR_VERTICAL_PADDING_DP = 4;
     /** Rounded-corner radius of the window; the resize arc wraps it from outside. */
     public static final float CARD_RADIUS_DP = 14f;
 
@@ -122,7 +166,7 @@ public final class VirtualWindowView extends FrameLayout {
     private final GradientDrawable titleBarBackground;
     private final GradientDrawable contentBackground;
     private final GradientDrawable interactionOutline;
-    private final LinearLayout titleBar;
+    private final TitleBarLayout titleBar;
     private final FrameLayout handleBar;
     private final ImageView iconView;
     private final TextView titleView;
@@ -150,6 +194,8 @@ public final class VirtualWindowView extends FrameLayout {
     private boolean handleDragging;
     private PopupWindow aspectPopup;
     private PopupWindow dpiPopup;
+    /** Commits size fields that were edited when the aspect popup goes away. */
+    private Runnable pendingSizeCommit;
 
     private float lastRawX;
     private float lastRawY;
@@ -381,6 +427,16 @@ public final class VirtualWindowView extends FrameLayout {
         return toolbarVisible && !minimized;
     }
 
+    /**
+     * Height of the toolbar at the given chrome width. When the window is too narrow
+     * to hold every button beside the title, the buttons wrap onto extra rows so the
+     * whole toolbar (including the aspect menu) stays reachable.
+     */
+    public int toolbarHeightPx(int toolbarWidthPx) {
+        int rows = titleBar.computeRows(Math.max(0, toolbarWidthPx));
+        return dp(TOOLBAR_ROW_HEIGHT_DP) * rows + dp(TOOLBAR_VERTICAL_PADDING_DP);
+    }
+
     /** Tints the handle bar so it contrasts with the app content behind it. */
     public void setHandleDotColor(int color) {
         if (handleDotColor == color) {
@@ -493,9 +549,113 @@ public final class VirtualWindowView extends FrameLayout {
         private boolean dragging;
         private float downRawX;
         private float downRawY;
+        private int[] childRows = new int[0];
+        private int[] childXs = new int[0];
+        private int[] childWidths = new int[0];
+        private int flowRows = 1;
 
         TitleBarLayout(Context context) {
             super(context);
+        }
+
+        int computeRows(int toolbarWidthPx) {
+            runFlow(toolbarWidthPx);
+            return Math.max(1, flowRows);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            runFlow(width);
+            int height = dp(TOOLBAR_ROW_HEIGHT_DP) * Math.max(1, flowRows)
+                    + dp(TOOLBAR_VERTICAL_PADDING_DP);
+            setMeasuredDimension(resolveSize(width, widthMeasureSpec), height);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int rowHeight = dp(TOOLBAR_ROW_HEIGHT_DP);
+            int contentTop = getPaddingTop() + dp(TOOLBAR_VERTICAL_PADDING_DP) / 2;
+            for (int i = 0; i < getChildCount() && i < childRows.length; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) {
+                    continue;
+                }
+                LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                int childLeft = getPaddingLeft() + childXs[i] + lp.leftMargin;
+                int rowTop = contentTop + childRows[i] * rowHeight;
+                int childTop = rowTop + (rowHeight - child.getMeasuredHeight()) / 2;
+                child.layout(childLeft, childTop,
+                        childLeft + child.getMeasuredWidth(),
+                        childTop + child.getMeasuredHeight());
+            }
+        }
+
+        /**
+         * Measures the children and packs them into rows. The title is flexible: it
+         * takes whatever room is left on its row after as many buttons as possible
+         * have been placed there.
+         */
+        private void runFlow(int toolbarWidthPx) {
+            int count = getChildCount();
+            childRows = new int[count];
+            childXs = new int[count];
+            childWidths = new int[count];
+            flowRows = 1;
+            int available = Math.max(0,
+                    toolbarWidthPx - getPaddingLeft() - getPaddingRight());
+            if (count == 0 || available <= 0) {
+                return;
+            }
+            int widthSpec = MeasureSpec.makeMeasureSpec(available, MeasureSpec.EXACTLY);
+            int heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            int row = 0;
+            int cursor = 0;
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) {
+                    continue;
+                }
+                LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                child.measure(getChildMeasureSpec(widthSpec,
+                                lp.leftMargin + lp.rightMargin, lp.width),
+                        getChildMeasureSpec(heightSpec, 0, lp.height));
+                int slotWidth = (child == titleView ? 0 : child.getMeasuredWidth())
+                        + lp.leftMargin + lp.rightMargin;
+                if (child != titleView && cursor > 0 && cursor + slotWidth > available) {
+                    row++;
+                    cursor = 0;
+                }
+                childRows[i] = row;
+                childXs[i] = cursor;
+                childWidths[i] = slotWidth;
+                cursor += slotWidth;
+            }
+            flowRows = row + 1;
+
+            int titleIndex = indexOfChild(titleView);
+            if (titleIndex < 0) {
+                return;
+            }
+            int titleRow = childRows[titleIndex];
+            int used = 0;
+            for (int i = 0; i < count; i++) {
+                if (getChildAt(i).getVisibility() != GONE && childRows[i] == titleRow) {
+                    used += childWidths[i];
+                }
+            }
+            int titleWidth = Math.max(0, available - used);
+            LayoutParams titleLp = (LayoutParams) titleView.getLayoutParams();
+            titleView.measure(MeasureSpec.makeMeasureSpec(
+                            Math.max(0, titleWidth - titleLp.leftMargin - titleLp.rightMargin),
+                            MeasureSpec.EXACTLY),
+                    getChildMeasureSpec(heightSpec, 0, titleLp.height));
+            childWidths[titleIndex] = titleWidth;
+            for (int i = titleIndex + 1; i < count; i++) {
+                if (getChildAt(i).getVisibility() != GONE && childRows[i] == titleRow) {
+                    childXs[i] += titleWidth;
+                }
+            }
         }
 
         @Override
@@ -617,7 +777,12 @@ public final class VirtualWindowView extends FrameLayout {
 
     private void scheduleToolbarAutoHide() {
         cancelToolbarAutoHide();
-        if (!toolbarVisible || !toolbarHoverShown || toolbarHovered) {
+        // While a toolbar popup (DPI slider / aspect list) is open the pointer is
+        // usually over that popup, which is a separate window: the chrome window
+        // reports a hover exit. Keep the toolbar (and with it the popup) open until
+        // the popup is dismissed.
+        if (!toolbarVisible || !toolbarHoverShown || toolbarHovered
+                || isToolbarPopupShowing()) {
             return;
         }
         toolbarAutoHideRunnable = () -> {
@@ -633,6 +798,22 @@ public final class VirtualWindowView extends FrameLayout {
         if (toolbarAutoHideRunnable != null) {
             removeCallbacks(toolbarAutoHideRunnable);
             toolbarAutoHideRunnable = null;
+        }
+    }
+
+    private boolean isToolbarPopupShowing() {
+        return aspectPopup != null && aspectPopup.isShowing()
+                || dpiPopup != null && dpiPopup.isShowing();
+    }
+
+    /** A toolbar popup closed: fold the hover-opened toolbar once the pointer is gone. */
+    private void onToolbarPopupDismissed() {
+        if (isToolbarPopupShowing()) {
+            return;
+        }
+        cancelToolbarAutoHide();
+        if (!toolbarHovered) {
+            scheduleToolbarAutoHide();
         }
     }
 
@@ -746,26 +927,51 @@ public final class VirtualWindowView extends FrameLayout {
             aspectPopup = null;
             return;
         }
-        LinearLayout menu = new LinearLayout(getContext());
-        menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout root = new LinearLayout(getContext());
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setPadding(dp(6), dp(6), dp(6), dp(6));
         GradientDrawable menuBackground = new GradientDrawable();
         menuBackground.setColor(0xf22b3038);
         menuBackground.setCornerRadius(dp(12));
         menuBackground.setStroke(Math.max(1, dp(1)), CARD_STROKE);
-        menu.setBackground(menuBackground);
+        root.setBackground(menuBackground);
 
+        LinearLayout menu = new LinearLayout(getContext());
+        menu.setOrientation(LinearLayout.VERTICAL);
         addMenuRow(menu, "自由", VirtualWindowState.ASPECT_FREE);
         addMenuRow(menu, "16:9", VirtualWindowState.ASPECT_16_9);
         addMenuRow(menu, "4:3", VirtualWindowState.ASPECT_4_3);
         addMenuRow(menu, "16:10", VirtualWindowState.ASPECT_16_10);
+        root.addView(menu, wrapContent());
 
-        aspectPopup = new PopupWindow(menu, dp(150),
+        View divider = new View(getContext());
+        divider.setBackgroundColor(CARD_STROKE);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
+                Math.max(1, dp(1)), ViewGroup.LayoutParams.MATCH_PARENT);
+        dividerParams.leftMargin = dp(8);
+        dividerParams.rightMargin = dp(8);
+        root.addView(divider, dividerParams);
+
+        root.addView(createSizeEditor(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        aspectPopup = new PopupWindow(root, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         aspectPopup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         aspectPopup.setOutsideTouchable(true);
         aspectPopup.setElevation(dp(8));
+        aspectPopup.setOnDismissListener(() -> {
+            Runnable commit = pendingSizeCommit;
+            pendingSizeCommit = null;
+            // Dismissing the popup (outside tap, tool switch) applies what was typed;
+            // the toolbar folding away itself must not resize the window.
+            if (commit != null && toolbarVisible) {
+                commit.run();
+            }
+            onToolbarPopupDismissed();
+        });
         aspectPopup.showAsDropDown(aspectButton, 0, dp(6), Gravity.END);
+        cancelToolbarAutoHide();
     }
 
     /** DPI slider: 100..600, committed on finger up and persisted by the controller. */
@@ -835,7 +1041,215 @@ public final class VirtualWindowView extends FrameLayout {
                 new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         dpiPopup.setOutsideTouchable(true);
         dpiPopup.setElevation(dp(8));
+        dpiPopup.setOnDismissListener(() -> onToolbarPopupDismissed());
         dpiPopup.showAsDropDown(densityButton, 0, dp(6), Gravity.END);
+        cancelToolbarAutoHide();
+    }
+
+    /**
+     * Right-hand side of the aspect menu: the window's current width x height in pixels.
+     * With a locked aspect ratio, typing one edge fills in the other; every committed
+     * size is clamped so the window can neither get too small nor exceed the screen.
+     */
+    private View createSizeEditor() {
+        final float aspect = callbacks.lockedAspectRatio();
+        final int maxWidth = Math.max(1, callbacks.windowMaxWidthPx());
+        final int maxHeight = Math.max(1, callbacks.windowMaxHeightPx());
+        final int minWidth = Math.max(1, Math.min(callbacks.windowMinWidthPx(), maxWidth));
+        final int minHeight = Math.max(1, Math.min(callbacks.windowMinHeightPx(), maxHeight));
+        final int startWidth = clamp(callbacks.windowWidthPx(), minWidth, maxWidth);
+        final int startHeight = clamp(callbacks.windowHeightPx(), minHeight, maxHeight);
+        final boolean[] syncing = {false};
+        final boolean[] edited = {false};
+
+        final EditText widthField = createSizeField(startWidth);
+        final EditText heightField = createSizeField(startHeight);
+
+        widthField.addTextChangedListener(new SimpleTextWatcher() {
+            @Override
+            public void afterTextChanged(Editable editable) {
+                if (syncing[0]) {
+                    return;
+                }
+                edited[0] = true;
+                if (aspect <= 0f || !widthField.hasFocus()) {
+                    return;
+                }
+                int width = parseSize(editable.toString());
+                if (width <= 0) {
+                    return;
+                }
+                int height = Math.max(1, Math.round(width / aspect));
+                setSizeText(heightField, Math.min(height, maxHeight), syncing);
+            }
+        });
+        heightField.addTextChangedListener(new SimpleTextWatcher() {
+            @Override
+            public void afterTextChanged(Editable editable) {
+                if (syncing[0]) {
+                    return;
+                }
+                edited[0] = true;
+                if (aspect <= 0f || !heightField.hasFocus()) {
+                    return;
+                }
+                int height = parseSize(editable.toString());
+                if (height <= 0) {
+                    return;
+                }
+                int width = Math.max(1, Math.round(height * aspect));
+                setSizeText(widthField, Math.min(width, maxWidth), syncing);
+            }
+        });
+
+        widthField.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitSize(widthField, heightField, true, aspect,
+                        minWidth, maxWidth, minHeight, maxHeight, syncing);
+                return true;
+            }
+            return false;
+        });
+        heightField.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitSize(widthField, heightField, false, aspect,
+                        minWidth, maxWidth, minHeight, maxHeight, syncing);
+                return true;
+            }
+            return false;
+        });
+        widthField.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                commitSize(widthField, heightField, true, aspect,
+                        minWidth, maxWidth, minHeight, maxHeight, syncing);
+            }
+        });
+        heightField.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                commitSize(widthField, heightField, false, aspect,
+                        minWidth, maxWidth, minHeight, maxHeight, syncing);
+            }
+        });
+        pendingSizeCommit = () -> {
+            if (edited[0]) {
+                commitSize(widthField, heightField, true, aspect,
+                        minWidth, maxWidth, minHeight, maxHeight, syncing);
+            }
+        };
+
+        LinearLayout editor = new LinearLayout(getContext());
+        editor.setOrientation(LinearLayout.VERTICAL);
+        editor.setGravity(Gravity.CENTER_VERTICAL);
+        editor.setPadding(dp(2), 0, 0, 0);
+
+        TextView caption = new TextView(getContext());
+        caption.setText("宽 × 高 (px)");
+        caption.setTextColor(BUTTON_TEXT_COLOR);
+        caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        editor.addView(caption, wrapContent());
+
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int fieldWidth = dp(62);
+        int fieldHeight = dp(34);
+        row.addView(widthField, new LinearLayout.LayoutParams(fieldWidth, fieldHeight));
+
+        TextView cross = new TextView(getContext());
+        cross.setText("×");
+        cross.setTextColor(BUTTON_TEXT_COLOR);
+        cross.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        cross.setGravity(Gravity.CENTER);
+        row.addView(cross, new LinearLayout.LayoutParams(dp(20), fieldHeight));
+        row.addView(heightField, new LinearLayout.LayoutParams(fieldWidth, fieldHeight));
+
+        LinearLayout.LayoutParams rowParams = wrapContent();
+        rowParams.topMargin = dp(4);
+        editor.addView(row, rowParams);
+        return editor;
+    }
+
+    private EditText createSizeField(int value) {
+        EditText field = new EditText(getContext());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        field.setText(String.valueOf(value));
+        field.setSelectAllOnFocus(true);
+        field.setTextColor(TITLE_TEXT_COLOR);
+        field.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        field.setGravity(Gravity.CENTER);
+        field.setPadding(dp(4), 0, dp(4), 0);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0x1fffffff);
+        background.setCornerRadius(dp(6));
+        background.setStroke(Math.max(1, dp(1)), 0x40ffffff);
+        field.setBackground(background);
+        return field;
+    }
+
+    private void commitSize(EditText widthField, EditText heightField, boolean widthEdited,
+                            float aspect, int minWidth, int maxWidth,
+                            int minHeight, int maxHeight, boolean[] syncing) {
+        int width = clamp(parseSize(widthField.getText().toString()), minWidth, maxWidth);
+        int height = clamp(parseSize(heightField.getText().toString()), minHeight, maxHeight);
+        if (aspect > 0f) {
+            if (widthEdited) {
+                height = Math.max(1, Math.round(width / aspect));
+                if (height < minHeight || height > maxHeight) {
+                    height = clamp(height, minHeight, maxHeight);
+                    width = clamp(Math.round(height * aspect), minWidth, maxWidth);
+                }
+            } else {
+                width = Math.max(1, Math.round(height * aspect));
+                if (width < minWidth || width > maxWidth) {
+                    width = clamp(width, minWidth, maxWidth);
+                    height = clamp(Math.round(width / aspect), minHeight, maxHeight);
+                }
+            }
+        }
+        setSizeText(widthField, width, syncing);
+        setSizeText(heightField, height, syncing);
+        if (width != callbacks.windowWidthPx() || height != callbacks.windowHeightPx()) {
+            callbacks.onSizeSelected(width, height);
+        }
+    }
+
+    private void setSizeText(EditText field, int value, boolean[] syncing) {
+        String text = String.valueOf(value);
+        if (text.equals(field.getText().toString())) {
+            return;
+        }
+        syncing[0] = true;
+        field.setText(text);
+        field.setSelection(text.length());
+        syncing[0] = false;
+    }
+
+    private static int parseSize(String text) {
+        if (TextUtils.isEmpty(text)) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private abstract static class SimpleTextWatcher implements TextWatcher {
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+        }
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+        }
     }
 
     private void addMenuRow(LinearLayout menu, String label, int aspectIndex) {
