@@ -29,7 +29,7 @@ public final class OneStepSettings {
     public static final int VIRTUAL_WINDOW_MIN_LONG_SIDE_PX = 711;
     /**
      * Width a floating window opens at when the app has no saved geometry, in pixels.
-     * The portrait long side follows the hosting display's own aspect ratio.
+     * New windows are locked to 16:9 portrait, so the height is 625 x 16 / 9 = 1111.
      */
     public static final int VIRTUAL_WINDOW_DEFAULT_WIDTH_PX = 625;
     public static final int VIRTUAL_WINDOW_CHIP_SIZE_DP = 57;

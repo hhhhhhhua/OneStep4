@@ -1321,25 +1321,6 @@ public final class VirtualWindowController {
         host.onWindowStateChanged();
     }
 
-    /** Aspect-menu entry matching the display's long/short ratio, or "free". */
-    private static int displayAspectIndex(int areaWidth, int areaHeight) {
-        if (areaWidth <= 0 || areaHeight <= 0) {
-            return VirtualWindowState.ASPECT_FREE;
-        }
-        float ratio = Math.max(areaWidth, areaHeight)
-                / (float) Math.max(1, Math.min(areaWidth, areaHeight));
-        if (Math.abs(ratio - 16f / 9f) <= 0.03f) {
-            return VirtualWindowState.ASPECT_16_9;
-        }
-        if (Math.abs(ratio - 16f / 10f) <= 0.03f) {
-            return VirtualWindowState.ASPECT_16_10;
-        }
-        if (Math.abs(ratio - 4f / 3f) <= 0.03f) {
-            return VirtualWindowState.ASPECT_4_3;
-        }
-        return VirtualWindowState.ASPECT_FREE;
-    }
-
     private VirtualWindowState loadState(String packageName) {
         OneStepSettingsStore store = host.settingsStore();
         VirtualWindowState loaded = store == null ? null
@@ -1348,16 +1329,12 @@ public final class VirtualWindowController {
             loaded = new VirtualWindowState();
             int areaW = areaWidth();
             int areaH = areaHeight();
+            // New windows open locked to 16:9 in portrait, 625 wide: 625 x 1111.
+            loaded.landscape = false;
+            loaded.aspectIndex = VirtualWindowState.ASPECT_16_9;
             if (areaW > 0 && areaH > 0) {
-                // New windows are portrait, 625 wide, with the long side following
-                // the display's own aspect ratio. When that ratio is one of the
-                // aspect-menu entries the window locks to it as well.
-                float displayRatio = Math.max(areaW, areaH)
-                        / (float) Math.max(1, Math.min(areaW, areaH));
                 int width = OneStepSettings.VIRTUAL_WINDOW_DEFAULT_WIDTH_PX;
-                int height = Math.max(1, Math.round(width * displayRatio));
-                loaded.landscape = false;
-                loaded.aspectIndex = displayAspectIndex(areaW, areaH);
+                int height = Math.max(1, Math.round(width * 16f / 9f));
                 loaded.widthRatio = Math.min(1f, width / (float) areaW);
                 loaded.heightRatio = Math.min(1f, height / (float) areaH);
             } else {
