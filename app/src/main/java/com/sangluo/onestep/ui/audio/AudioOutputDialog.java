@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -12,14 +13,18 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -40,6 +45,7 @@ import java.util.List;
  * route and pin the current choice.
  */
 public final class AudioOutputDialog {
+    private static final String TAG = "OneStep40";
     private static final int PANEL_COLOR = 0xf21b1f24;
     private static final int PANEL_STROKE_COLOR = 0x33ffffff;
     private static final int TEXT_PRIMARY = 0xffffffff;
@@ -50,6 +56,7 @@ public final class AudioOutputDialog {
     private static final int ROW_STROKE_SELECTED = 0x664f8cff;
     private static final int ACCENT = 0xff4f8cff;
     private static final int WARNING = 0xffffb020;
+    private static final int SCRIM_COLOR = 0x99000000;
     private static final float UNMUTE_PERCENT = 5f;
     private static final long REFRESH_INTERVAL_MS = 1000L;
     private static final Typeface BOLD_TYPEFACE =
@@ -63,6 +70,8 @@ public final class AudioOutputDialog {
     private final Runnable refreshRunnable = this::refreshWhileShowing;
 
     private AlertDialog dialog;
+    private FrameLayout overlayScrim;
+    private WindowManager overlayWindowManager;
     private LinearLayout deviceList;
     private TextView pinStateView;
     private TextView statusView;
@@ -99,24 +108,127 @@ public final class AudioOutputDialog {
     private void show() {
         controller.start();
         LinearLayout content = buildContent();
-        dialog = new AlertDialog.Builder(activity)
-                .setView(content)
-                .create();
-        dialog.setOnDismissListener(dialogInterface -> {
-            mainHandler.removeCallbacks(refreshRunnable);
-            if (registered) {
-                controller.removeListener(listener);
-                registered = false;
-            }
-        });
+        if (!showOverlay(content)) {
+            showDialog(content);
+        }
         controller.addListener(listener);
         registered = true;
-        dialog.show();
-        styleWindow();
         controller.refreshOutputAddresses();
         rebuild();
         mainHandler.removeCallbacks(refreshRunnable);
         mainHandler.postDelayed(refreshRunnable, REFRESH_INTERVAL_MS);
+    }
+
+    /**
+     * Shows the picker in its own overlay window. Floating windows are
+     * {@code TYPE_APPLICATION_OVERLAY} windows stacked by insertion order, so an activity
+     * dialog stays underneath every one of them; this window is added last, which puts
+     * the picker above all of them. Without the overlay app-op there is nothing to sit
+     * above, so the plain activity dialog is used instead.
+     */
+    private boolean showOverlay(LinearLayout content) {
+        if (!Settings.canDrawOverlays(activity)) {
+            return false;
+        }
+        WindowManager manager = activity.getWindowManager();
+        if (manager == null) {
+            return false;
+        }
+        FrameLayout scrim = new FrameLayout(activity);
+        scrim.setBackgroundColor(SCRIM_COLOR);
+        content.setBackground(panelBackground());
+        content.setClipToOutline(true);
+        content.setElevation(dp(10));
+        // Taps inside the panel must not fall through to the scrim and close the page.
+        content.setClickable(true);
+        int width = Math.min(Math.round(activity.getResources().getDisplayMetrics().widthPixels
+                * 0.92f), dp(440));
+        scrim.addView(content, new FrameLayout.LayoutParams(width,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        scrim.setOnClickListener(v -> dismiss());
+        scrim.setFocusableInTouchMode(true);
+        scrim.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                dismiss();
+                return true;
+            }
+            return false;
+        });
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("OneStep sound output");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.setFitInsetsTypes(0);
+        }
+        try {
+            manager.addView(scrim, params);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Sound output overlay rejected: " + e.getClass().getSimpleName());
+            content.setBackground(null);
+            content.setClickable(false);
+            content.setElevation(0f);
+            return false;
+        }
+        overlayScrim = scrim;
+        overlayWindowManager = manager;
+        scrim.requestFocus();
+        return true;
+    }
+
+    private void showDialog(LinearLayout content) {
+        dialog = new AlertDialog.Builder(activity)
+                .setView(content)
+                .create();
+        dialog.setOnDismissListener(dialogInterface -> {
+            dialog = null;
+            onDismissed();
+        });
+        dialog.show();
+        styleWindow();
+    }
+
+    private void dismiss() {
+        if (dialog != null) {
+            dialog.dismiss();
+            return;
+        }
+        FrameLayout scrim = overlayScrim;
+        WindowManager manager = overlayWindowManager;
+        overlayScrim = null;
+        overlayWindowManager = null;
+        onDismissed();
+        if (scrim != null && manager != null) {
+            try {
+                manager.removeViewImmediate(scrim);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Remove sound output overlay failed: "
+                        + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private boolean isShowing() {
+        return overlayScrim != null || (dialog != null && dialog.isShowing());
+    }
+
+    private void onDismissed() {
+        mainHandler.removeCallbacks(refreshRunnable);
+        if (registered) {
+            controller.removeListener(listener);
+            registered = false;
+        }
     }
 
     private void styleWindow() {
@@ -405,7 +517,7 @@ public final class AudioOutputDialog {
     // ------------------------------------------------------------------ rebuild
 
     private void rebuild() {
-        if (dialog == null || !dialog.isShowing() || deviceList == null) {
+        if (!isShowing() || deviceList == null) {
             return;
         }
         devices.clear();
@@ -451,7 +563,7 @@ public final class AudioOutputDialog {
      * section is synced so scrolling and touches are not interrupted.
      */
     private void refreshWhileShowing() {
-        if (dialog == null || !dialog.isShowing()) {
+        if (!isShowing()) {
             return;
         }
         List<AudioOutputDevice> latest = controller.connectedOutputs();
