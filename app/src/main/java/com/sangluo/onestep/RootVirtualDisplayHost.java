@@ -223,6 +223,14 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         boolean onImageDragTouch(int sourceSlot, MotionEvent event);
         void onHostedAppExitedAfterBack(
                 int slot, LauncherApp app, Runnable afterDesktopTakeover);
+
+        /**
+         * True for the shared slot id used by 高效布局 child hosts. Such a host runs in
+         * floating mode and must not read or hide the real slot's content.
+         */
+        default boolean isLayoutHostSlot(int slot) {
+            return false;
+        }
     }
 
     private static final String TAG = "OneStep40";
@@ -233,8 +241,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private static final int ROOT_COMMAND_TIMEOUT_SECONDS = 8;
     private static final int LONG_PRESS_SWAP_MS = 450;
     private static final int DEFAULT_DISPLAY_ID = 0;
-    /** Main pane + second main + side slots, plus every floating-window slot. */
-    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2 + MAX_FLOATING_WINDOWS;
+    /** Real slots (main pane, side slots, floating windows) plus 高效布局 child hosts. */
+    private static final int MAX_WINDOWS = MAX_SIDE_WINDOWS + 2 + MAX_FLOATING_WINDOWS + 64;
     private static final int WINDOW_SURFACE_RESTING_LAYER_BASE = -10_000;
     private static final int ROOT_INPUT_BRIDGE_CONNECT_LOG_THROTTLE_MS = 2000;
     private static final int ROOT_INPUT_BRIDGE_START_THROTTLE_MS = 800;
@@ -326,6 +334,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private final RootVirtualDisplayBridgeClient rootVirtualDisplayBridgeClient =
             new RootVirtualDisplayBridgeClient();
     private final int slot;
+    /** SurfaceControl layer slot override used by 高效布局 child hosts for z-order. */
+    private int restingLayerSlotOverride = -1;
+    /** Index used for the shared slot state arrays (always the host's own slot). */
+    private final int stateSlot;
+    private final boolean layoutHostMode;
     private final boolean systemLaunchAvailable;
 
     private volatile VirtualDisplay virtualDisplay;
@@ -345,6 +358,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private int displayDensityDpi;
     /** Title-bar DPI override for this floating window; 0 follows the configured DPI. */
     private int floatingDensityOverrideDpi;
+    /** 高效布局 child hosts render at their layout window size, not the slot view size. */
+    private int fixedDisplayWidth;
+    private int fixedDisplayHeight;
+    /** App content rotation inside the fixed-shape window: 0/90/180/270. */
+    private int contentRotation = Surface.ROTATION_0;
     private int virtualNavigationBarHeightPx;
     private boolean virtualDisplayHasSystemDecorations;
     private boolean displayUsesDualMainLayout;
@@ -436,11 +454,26 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks,
                            boolean bridgePrewarmOnly, boolean floatingMode,
                            boolean restartOnLaunch) {
+        this(owner, context, slot, callbacks, bridgePrewarmOnly, floatingMode,
+                restartOnLaunch, false);
+    }
+
+    /**
+     * @param layoutChildHost true for one app inside a 高效布局 region. Such hosts are
+     *                        independent floating displays sharing no real slot; they
+     *                        never read or hide the slot's content.
+     */
+    RootVirtualDisplayHost(MainActivity owner, Context context, int slot, Callbacks callbacks,
+                           boolean bridgePrewarmOnly, boolean floatingMode,
+                           boolean restartOnLaunch, boolean layoutChildHost) {
         this.owner = owner;
         this.floatingMode = floatingMode;
         this.floatingRestartOnLaunch = restartOnLaunch;
         this.callbacks = callbacks;
         this.slot = slot;
+        this.layoutHostMode = layoutChildHost
+                || (floatingMode && callbacks.isLayoutHostSlot(slot));
+        this.stateSlot = slot;
         this.bridgePrewarmOnly = bridgePrewarmOnly;
         windowApps = callbacks.windowApps();
         windowViews = callbacks.windowViews();
@@ -548,6 +581,44 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 restoreBounds);
     }
 
+    /**
+     * Reassigns the SurfaceControl stacking slot of this layout child host. Smaller
+     * values stack higher, so the layout host can put pinned apps on top even though
+     * every app is a SurfaceView in the same window.
+     */
+    void setRestingLayerSlot(int layerSlot) {
+        int value = Math.max(0, layerSlot);
+        if (restingLayerSlotOverride == value) {
+            return;
+        }
+        restingLayerSlotOverride = value;
+        applyRestingLayerSlot();
+    }
+
+    private int restingLayerSlot() {
+        return restingLayerSlotOverride >= 0 ? restingLayerSlotOverride : slot;
+    }
+
+    private void applyRestingLayerSlot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        SurfaceControl leash = windowAnimationLeash;
+        if (leash == null || !leash.isValid()) {
+            return;
+        }
+        try {
+            SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
+            transaction.setLayer(leash,
+                    WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot());
+            transaction.apply();
+            transaction.close();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Apply layout surface layer failed: slot=" + slot
+                    + ", error=" + e.getClass().getSimpleName());
+        }
+    }
+
     public boolean ensureWindowAnimationLeash() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || !surfaceView.isAttachedToWindow()) {
@@ -579,7 +650,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             transaction.reparent(surfaceControl, leash)
                     .setAlpha(surfaceControl, 1f)
                     .setLayer(surfaceControl, 0)
-                    .setLayer(leash, WINDOW_SURFACE_RESTING_LAYER_BASE - slot)
+                    .setLayer(leash, WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot())
                     .setAlpha(leash, hostedSurfaceAlpha)
                     .setVisibility(leash, true)
                     .apply();
@@ -623,7 +694,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         transaction.setPosition(windowAnimationLeash, 0f, 0f)
                 .setScale(windowAnimationLeash, 1f, 1f)
                 .setAlpha(windowAnimationLeash, hostedSurfaceAlpha)
-                .setLayer(windowAnimationLeash, WINDOW_SURFACE_RESTING_LAYER_BASE - slot);
+                .setLayer(windowAnimationLeash, WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot());
     }
 
     public void setHostedSurfaceAlpha(float alpha) {
@@ -670,7 +741,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             if (transaction != null) {
                 transaction.setAlpha(surfaceControl, hostedSurfaceAlpha)
                         .setLayer(surfaceControl,
-                                WINDOW_SURFACE_RESTING_LAYER_BASE - slot)
+                                WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot())
                         .reparent(leash, null)
                         .apply();
                 transaction.close();
@@ -696,8 +767,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private void setLiveAppVisibleSafely(boolean visible) {
-        if (slot >= 0 && slot < windowViews.length) {
-            OneStepWindowView view = windowViews[slot];
+        if (!layoutHostMode && slot >= 0 && slot < windowViews.length) {
+            OneStepWindowView view = windowViews[stateSlot];
             if (view != null) {
                 view.setLiveAppVisible(visible);
             }
@@ -713,7 +784,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (!bridgePrewarmOnly || desktopApp == null || !isAvailable()) {
             return;
         }
-        windowApps[slot] = desktopApp;
+        windowApps[stateSlot] = desktopApp;
         pendingApp = desktopApp;
         surfaceView.setVisibility(View.VISIBLE);
         hostView.post(() -> {
@@ -757,7 +828,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (!isAvailable()) {
             return false;
         }
-        if (embeddedSlotClosing[slot]) {
+        if (embeddedSlotClosing[stateSlot]) {
             return false;
         }
         final int startEpoch = callbacks.embeddedStartEpoch();
@@ -794,8 +865,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     + ", component=" + app.componentName.flattenToShortString());
         }
 
-        Intent routedLaunchIntent = callbacks.consumeRoutedLaunchIntent(
-                slot, app.packageName);
+        Intent routedLaunchIntent = layoutHostMode ? null
+                : callbacks.consumeRoutedLaunchIntent(slot, app.packageName);
         boolean reusingHostedApp = routedLaunchIntent == null
                 && !forceLaunch
                 && matchesLaunchRequest(app);
@@ -834,7 +905,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                                            Intent routedLaunchIntent,
                                            int startEpoch,
                                            boolean reusingHostedApp) {
-        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[slot]
+        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]
                 || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
             unavailableReason = "启动已取消";
             return false;
@@ -1108,11 +1179,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             int generation, LauncherApp app,
             int startEpoch, int targetDisplayId) {
         LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
-                ? windowApps[slot] : null;
+                ? windowApps[stateSlot] : null;
         return generation == routedLaunchGeneration
                 && targetDisplayId == displayId
                 && shouldRunEmbeddedStart(startEpoch)
-                && !embeddedSlotClosing[slot]
+                && !embeddedSlotClosing[stateSlot]
                 && currentApp != null
                 && currentApp.isSameInstance(app);
     }
@@ -1142,10 +1213,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     }
                     hostedTaskValidationInFlight = false;
                     LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
-                            ? windowApps[slot] : null;
+                            ? windowApps[stateSlot] : null;
                     if (!scanSucceeded || targetDisplayId != displayId
                             || !shouldRunEmbeddedStart(startEpoch)
-                            || embeddedSlotClosing[slot]
+                            || embeddedSlotClosing[stateSlot]
                             || currentApp == null
                             || !currentApp.isSameInstance(app)
                             || !TextUtils.equals(launchRequestedPackage, targetPackage)
@@ -1376,7 +1447,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     @Override
     public void refreshContainerSize(boolean forceVirtualDisplayResize) {
-        if (embeddedSlotClosing[slot]) {
+        if (embeddedSlotClosing[stateSlot]) {
             return;
         }
         int viewWidth = surfaceView.getWidth();
@@ -1413,7 +1484,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      */
     public void sendBackFromFloatingBall(
             java.util.function.Consumer<Boolean> completion) {
-        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         int targetDisplayId = displayId;
         int targetTaskId = hostedTaskId;
         if (app == null || app.isHomeEntry() || targetDisplayId <= DEFAULT_DISPLAY_ID
@@ -1434,9 +1505,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                         : -1;
                 mainHandler.post(() -> {
                     if (slot < 0 || slot >= MAX_WINDOWS || displayId != targetDisplayId
-                            || !isMainDisplaySlot(slot) || embeddedSlotClosing[slot]
-                            || windowApps[slot] == null
-                            || !app.isSameInstance(windowApps[slot])) {
+                            || !isMainDisplaySlot(slot) || embeddedSlotClosing[stateSlot]
+                            || windowApps[stateSlot] == null
+                            || !app.isSameInstance(windowApps[stateSlot])) {
                         if (completion != null) completion.accept(false);
                         return;
                     }
@@ -1462,7 +1533,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (displayId <= DEFAULT_DISPLAY_ID) {
             return;
         }
-        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         int targetDisplayId = displayId;
         int targetTaskId = hostedTaskId;
         int generation = ++backExitCheckGeneration;
@@ -1554,19 +1625,19 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                                            int targetDisplayId, int generation) {
         if (generation != backExitCheckGeneration || targetDisplayId != displayId
                 || slot < 0 || slot >= MAX_WINDOWS || !isMainDisplaySlot(slot)
-                || embeddedSlotClosing[slot]) {
+                || embeddedSlotClosing[stateSlot]) {
             return false;
         }
-        LauncherApp currentApp = windowApps[slot];
+        LauncherApp currentApp = windowApps[stateSlot];
         return currentApp != null && expectedApp.isSameInstance(currentApp);
     }
 
     void checkHostedTaskAfterSystemTaskChange() {
         if (displayId <= DEFAULT_DISPLAY_ID || !isMainDisplaySlot(slot)
-                || embeddedSlotClosing[slot]) {
+                || embeddedSlotClosing[stateSlot]) {
             return;
         }
-        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp app = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         if (app == null || app.isHomeEntry() || isHostedSurfaceRevealPending(app)) {
             return;
         }
@@ -1612,10 +1683,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private boolean isCurrentSystemResumeExitCheck(
             LauncherApp expectedApp, int targetDisplayId) {
         if (targetDisplayId != displayId || !isMainDisplaySlot(slot)
-                || embeddedSlotClosing[slot]) {
+                || embeddedSlotClosing[stateSlot]) {
             return false;
         }
-        LauncherApp currentApp = windowApps[slot];
+        LauncherApp currentApp = windowApps[stateSlot];
         return currentApp != null && expectedApp.isSameInstance(currentApp);
     }
 
@@ -1624,17 +1695,17 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 || slot < 0 || slot >= MAX_WINDOWS) {
             return false;
         }
-        LauncherApp currentApp = windowApps[slot];
+        LauncherApp currentApp = windowApps[stateSlot];
         return currentApp != null && app.isSameInstance(currentApp);
     }
 
     boolean onHostedTaskMovedToFront(
             LauncherApp expectedApp, int taskId, String topPackageName) {
         if (expectedApp == null || taskId <= 0 || displayId <= DEFAULT_DISPLAY_ID
-                || slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]) {
+                || slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[stateSlot]) {
             return false;
         }
-        LauncherApp currentApp = windowApps[slot];
+        LauncherApp currentApp = windowApps[stateSlot];
         if (currentApp == null || !expectedApp.isSameInstance(currentApp)) {
             return false;
         }
@@ -1723,10 +1794,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                         ? findVisibleHostedTaskId(stackList.output, targetDisplayId, app) : -1;
                 mainHandler.post(() -> {
                     LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
-                            ? windowApps[slot] : null;
+                            ? windowApps[stateSlot] : null;
                     boolean current = targetDisplayId == displayId && currentApp != null
                             && targetInstanceKey.equals(currentApp.instanceKey())
-                            && !embeddedSlotClosing[slot];
+                            && !embeddedSlotClosing[stateSlot];
                     if (current && resolvedTaskId > 0) {
                         hostedTaskId = resolvedTaskId;
                         launchRequestedPackage = app.packageName;
@@ -1756,7 +1827,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             hostedSurfaceRevealCallbackInstanceKey = app.instanceKey();
             return;
         }
-        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         if (currentApp != null && app != null && app.isSameInstance(currentApp)) {
             hostedSurfaceRevealedCallback = callback;
             hostedSurfaceRevealCallbackInstanceKey = app.instanceKey();
@@ -1770,7 +1841,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void concealHostedSurfaceForDesktopTakeover(LauncherApp app) {
-        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         if (app == null || currentApp == null || !app.isSameInstance(currentApp)) {
             return;
         }
@@ -1898,7 +1969,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        if (embeddedSlotClosing[slot]) {
+        if (embeddedSlotClosing[stateSlot]) {
             return;
         }
         int viewWidth = surfaceView.getWidth();
@@ -1908,7 +1979,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
         LauncherApp appToStart = pendingApp;
         if (appToStart == null && slot >= 0 && slot < MAX_WINDOWS) {
-            appToStart = windowApps[slot];
+            appToStart = windowApps[stateSlot];
         }
         if (appToStart == null && !hasVirtualDisplay()) {
             return;
@@ -2094,11 +2165,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     boolean launchImageShareActivity(LauncherApp app, Intent shareIntent) {
         if (app == null || shareIntent == null
                 || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()
-                || embeddedSlotClosing[slot]) {
+                || embeddedSlotClosing[stateSlot]) {
             return false;
         }
         LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
-                ? windowApps[slot] : null;
+                ? windowApps[stateSlot] : null;
         if (currentApp == null || !currentApp.isSameInstance(app)) {
             return false;
         }
@@ -2141,10 +2212,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             int generation, int targetDisplayId, LauncherApp expectedApp,
             String initialActivityName) {
         if (generation != imageShareReadinessGeneration
-                || targetDisplayId != displayId || embeddedSlotClosing[slot]
+                || targetDisplayId != displayId || embeddedSlotClosing[stateSlot]
                 || slot < 0 || slot >= MAX_WINDOWS
-                || windowApps[slot] == null
-                || !windowApps[slot].isSameInstance(expectedApp)) {
+                || windowApps[stateSlot] == null
+                || !windowApps[stateSlot].isSameInstance(expectedApp)) {
             return;
         }
         try {
@@ -2168,9 +2239,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 mainHandler.post(() -> {
                     if (generation != imageShareReadinessGeneration
                             || targetDisplayId != displayId
-                            || embeddedSlotClosing[slot]
-                            || windowApps[slot] == null
-                            || !windowApps[slot].isSameInstance(expectedApp)) {
+                            || embeddedSlotClosing[stateSlot]
+                            || windowApps[stateSlot] == null
+                            || !windowApps[stateSlot].isSameInstance(expectedApp)) {
                         return;
                     }
                     imageShareReadinessGeneration++;
@@ -2275,6 +2346,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             touchCoordinateTransform.setValues(new float[] {
                     0f, scaleY, 0f,
                     -scaleX, 0f, Math.max(0f, touchTargetDisplayWidth - 0.001f),
+                    0f, 0f, 1f
+            });
+        } else if (touchTargetDisplayRotation == Surface.ROTATION_180) {
+            touchCoordinateTransform.setValues(new float[] {
+                    -scaleX, 0f, Math.max(0f, touchTargetDisplayWidth - 0.001f),
+                    0f, -scaleY, Math.max(0f, touchTargetDisplayHeight - 0.001f),
                     0f, 0f, 1f
             });
         } else if (touchTargetDisplayRotation == Surface.ROTATION_270) {
@@ -2597,7 +2674,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void onPhysicalLandscapeRotationChanged(int targetRotation) {
-        if (!DeviceOrientationMapper.isLandscapeRotation(targetRotation)
+        if (floatingMode
+                || !DeviceOrientationMapper.isLandscapeRotation(targetRotation)
                 || displayId <= DEFAULT_DISPLAY_ID
                 || callbacks.isWindowFrameAnimationRunning()
                 || callbacks.mainSlotSwitchPendingSlot() >= 0) {
@@ -2612,6 +2690,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void onHostedDisplayRotationChanged() {
+        if (floatingMode) {
+            return;
+        }
         int currentRotation = getTargetDisplayRotation();
         if (DeviceOrientationMapper.isLandscapeRotation(currentRotation)) {
             int latestRotation = getLatestPhysicalLandscapeRotation();
@@ -2627,6 +2708,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void onWindowSwitchSettledForSensorRotation() {
+        if (floatingMode) {
+            return;
+        }
         int latestRotation = getLatestPhysicalLandscapeRotation();
         if (latestRotation < 0
                 || !DeviceOrientationMapper.isLandscapeRotation(
@@ -2638,7 +2722,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     public void requestSensorLandscapeRotationAsync(int targetRotation, String reason) {
-        if (displayId <= DEFAULT_DISPLAY_ID
+        if (floatingMode
+                || displayId <= DEFAULT_DISPLAY_ID
                 || !hasVirtualDisplay()) {
             return;
         }
@@ -2704,6 +2789,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void stopSensorLandscapeRotationAsync(String reason) {
+        if (floatingMode) {
+            // Floating displays stay pinned to their window orientation; there is no
+            // sensor rotation lock to restore to content-driven auto rotation.
+            return;
+        }
         boolean rotationMayBeLocked = sensorLandscapeRotationApplied
                 || requestedSensorLandscapeRotation >= 0;
         sensorLandscapeRotationGeneration++;
@@ -2951,7 +3041,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         final int targetDisplayId = displayId;
         VirtualDisplayImePolicyReadinessPolicy.Decision readiness =
                 VirtualDisplayImePolicyReadinessPolicy.evaluate(
-                        targetDisplayId, hasVirtualDisplay(), embeddedSlotClosing[slot],
+                        targetDisplayId, hasVirtualDisplay(), embeddedSlotClosing[stateSlot],
                         SystemClock.uptimeMillis(), readyDeadlineUptimeMs);
         if (readiness == VirtualDisplayImePolicyReadinessPolicy.Decision.RETRY) {
             if (readinessAttempt == 0) {
@@ -2968,7 +3058,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             Log.w(TAG, "Virtual display was not ready for IME policy: slot=" + slot
                     + ", display=" + targetDisplayId
                     + ", attempts=" + readinessAttempt
-                    + ", closing=" + embeddedSlotClosing[slot]
+                    + ", closing=" + embeddedSlotClosing[stateSlot]
                     + ", reason=" + reason);
             mainHandler.post(onRejected);
             return;
@@ -3163,6 +3253,50 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 && output.contains("fixed=0") && output.contains("rotation=0");
     }
 
+    /**
+     * Pins a floating display to a rotation while ignoring the hosted app's orientation
+     * request. The Surface a floating window composes into has a fixed shape, so letting
+     * the display rotate itself would paint the app sideways inside that surface.
+     */
+    private boolean applyFixedDisplayRotation(int targetDisplayId, int targetRotation,
+                                              String description) {
+        long startedAt = SystemClock.uptimeMillis();
+        String bridgeToken = getRootInputBridgeToken();
+        boolean applied = rootInputBridgeClient.setDisplayFixedRotation(
+                bridgeToken, targetDisplayId, targetRotation);
+        if (!applied) {
+            ensureRootInputBridgeStarted(false, true);
+            applied = rootInputBridgeClient.setDisplayFixedRotation(
+                    getRootInputBridgeToken(), targetDisplayId, targetRotation);
+        }
+        if (applied) {
+            Log.i(TAG, "Fixed display orientation Binder ok("
+                    + (SystemClock.uptimeMillis() - startedAt) + "ms): " + description);
+            return true;
+        }
+        String command = "cmd window set-ignore-orientation-request -d " + targetDisplayId
+                + " true >/dev/null 2>&1; ignore_status=$?; "
+                + "wm fixed-to-user-rotation -d " + targetDisplayId
+                + " disabled >/dev/null 2>&1; fixed_status=$?; "
+                + "if [ \"$fixed_status\" -ne 0 ]; then "
+                + "wm set-fix-to-user-rotation -d " + targetDisplayId
+                + " disabled >/dev/null 2>&1; fixed_status=$?; fi; "
+                + "wm user-rotation -d " + targetDisplayId
+                + " lock " + targetRotation
+                + " >/dev/null 2>&1; rotation_status=$?; "
+                + "if [ \"$rotation_status\" -ne 0 ]; then "
+                + "wm set-user-rotation lock " + targetRotation
+                + " -d " + targetDisplayId
+                + " >/dev/null 2>&1; rotation_status=$?; fi; "
+                + "echo __ONESTEP_FIXED_ROTATION ignore=$ignore_status"
+                + " fixed=$fixed_status rotation=$rotation_status";
+        ShellCommandResult result = runPrivilegedCommand(
+                command, description + " shell fallback", true);
+        String output = result.output == null ? "" : result.output;
+        return result.exitCode == 0 && output.contains("ignore=0")
+                && output.contains("fixed=0") && output.contains("rotation=0");
+    }
+
     private boolean applySensorLandscapeDisplayRotation(int targetDisplayId,
                                                         int targetRotation,
                                                         String description) {
@@ -3209,8 +3343,22 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 if (displayId != targetDisplayId) {
                     return;
                 }
-                if (!applyContentDrivenDisplayRotation(targetDisplayId,
-                        reason + " on display " + targetDisplayId)) {
+                boolean applied;
+                if (floatingMode) {
+                    // Keep the display aligned with the fixed-shape window surface,
+                    // applying the requested in-window content rotation.
+                    applied = applyFixedDisplayRotation(targetDisplayId,
+                            contentRotation,
+                            reason + " on floating display " + targetDisplayId);
+                    if (!applied) {
+                        Log.w(TAG, "Fixed floating display orientation unavailable for display "
+                                + targetDisplayId);
+                    }
+                    return;
+                }
+                applied = applyContentDrivenDisplayRotation(targetDisplayId,
+                        reason + " on display " + targetDisplayId);
+                if (!applied) {
                     Log.w(TAG, "Content-driven rotation unavailable for display "
                             + targetDisplayId);
                 }
@@ -3239,7 +3387,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return displayId > DEFAULT_DISPLAY_ID
                 && slot >= 0
                 && slot < MAX_WINDOWS
-                && windowApps[slot] != null
+                && windowApps[stateSlot] != null
                 && callbacks.isWindowSlotEnabled(slot)
                 && isAvailable()
                 && !callbacks.suppressEmbeddedStarts();
@@ -3248,7 +3396,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private void resolveHostedTask(String reason, int token) {
         final int targetDisplayId = displayId;
         final LauncherApp targetApp = slot >= 0 && slot < MAX_WINDOWS
-                ? windowApps[slot] : null;
+                ? windowApps[stateSlot] : null;
         if (!canResolveHostedTask() || hostedTaskId > 0 || taskResolutionInFlight) {
             return;
         }
@@ -3340,10 +3488,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private void revealHostedSurfaceIfCurrent(LauncherApp app, int targetDisplayId) {
         if (app == null || !isHostedSurfaceRevealPending(app)
                 || targetDisplayId != displayId || hostedTaskId <= 0
-                || embeddedSlotClosing[slot]) {
+                || embeddedSlotClosing[stateSlot]) {
             return;
         }
-        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         if (currentApp == null || !app.isSameInstance(currentApp)) {
             return;
         }
@@ -3743,9 +3891,65 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         lastViewHeight = viewHeight;
     }
 
+    /** Pins the virtual-display resolution of a 高效布局 child window. */
+    void setFixedDisplaySize(int width, int height) {
+        fixedDisplayWidth = Math.max(0, width);
+        fixedDisplayHeight = Math.max(0, height);
+    }
+
+    /**
+     * Rotates the hosted app content inside the unchanged window frame. The virtual
+     * display keeps its base size (the window/SurfaceView size) and only its display
+     * rotation changes, so 0/1/2/3 cycle the content through four directions.
+     */
+    public void setContentRotation(int rotation) {
+        int normalized = ((rotation % 4) + 4) % 4;
+        if (contentRotation == normalized) {
+            return;
+        }
+        contentRotation = normalized;
+        if (displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
+            return;
+        }
+        final int targetDisplayId = displayId;
+        final int targetRotation = normalized;
+        try {
+            rootExecutor.execute(() -> {
+                if (displayId != targetDisplayId || !hasVirtualDisplay()) {
+                    return;
+                }
+                if (!applyFixedDisplayRotation(targetDisplayId, targetRotation,
+                        "content rotation on floating display " + targetDisplayId)) {
+                    Log.w(TAG, "Content rotation unavailable for display "
+                            + targetDisplayId);
+                }
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Queue content rotation failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Current app content rotation (0..3). */
+    public int getContentRotation() {
+        return contentRotation;
+    }
+
+    private VirtualDisplaySpec fixedDisplaySpec() {
+        if (fixedDisplayWidth <= 0 || fixedDisplayHeight <= 0) {
+            return null;
+        }
+        return new VirtualDisplaySpec(fixedDisplayWidth, fixedDisplayHeight,
+                calculateFloatingDensityDpi());
+    }
+
     private VirtualDisplaySpec makeVirtualDisplaySpec() {
         if (!floatingMode) {
             return makeHostDisplaySpec();
+        }
+        VirtualDisplaySpec fixed = fixedDisplaySpec();
+        if (fixed != null) {
+            return fixed;
         }
         if (displayWidth > 0 && displayHeight > 0 && displayDensityDpi > 0) {
             return new VirtualDisplaySpec(displayWidth, displayHeight, displayDensityDpi);
@@ -3756,6 +3960,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private VirtualDisplaySpec makeTargetVirtualDisplaySpec() {
         if (!floatingMode) {
             return makeHostDisplaySpec();
+        }
+        VirtualDisplaySpec fixed = fixedDisplaySpec();
+        if (fixed != null) {
+            return fixed;
         }
         return applyMainPaneAspectCorrection(
                 makeVirtualDisplaySpecForRect(resolveReferenceRectForSlot()));
@@ -3802,7 +4010,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private Rect resolveOwnAspectRect() {
-        if ((!floatingMode && !callbacks.isMainPaneSlot(slot)) || embeddedSlotClosing[slot]) {
+        if ((!floatingMode && !callbacks.isMainPaneSlot(slot)) || embeddedSlotClosing[stateSlot]) {
             return null;
         }
         int viewWidth = surfaceView.getWidth();
@@ -3822,6 +4030,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (baseSpec == null || !floatingMode) {
             // Slot displays are pinned to the host display resolution; their frames keep the
             // same aspect ratio, so no per-slot aspect correction is needed or allowed.
+            return baseSpec;
+        }
+        if (fixedDisplayWidth > 0 && fixedDisplayHeight > 0) {
+            // 高效布局 child windows keep the exact resolution of their saved/layout rect
+            // (including after temporary maximize cancel); never re-derive it from view
+            // rounding or the window would drift from the layout configuration.
             return baseSpec;
         }
         Rect ownRect = resolveOwnAspectRect();
@@ -3969,6 +4183,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 + ", old=" + oldWidth + "x" + oldHeight
                 + ", new=" + displayWidth + "x" + displayHeight
                 + ", densityDpi=" + displayDensityDpi);
+        if (floatingMode) {
+            // A resize can leave the display rotated by the app's orientation request;
+            // pin it back so the new window shape shows upright content.
+            configureNativeDisplayOrientationAsync(displayId,
+                    "resize floating display");
+        }
         return true;
     }
 
@@ -4203,7 +4423,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     private String getHostedPackageName() {
-        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[slot] : null;
+        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
         if (currentApp != null) {
             return currentApp.packageName;
         }
@@ -4381,9 +4601,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     private void showRootAuthorizationHintIfContentUnavailable() {
         mainHandler.post(() -> {
+            if (layoutHostMode) {
+                return;
+            }
             boolean contentUnavailable = !callbacks.isActivityDestroyed()
                     && slot >= 0 && slot < MAX_WINDOWS
-                    && windowApps[slot] != null
+                    && windowApps[stateSlot] != null
                     && callbacks.isWindowSlotEnabled(slot)
                     && !callbacks.suppressEmbeddedStarts()
                     && hostedTaskId <= 0
@@ -4401,8 +4624,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         boolean active = slot == callbacks.activeMainSlot()
                 && displayId > DEFAULT_DISPLAY_ID
                 && slot >= 0 && slot < MAX_WINDOWS
-                && windowApps[slot] != null;
-        String packageName = active ? windowApps[slot].packageName : "";
+                && windowApps[stateSlot] != null;
+        String packageName = active ? windowApps[stateSlot].packageName : "";
         sensorPolicyExecutor.execute(() -> rootVirtualDisplayBridgeClient.updateLaunchSource(
                 getRootInputBridgeToken(), active ? displayId : DEFAULT_DISPLAY_ID,
                 packageName, active));

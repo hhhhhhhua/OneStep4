@@ -50,6 +50,11 @@ public final class VirtualDisplayContent implements VirtualWindowContent {
     }
 
     @Override
+    public void setContentRotation(int rotation) {
+        host.setContentRotation(rotation);
+    }
+
+    @Override
     public void onBoundsChanged() {
         host.refreshContainerSize(true);
     }

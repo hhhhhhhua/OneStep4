@@ -3,12 +3,14 @@ package com.sangluo.onestep.ui.virtualwindow;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
@@ -20,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.VirtualDisplayDensityPolicy;
@@ -112,6 +115,29 @@ public final class VirtualWindowController {
             return 0;
         }
 
+        /** Screen origin of {@link #areaWidth()}/{@link #areaHeight()}. */
+        default int areaLeft() {
+            return 0;
+        }
+
+        default int areaTop() {
+            return 0;
+        }
+
+        /** Persisted window state for one app; the 高效布局 editor redirects this. */
+        default VirtualWindowState loadWindowState(String packageKey) {
+            OneStepSettingsStore store = settingsStore();
+            return store == null ? null
+                    : store.loadVirtualWindowState(displayKey(), packageKey);
+        }
+
+        default void saveWindowState(String packageKey, VirtualWindowState state) {
+            OneStepSettingsStore store = settingsStore();
+            if (store != null) {
+                store.saveVirtualWindowState(displayKey(), packageKey, state);
+            }
+        }
+
         /** The content backend could not be created; the caller may fall back. */
         void onOpenFailed(String packageName, String reason);
 
@@ -141,6 +167,7 @@ public final class VirtualWindowController {
     private FrameLayout chromeView;
     private WindowManager.LayoutParams chromeParams;
     private boolean chromeAttached;
+    /** Small always-visible 「横竖屏」 pill used by the 高效布局 editor windows. */
     private boolean handleSamplePending;
     /** Arc shown outside the corner being dragged, in its own non-touchable window. */
     private VirtualWindowCornerArcView cornerArcView;
@@ -155,6 +182,10 @@ public final class VirtualWindowController {
     private String packageName = "";
     private VirtualWindowState state;
     private int boundsRetryCount;
+    /** True while the window belongs to the 高效布局 editor canvas. */
+    private boolean layoutMode;
+    private VirtualWindowState layoutWindowState;
+    private Runnable layoutSaveCallback;
 
     public VirtualWindowController(Host host, ContentFactory contentFactory) {
         this.host = host;
@@ -167,6 +198,68 @@ public final class VirtualWindowController {
 
     public String currentPackage() {
         return packageName;
+    }
+
+    /** Marks this window as part of the 高效布局 editor: app content only, no chrome. */
+    public void setLayoutMode(boolean layoutMode) {
+        this.layoutMode = layoutMode;
+    }
+
+    /**
+     * The persisted configuration loaded for the layout being edited. It wins over the
+     * independent floating-window state so layouts stay isolated from it.
+     */
+    public void setLayoutWindowState(VirtualWindowState state) {
+        layoutWindowState = state;
+    }
+
+    public VirtualWindowState currentState() {
+        return state;
+    }
+
+    /** Called after a geometry/DPI change so the editor can persist the configuration. */
+    public void setLayoutSaveCallback(Runnable callback) {
+        layoutSaveCallback = callback;
+    }
+
+    /**
+     * Positions and sizes the window from layout design pixels. Used when the layout is
+     * opened in a slot, where the layout rectangle (not the floating-window geometry)
+     * decides the frame.
+     */
+    public void applyLayoutBounds(int left, int top, int width, int height,
+                                  int areaWidth, int areaHeight) {
+        if (state == null || windowView == null || areaWidth <= 0 || areaHeight <= 0) {
+            return;
+        }
+        state.maximized = false;
+        state.minimized = false;
+        state.aspectIndex = VirtualWindowState.ASPECT_FREE;
+        state.landscape = width >= height;
+        state.setBoundsRatios(left / (float) areaWidth, top / (float) areaHeight,
+                width / (float) areaWidth, height / (float) areaHeight);
+        applyBounds();
+    }
+
+    /** Replaces the live state (rebuilt for another resolution) and re-fits the window. */
+    public void replaceState(VirtualWindowState newState) {
+        if (newState == null || windowView == null) {
+            return;
+        }
+        state = newState;
+        windowView.setAspectLabel(state.aspectLabel());
+        windowView.setMinimized(false);
+        windowView.setMaximized(state.maximized);
+        VirtualWindowContent backend = content;
+        if (backend != null) {
+            backend.setDensityDpi(state.densityDpi);
+            backend.setContentRotation(VirtualWindowState.normalizeRotation(
+                    state.contentRotation));
+        }
+        applyBounds();
+        if (layoutSaveCallback != null) {
+            layoutSaveCallback.run();
+        }
     }
 
     public boolean isMinimized() {
@@ -434,6 +527,7 @@ public final class VirtualWindowController {
         }
 
         VirtualWindowView view = new VirtualWindowView(host.context(), viewCallbacks);
+        view.setMinimalChrome(layoutMode);
         view.setAppIcon(target.icon);
         view.setAppTitle(TextUtils.isEmpty(target.label) ? packageName : target.label);
 
@@ -441,11 +535,14 @@ public final class VirtualWindowController {
         this.content = backend;
         this.app = target;
         this.packageName = packageName;
-        this.state = loadState(packageName);
+        this.state = layoutWindowState != null
+                ? layoutWindowState.copy() : loadState(packageName);
         this.boundsRetryCount = 0;
         if (state.densityDpi > 0) {
             backend.setDensityDpi(state.densityDpi);
         }
+        backend.setContentRotation(VirtualWindowState.normalizeRotation(
+                state.contentRotation));
 
         view.setAspectLabel(state.aspectLabel());
         view.setMinimized(false);
@@ -616,7 +713,18 @@ public final class VirtualWindowController {
      * would cancel it).
      */
     private void raise() {
-        host.onWindowFocused();
+        raise(true);
+    }
+
+    /** Re-stacks the window above the other layout/editor windows without focus change. */
+    public void bringToFront() {
+        raise(false);
+    }
+
+    private void raise(boolean notifyFocus) {
+        if (notifyFocus) {
+            host.onWindowFocused();
+        }
         if (windowView == null || windowParams == null || !windowAttached
                 || host.isTopFloatingWindow()) {
             return;
@@ -673,8 +781,8 @@ public final class VirtualWindowController {
     private void attachWindow(VirtualWindowView view, VirtualWindowBounds bounds) {
         WindowManager manager = host.windowManager();
         WindowManager.LayoutParams params = createWindowParams();
-        params.x = bounds.left;
-        params.y = bounds.top;
+        params.x = host.areaLeft() + bounds.left;
+        params.y = host.areaTop() + bounds.top;
         params.width = bounds.width();
         params.height = bounds.height();
         try {
@@ -744,8 +852,9 @@ public final class VirtualWindowController {
             height += host.dp(VirtualWindowView.TOOLBAR_GAP_DP)
                     + view.toolbarHeightPx(barWidth);
         }
-        int x = toolbar ? bounds.left : bounds.left + (bounds.width() - handleWidth) / 2;
-        int y = bounds.top;
+        int x = (toolbar ? bounds.left : bounds.left + (bounds.width() - handleWidth) / 2)
+                + host.areaLeft();
+        int y = bounds.top + host.areaTop();
         applyHandleWidth(view, handleWidth);
         if (chromeView == null) {
             chromeView = buildChromeView(view, handleWidth);
@@ -916,7 +1025,7 @@ public final class VirtualWindowController {
         if (surfaceControl == null || !surfaceControl.isValid()) {
             return;
         }
-        float radius = current.maximized ? 0f
+        float radius = current.maximized || layoutMode ? 0f
                 : host.dp(VirtualWindowView.CARD_RADIUS_DP);
         if (surfaceControl == roundedContentSurface && radius == roundedContentRadius) {
             return;
@@ -1031,8 +1140,8 @@ public final class VirtualWindowController {
         cy = topCorner ? bounds.top + windowRadius : bounds.bottom - windowRadius;
         float localX = leftCorner ? size - pad - halfStroke : pad + halfStroke;
         float localY = topCorner ? size - pad - halfStroke : pad + halfStroke;
-        int x = Math.round(cx - localX);
-        int y = Math.round(cy - localY);
+        int x = Math.round(cx - localX) + host.areaLeft();
+        int y = Math.round(cy - localY) + host.areaTop();
         int dimension = Math.round(size);
         if (cornerArcView == null) {
             cornerArcView = new VirtualWindowCornerArcView(host.context());
@@ -1181,9 +1290,11 @@ public final class VirtualWindowController {
         if (state.maximized) {
             // Maximised keeps the locked aspect: the window grows until at least one pair
             // of edges is flush with the screen and centres itself in the leftover space.
+            float maximizeAspect = layoutMode ? 0f
+                    : VirtualWindowGeometryPolicy.aspectRatio(
+                            state.aspectIndex, state.landscape);
             return VirtualWindowGeometryPolicy.maximize(areaW, areaH, 0,
-                    VirtualWindowGeometryPolicy.aspectRatio(
-                            state.aspectIndex, state.landscape));
+                    maximizeAspect);
         }
         int left = Math.round(state.xRatio * areaW);
         int top = Math.round(state.yRatio * areaH);
@@ -1237,11 +1348,13 @@ public final class VirtualWindowController {
             attachWindow(view, bounds);
         } else {
             WindowManager.LayoutParams params = windowParams;
-            if (params != null && (params.x != bounds.left || params.y != bounds.top
+            int targetX = host.areaLeft() + bounds.left;
+            int targetY = host.areaTop() + bounds.top;
+            if (params != null && (params.x != targetX || params.y != targetY
                     || params.width != bounds.width()
                     || params.height != bounds.height())) {
-                params.x = bounds.left;
-                params.y = bounds.top;
+                params.x = targetX;
+                params.y = targetY;
                 params.width = bounds.width();
                 params.height = bounds.height();
                 try {
@@ -1322,13 +1435,21 @@ public final class VirtualWindowController {
     }
 
     private VirtualWindowState loadState(String packageName) {
-        OneStepSettingsStore store = host.settingsStore();
-        VirtualWindowState loaded = store == null ? null
-                : store.loadVirtualWindowState(host.displayKey(), packageName);
+        VirtualWindowState loaded = host.loadWindowState(packageName);
+        return prepareLoadedState(loaded, areaWidth(), areaHeight(),
+                host.floatingWindowIndex());
+    }
+
+    /**
+     * Fills a raw persisted state for this display: defaults for new windows, cascade
+     * position, and minimised windows reopened restored. Static so the 高效布局 editor
+     * can rebuild a configuration for another resolution from the same rules.
+     */
+    public static VirtualWindowState prepareLoadedState(VirtualWindowState rawState,
+                                                        int areaW, int areaH, int index) {
+        VirtualWindowState loaded = rawState == null ? null : rawState.copy();
         if (loaded == null) {
             loaded = new VirtualWindowState();
-            int areaW = areaWidth();
-            int areaH = areaHeight();
             // New windows open locked to 16:9 in portrait, 625 wide: 625 x 1111.
             loaded.landscape = false;
             loaded.aspectIndex = VirtualWindowState.ASPECT_16_9;
@@ -1343,7 +1464,7 @@ public final class VirtualWindowController {
             }
             // Cascade by window index so several windows opened one after another stay
             // individually reachable instead of landing on the exact same rect.
-            float shift = CASCADE_OFFSET_RATIO * Math.max(0, host.floatingWindowIndex());
+            float shift = CASCADE_OFFSET_RATIO * Math.max(0, index);
             loaded.xRatio = Math.min(
                     OneStepSettings.VIRTUAL_WINDOW_DEFAULT_X_RATIO + shift,
                     1f - loaded.widthRatio);
@@ -1367,8 +1488,6 @@ public final class VirtualWindowController {
         }
         // A free window follows its actual shape, so the side minimums (and the
         // orientation toggle) match what is on screen.
-        int areaW = areaWidth();
-        int areaH = areaHeight();
         if (loaded.aspectIndex == VirtualWindowState.ASPECT_FREE && areaW > 0 && areaH > 0) {
             loaded.landscape = Math.round(loaded.widthRatio * areaW)
                     >= Math.round(loaded.heightRatio * areaH);
@@ -1377,11 +1496,13 @@ public final class VirtualWindowController {
     }
 
     private void saveState() {
-        OneStepSettingsStore store = host.settingsStore();
-        if (store == null || state == null || TextUtils.isEmpty(packageName)) {
+        if (state == null || TextUtils.isEmpty(packageName)) {
             return;
         }
-        store.saveVirtualWindowState(host.displayKey(), packageName, state);
+        host.saveWindowState(packageName, state);
+        if (layoutSaveCallback != null) {
+            layoutSaveCallback.run();
+        }
     }
 
     // ------------------------------------------------------------ callbacks
@@ -1433,11 +1554,14 @@ public final class VirtualWindowController {
                     if (areaW <= 0 || areaH <= 0) {
                         return;
                     }
-                    float aspect = VirtualWindowGeometryPolicy.aspectRatio(
-                            state.aspectIndex, state.landscape);
+                    float aspect = layoutMode ? 0f
+                            : VirtualWindowGeometryPolicy.aspectRatio(
+                                    state.aspectIndex, state.landscape);
+                    int minWidth = layoutMode ? 1 : minWidthPx();
+                    int minHeight = layoutMode ? 1 : minHeightPx();
                     VirtualWindowBounds resized = VirtualWindowGeometryPolicy.resizeBy(
                             handle, currentBounds(), Math.round(dx), Math.round(dy), aspect,
-                            areaW, areaH, minWidthPx(), minHeightPx());
+                            areaW, areaH, minWidth, minHeight);
                     state.maximized = false;
                     windowView.setMaximized(false);
                     writeRatios(resized, areaW, areaH);
@@ -1506,6 +1630,21 @@ public final class VirtualWindowController {
                         applyBounds();
                     }
                     saveState();
+                }
+
+                @Override
+                public void onContentRotateClicked() {
+                    if (state == null) {
+                        return;
+                    }
+                    state.contentRotation = (VirtualWindowState.normalizeRotation(
+                            state.contentRotation) + 1) & 3;
+                    VirtualWindowContent backend = content;
+                    if (backend != null) {
+                        backend.setContentRotation(state.contentRotation);
+                    }
+                    saveState();
+                    host.onWindowStateChanged();
                 }
 
                 @Override
@@ -1642,8 +1781,8 @@ public final class VirtualWindowController {
         if (areaW <= 0 || areaH <= 0) {
             return;
         }
-        int minW = Math.min(minWidthPx(), areaW);
-        int minH = Math.min(minHeightPx(), areaH);
+        int minW = Math.min(layoutMode ? 1 : minWidthPx(), areaW);
+        int minH = Math.min(layoutMode ? 1 : minHeightPx(), areaH);
         int width = Math.max(minW, Math.min(areaW, widthPx));
         int height = Math.max(minH, Math.min(areaH, heightPx));
         VirtualWindowBounds current = currentBounds();

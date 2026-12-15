@@ -125,6 +125,28 @@ public class FloatingBallLayoutPolicyTest {
     }
 
     @Test
+    public void efficientLayoutControlSitsDirectlyAboveBackgroundControl() {
+        float switchCenterX = 200f;
+        float switchCenterY = 300f;
+        float itemRadius = 20f;
+
+        assertEquals(FloatingBallLayoutPolicy.backgroundCenterX(
+                        switchCenterX, itemRadius),
+                FloatingBallLayoutPolicy.efficientLayoutCenterX(
+                        switchCenterX, itemRadius), DELTA);
+        assertEquals(switchCenterY - itemRadius
+                        * FloatingBallLayoutPolicy.EFFICIENT_LAYOUT_OFFSET_ITEM_RADII,
+                FloatingBallLayoutPolicy.efficientLayoutCenterY(
+                        switchCenterY, itemRadius, 800f), DELTA);
+        assertEquals(itemRadius * (FloatingBallLayoutPolicy.EFFICIENT_LAYOUT_OFFSET_ITEM_RADII
+                        - FloatingBallLayoutPolicy.BACKGROUND_OFFSET_ITEM_RADII),
+                FloatingBallLayoutPolicy.backgroundCenterY(
+                        switchCenterY, itemRadius, 800f)
+                        - FloatingBallLayoutPolicy.efficientLayoutCenterY(
+                        switchCenterY, itemRadius, 800f), DELTA);
+    }
+
+    @Test
     public void backgroundControlStaysInsideTheScreen() {
         float itemRadius = 20f;
         float edge = itemRadius * FloatingBallLayoutPolicy.SATELLITE_EDGE_ITEM_RADII;

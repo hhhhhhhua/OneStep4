@@ -26,6 +26,8 @@ public final class FloatingBallLayoutPolicy {
     public static final float NOTIFICATION_OFFSET_ITEM_RADII = 2.15f;
     /** Distance of the 放入后台 control from the switch centre, in item radii. */
     public static final float BACKGROUND_OFFSET_ITEM_RADII = 2.15f;
+    /** Distance of the 高效布局 control from the switch centre, in item radii. */
+    public static final float EFFICIENT_LAYOUT_OFFSET_ITEM_RADII = 4.3f;
     /** Distance of the 任务管理 control from the switch centre, in item radii. */
     public static final float TASK_MANAGER_OFFSET_ITEM_RADII = 2.15f;
     /** Distance of the 记笔记 control from the switch centre, in item radii. */
@@ -167,6 +169,21 @@ public final class FloatingBallLayoutPolicy {
                                           float heightPx) {
         return satelliteY(switchCenterY, itemRadiusPx, heightPx,
                 -BACKGROUND_OFFSET_ITEM_RADII);
+    }
+
+    /**
+     * Horizontal centre of the 高效布局 control: directly above the 放入后台 control,
+     * sharing its horizontal centre so it never costs an app position.
+     */
+    public static float efficientLayoutCenterX(float switchCenterX, float itemRadiusPx) {
+        return backgroundCenterX(switchCenterX, itemRadiusPx);
+    }
+
+    /** Vertical centre of the 高效布局 control, directly above 放入后台 and clamped to the top. */
+    public static float efficientLayoutCenterY(float switchCenterY, float itemRadiusPx,
+                                               float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                -EFFICIENT_LAYOUT_OFFSET_ITEM_RADII);
     }
 
     /**

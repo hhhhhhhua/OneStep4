@@ -373,6 +373,8 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 return setDisplayRotationAuto(parts);
             } else if ("displayLandscapeRotation".equals(parts[0]) && parts.length == 3) {
                 return setDisplayLandscapeRotation(parts);
+            } else if ("displayFixedRotation".equals(parts[0]) && parts.length == 3) {
+                return setDisplayFixedRotation(parts);
             } else if ("pipState".equals(parts[0]) && parts.length == 1) {
                 return getPipStateResponse();
             } else if ("pipDock".equals(parts[0]) && parts.length == 10) {
@@ -719,6 +721,47 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         } else {
             method.invoke(windowManager, displayId);
         }
+    }
+
+    /**
+     * Pins a virtual display to one rotation while ignoring hosted apps' orientation
+     * requests. Floating windows and 高效布局 children render into a fixed-size surface,
+     * so the display must stay aligned with that surface instead of rotating itself
+     * (which makes a portrait-only app paint sideways inside a landscape window).
+     */
+    private String setDisplayFixedRotation(String[] parts) {
+        int displayId;
+        int rotation;
+        try {
+            displayId = Integer.parseInt(parts[1]);
+            rotation = Integer.parseInt(parts[2]);
+        } catch (NumberFormatException e) {
+            return "displayFixedRotation -1 -1 false";
+        }
+        if (displayId <= Display.DEFAULT_DISPLAY
+                || rotation < Surface.ROTATION_0 || rotation > Surface.ROTATION_270) {
+            return "displayFixedRotation " + displayId + " " + rotation + " false";
+        }
+        boolean success = false;
+        String failure = "";
+        try {
+            Object windowManager = getWindowManagerService();
+            invokeSetIgnoreOrientationRequest(windowManager, displayId, true);
+            invokeSetFixedToUserRotation(windowManager, displayId,
+                    getFixedToUserRotationDisabled());
+            invokeFreezeDisplayRotation(windowManager, displayId, rotation);
+            success = true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throwIfSystemServiceDead(e);
+            failure = describeThrowable(e);
+        }
+        Log.println(success ? Log.INFO : Log.WARN, TAG,
+                "Fixed display rotation display=" + displayId
+                        + " rotation=" + rotation
+                        + " success=" + success
+                        + " bridgeUid=" + android.os.Process.myUid()
+                        + (failure.isEmpty() ? "" : " failure=" + failure));
+        return "displayFixedRotation " + displayId + " " + rotation + " " + success;
     }
 
     private String setDisplayRotationAuto(String[] parts) {

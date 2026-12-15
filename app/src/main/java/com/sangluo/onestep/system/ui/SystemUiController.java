@@ -16,7 +16,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import com.sangluo.onestep.MainActivity;
-import com.sangluo.onestep.RootVirtualDisplayHost;
+import com.sangluo.onestep.feature.embedding.EmbeddedAppHost;
 import com.sangluo.onestep.system.input.RootInputBridgeClient;
 
 import java.util.concurrent.ExecutorService;
@@ -128,8 +128,13 @@ public final class SystemUiController implements AutoCloseable {
                     }
                     return true;
                 }
-                RootVirtualDisplayHost currentHost = (RootVirtualDisplayHost) MainActivity.embeddedHosts[mainActivity.activeMainSlot];
-                currentHost.sendKeyboardEvent(event);
+                int slot = mainActivity.activeMainSlot;
+                if (slot >= 0 && slot < MainActivity.embeddedHosts.length) {
+                    EmbeddedAppHost currentHost = MainActivity.embeddedHosts[slot];
+                    if (currentHost != null) {
+                        currentHost.sendKeyboardEvent(event);
+                    }
+                }
                 return false;
             });
             FrameLayout content = new FrameLayout(focusWindow.getContext());

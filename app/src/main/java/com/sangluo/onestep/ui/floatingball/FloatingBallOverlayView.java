@@ -53,6 +53,8 @@ public final class FloatingBallOverlayView extends View {
     private static final int NOTIFICATION_BACKGROUND_DARK = 0xffb57515;
     private static final int BACKGROUND_ACTION_LIGHT = 0xff8b7cf6;
     private static final int BACKGROUND_ACTION_DARK = 0xff5b49c9;
+    private static final int EFFICIENT_LAYOUT_LIGHT = 0xff4f9cf0;
+    private static final int EFFICIENT_LAYOUT_DARK = 0xff23558f;
     private static final int TASK_MANAGER_LIGHT = 0xff8bc34a;
     private static final int TASK_MANAGER_DARK = 0xff4c7a1f;
     private static final int NOTE_BACKGROUND_LIGHT = 0xffe0618a;
@@ -91,6 +93,8 @@ public final class FloatingBallOverlayView extends View {
     private final Paint notificationGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint backgroundActionBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint backgroundActionGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint efficientLayoutBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint efficientLayoutGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint taskManagerBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint taskManagerGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint noteBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -116,6 +120,7 @@ public final class FloatingBallOverlayView extends View {
     private boolean screenshotHighlighted;
     private boolean notificationHighlighted;
     private boolean backgroundActionHighlighted;
+    private boolean efficientLayoutHighlighted;
     private boolean taskManagerHighlighted;
     private boolean noteHighlighted;
     private boolean translateHighlighted;
@@ -187,6 +192,11 @@ public final class FloatingBallOverlayView extends View {
         backgroundActionGlyphPaint.setStrokeWidth(dp(1.9f));
         backgroundActionGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
         backgroundActionGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
+        efficientLayoutGlyphPaint.setStyle(Paint.Style.STROKE);
+        efficientLayoutGlyphPaint.setColor(Color.WHITE);
+        efficientLayoutGlyphPaint.setStrokeWidth(dp(1.9f));
+        efficientLayoutGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
+        efficientLayoutGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
         taskManagerGlyphPaint.setStyle(Paint.Style.STROKE);
         taskManagerGlyphPaint.setColor(Color.WHITE);
         taskManagerGlyphPaint.setStrokeWidth(dp(1.9f));
@@ -230,6 +240,7 @@ public final class FloatingBallOverlayView extends View {
         this.screenshotHighlighted = false;
         this.notificationHighlighted = false;
         this.backgroundActionHighlighted = false;
+        this.efficientLayoutHighlighted = false;
         this.taskManagerHighlighted = false;
         this.noteHighlighted = false;
         this.translateHighlighted = false;
@@ -282,6 +293,14 @@ public final class FloatingBallOverlayView extends View {
             return;
         }
         backgroundActionHighlighted = highlighted;
+        invalidate();
+    }
+
+    public void setEfficientLayoutHighlighted(boolean highlighted) {
+        if (efficientLayoutHighlighted == highlighted) {
+            return;
+        }
+        efficientLayoutHighlighted = highlighted;
         invalidate();
     }
 
@@ -350,6 +369,7 @@ public final class FloatingBallOverlayView extends View {
                 screenshotHighlighted = false;
                 notificationHighlighted = false;
                 backgroundActionHighlighted = false;
+                efficientLayoutHighlighted = false;
                 taskManagerHighlighted = false;
                 noteHighlighted = false;
                 translateHighlighted = false;
@@ -420,6 +440,7 @@ public final class FloatingBallOverlayView extends View {
             drawScreenshot(canvas, centers[0], centers[1]);
             drawNotification(canvas, centers[0], centers[1]);
             drawBackgroundAction(canvas, centers[0], centers[1]);
+            drawEfficientLayout(canvas, centers[0], centers[1]);
             drawTaskManager(canvas, centers[0], centers[1]);
             drawNote(canvas, centers[0], centers[1]);
             drawTranslate(canvas, centers[0], centers[1]);
@@ -573,6 +594,45 @@ public final class FloatingBallOverlayView extends View {
             canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
         }
         drawBackgroundActionGlyph(canvas, cx, cy, drawRadius);
+    }
+
+    /**
+     * 高效布局 control: directly above the 放入后台 control, on the left, in both layers,
+     * so it never takes a ring app slot.
+     */
+    private void drawEfficientLayout(Canvas canvas, float switchCx, float switchCy) {
+        float cx = FloatingBallLayoutPolicy.efficientLayoutCenterX(switchCx, itemRadiusPx);
+        float cy = FloatingBallLayoutPolicy.efficientLayoutCenterY(
+                switchCy, itemRadiusPx, getHeight());
+        float baseRadius = itemRadiusPx * 0.86f;
+        float drawRadius = efficientLayoutHighlighted ? baseRadius * 1.12f : baseRadius;
+
+        efficientLayoutBackgroundPaint.setShader(new LinearGradient(
+                cx - drawRadius, cy - drawRadius, cx + drawRadius, cy + drawRadius,
+                EFFICIENT_LAYOUT_LIGHT, EFFICIENT_LAYOUT_DARK, Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, drawRadius, efficientLayoutBackgroundPaint);
+        efficientLayoutBackgroundPaint.setShader(null);
+        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        if (efficientLayoutHighlighted) {
+            canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
+        }
+        drawEfficientLayoutGlyph(canvas, cx, cy, drawRadius);
+    }
+
+    /** Four tiles: the layout canvas made of small windows. */
+    private void drawEfficientLayoutGlyph(Canvas canvas, float cx, float cy, float radius) {
+        float half = radius * 0.46f;
+        float gap = radius * 0.08f;
+        float left = cx - half;
+        float right = cx + half;
+        float top = cy - half;
+        float bottom = cy + half;
+        float midX = cx;
+        float midY = cy;
+        canvas.drawRect(left, top, midX - gap, midY - gap, efficientLayoutGlyphPaint);
+        canvas.drawRect(midX + gap, top, right, midY - gap, efficientLayoutGlyphPaint);
+        canvas.drawRect(left, midY + gap, midX - gap, bottom, efficientLayoutGlyphPaint);
+        canvas.drawRect(midX + gap, midY + gap, right, bottom, efficientLayoutGlyphPaint);
     }
 
     /** Tray with a downward arrow: minimize the app into the background. */
@@ -816,6 +876,7 @@ public final class FloatingBallOverlayView extends View {
                 : ocrHighlighted ? "识屏"
                 : notificationHighlighted ? "通知"
                 : backgroundActionHighlighted ? "放入后台"
+                : efficientLayoutHighlighted ? "高效布局"
                 : taskManagerHighlighted ? "任务管理"
                 : translateHighlighted ? "翻译"
                 : windowLaunchHighlighted

@@ -54,6 +54,20 @@ public final class MinimizedWindowDock {
 
         int areaHeight();
 
+        /** Screen origin of the area the dock hugs; defaults to the whole display. */
+        default int areaLeft() {
+            return 0;
+        }
+
+        default int areaTop() {
+            return 0;
+        }
+
+        /** Gap kept between the dock and its area edge; defaults to a flush tab. */
+        default int edgeInsetPx() {
+            return 0;
+        }
+
         int dp(float value);
 
         /** True while the floating ball sits on the right, so the icons take the left. */
@@ -320,6 +334,11 @@ public final class MinimizedWindowDock {
         }
     }
 
+    /** Re-applies position/size from the host area (e.g. after the slot moved). */
+    public void refreshBounds() {
+        updateLayout();
+    }
+
     /** Keeps the dock centred on the edge opposite the floating ball. */
     private void updateLayout() {
         if (!attached || suspended || params == null) {
@@ -329,16 +348,34 @@ public final class MinimizedWindowDock {
         if (manager == null) {
             return;
         }
+        int areaWidth = Math.max(1, host.areaWidth());
+        int areaHeight = Math.max(1, host.areaHeight());
+        int areaLeft = host.areaLeft();
+        int areaTop = host.areaTop();
+        int inset = Math.max(0, host.edgeInsetPx());
+        if (areaWidth <= inset * 2 || areaHeight <= inset * 2) {
+            inset = 0;
+        }
+        int innerLeft = areaLeft + inset;
+        int innerTop = areaTop + inset;
+        int innerWidth = Math.max(1, areaWidth - inset * 2);
+        int innerHeight = Math.max(1, areaHeight - inset * 2);
+        // Shrink the tab/panel when the host area is smaller than the default dock so
+        // it can never protrude past the slot bounds.
+        view.setMaxSize(innerWidth, innerHeight);
         int width = Math.max(1, view.widthPx());
         int height = Math.max(1, view.heightPx());
-        int areaWidth = host.areaWidth();
-        int areaHeight = host.areaHeight();
-        int margin = host.dp(EDGE_MARGIN_DP);
+        int margin = Math.max(0, host.dp(EDGE_MARGIN_DP));
         boolean dockRight = !host.floatingBallOnRight();
         view.setDockRight(dockRight);
-        int x = dockRight ? areaWidth - width - margin : margin;
-        int y = (areaHeight - height) / 2;
-        y = Math.max(margin, Math.min(y, Math.max(margin, areaHeight - height - margin)));
+        int minX = innerLeft;
+        int maxX = innerLeft + Math.max(0, innerWidth - width);
+        int x = dockRight ? maxX - margin : minX + margin;
+        x = Math.max(minX, Math.min(x, maxX));
+        int minY = innerTop;
+        int maxY = innerTop + Math.max(0, innerHeight - height);
+        int y = innerTop + (innerHeight - height) / 2;
+        y = Math.max(minY, Math.min(y, maxY));
         if (params.width == width && params.height == height
                 && params.x == x && params.y == y) {
             return;
@@ -433,6 +470,9 @@ public final class MinimizedWindowDock {
 
         private List<Item> items = Collections.emptyList();
         private boolean expanded;
+        /** Bounds of the host area, used to shrink the dock so it stays inside. */
+        private int maxWidthPx;
+        private int maxHeightPx;
         /** Which screen edge the tab hugs, so its rounded side faces the content. */
         private boolean dockRight;
         private int pressedIndex = -1;
@@ -481,24 +521,70 @@ public final class MinimizedWindowDock {
             invalidate();
         }
 
+        /** Limits the dock to the host area; larger layouts are scaled down to fit. */
+        void setMaxSize(int width, int height) {
+            int maxWidth = Math.max(1, width);
+            int maxHeight = Math.max(1, height);
+            if (maxWidthPx == maxWidth && maxHeightPx == maxHeight) {
+                return;
+            }
+            maxWidthPx = maxWidth;
+            maxHeightPx = maxHeight;
+            pressedIndex = -1;
+            hoveredIndex = -1;
+            invalidate();
+        }
+
         boolean isExpanded() {
             return expanded;
         }
 
-        int widthPx() {
-            if (expanded) {
-                return iconSizePx() + dp(PANEL_PADDING_DP) * 2;
+        /** Uniform scale keeping the current tab or panel within the host area. */
+        private float fitScale() {
+            if (maxWidthPx <= 0 || maxHeightPx <= 0) {
+                return 1f;
             }
-            return dp(TAB_WIDTH_DP);
+            if (!expanded) {
+                float tabWidth = Math.max(1f, dp(TAB_WIDTH_DP));
+                float tabHeight = Math.max(1f, dp(TAB_HEIGHT_DP));
+                return Math.min(1f, Math.min(maxWidthPx / tabWidth,
+                        maxHeightPx / tabHeight));
+            }
+            int count = Math.max(1, items.size());
+            float panelWidth = Math.max(1f,
+                    dp(ICON_SIZE_DP) + dp(PANEL_PADDING_DP) * 2f);
+            float panelHeight = Math.max(1f, dp(PANEL_PADDING_DP) * 2f
+                    + count * dp(ICON_SIZE_DP) + (count - 1) * dp(ITEM_GAP_DP));
+            return Math.min(1f, Math.min(maxWidthPx / panelWidth,
+                    maxHeightPx / panelHeight));
+        }
+
+        int widthPx() {
+            int width;
+            if (expanded) {
+                width = iconSizePx() + panelPaddingPx() * 2;
+            } else {
+                width = Math.max(1, Math.round(dp(TAB_WIDTH_DP) * fitScale()));
+            }
+            if (maxWidthPx > 0) {
+                width = Math.min(width, maxWidthPx);
+            }
+            return Math.max(1, width);
         }
 
         int heightPx() {
+            int height;
             if (!expanded) {
-                return dp(TAB_HEIGHT_DP);
+                height = Math.max(1, Math.round(dp(TAB_HEIGHT_DP) * fitScale()));
+            } else {
+                int count = Math.max(1, items.size());
+                height = panelPaddingPx() * 2 + count * iconSizePx()
+                        + (count - 1) * itemGapPx();
             }
-            int count = Math.max(1, items.size());
-            return dp(PANEL_PADDING_DP) * 2 + count * iconSizePx()
-                    + (count - 1) * dp(ITEM_GAP_DP);
+            if (maxHeightPx > 0) {
+                height = Math.min(height, maxHeightPx);
+            }
+            return Math.max(1, height);
         }
 
         @Override
@@ -521,8 +607,11 @@ public final class MinimizedWindowDock {
         private void drawTab(Canvas canvas) {
             float width = widthPx();
             float height = heightPx();
-            float outer = dp(TAB_OUTER_RADIUS_DP);
-            float inner = dp(TAB_INNER_RADIUS_DP);
+            float scale = fitScale();
+            float outer = Math.min(dp(TAB_OUTER_RADIUS_DP) * scale,
+                    Math.min(width, height) / 2f);
+            float inner = Math.min(dp(TAB_INNER_RADIUS_DP) * scale,
+                    Math.min(width, height) / 2f);
             // addRoundRect order: TL, TR, BR, BL; the outer corners are the content side.
             float[] radii = dockRight
                     ? new float[]{outer, outer, inner, inner, inner, inner, outer, outer}
@@ -540,25 +629,30 @@ public final class MinimizedWindowDock {
 
         /** Expanded: the icons in a column inside one rounded panel. */
         private void drawExpanded(Canvas canvas) {
-            float radius = dp(PANEL_RADIUS_DP);
+            float scale = fitScale();
+            float radius = Math.min(dp(PANEL_RADIUS_DP) * scale,
+                    Math.min(widthPx(), heightPx()) / 2f);
             int width = widthPx();
             int height = heightPx();
             panelRect.set(0, 0, width, height);
             canvas.drawRoundRect(panelRect, radius, radius, panelPaint);
             float inset = panelStrokePaint.getStrokeWidth() / 2f;
             panelRect.inset(inset, inset);
-            canvas.drawRoundRect(panelRect, radius, radius, panelStrokePaint);
+            float innerRadius = Math.max(0f, radius - inset);
+            canvas.drawRoundRect(panelRect, innerRadius, innerRadius, panelStrokePaint);
 
             int size = iconSizePx();
-            int gap = dp(ITEM_GAP_DP);
+            int gap = itemGapPx();
             int left = (width - size) / 2;
-            int pressedInset = dp(PRESSED_INSET_DP);
+            int pressedInset = Math.max(1, Math.round(dp(PRESSED_INSET_DP) * scale));
+            int padding = panelPaddingPx();
             for (int i = 0; i < items.size(); i++) {
-                int top = dp(PANEL_PADDING_DP) + i * (size + gap);
+                int top = padding + i * (size + gap);
                 if (i == pressedIndex || i == hoveredIndex) {
                     pressedRect.set(left - pressedInset, top - pressedInset,
                             left + size + pressedInset, top + size + pressedInset);
-                    float pressedRadius = dp(PRESSED_RADIUS_DP);
+                    float pressedRadius = Math.min(dp(PRESSED_RADIUS_DP) * scale,
+                            Math.min(pressedRect.width(), pressedRect.height()) / 2f);
                     canvas.drawRoundRect(pressedRect, pressedRadius, pressedRadius,
                             pressedPaint);
                 }
@@ -672,12 +766,12 @@ public final class MinimizedWindowDock {
                 return -1;
             }
             int size = iconSizePx();
-            int gap = dp(ITEM_GAP_DP);
+            int gap = itemGapPx();
             int left = (widthPx() - size) / 2;
             if (x < left || x > left + size) {
                 return -1;
             }
-            int padding = dp(PANEL_PADDING_DP);
+            int padding = panelPaddingPx();
             int row = (int) ((y - padding) / (size + gap));
             if (row < 0 || row >= items.size()) {
                 return -1;
@@ -687,7 +781,15 @@ public final class MinimizedWindowDock {
         }
 
         private int iconSizePx() {
-            return dp(ICON_SIZE_DP);
+            return Math.max(1, Math.round(dp(ICON_SIZE_DP) * fitScale()));
+        }
+
+        private int panelPaddingPx() {
+            return Math.max(0, Math.round(dp(PANEL_PADDING_DP) * fitScale()));
+        }
+
+        private int itemGapPx() {
+            return Math.max(0, Math.round(dp(ITEM_GAP_DP) * fitScale()));
         }
 
         private int dp(float value) {

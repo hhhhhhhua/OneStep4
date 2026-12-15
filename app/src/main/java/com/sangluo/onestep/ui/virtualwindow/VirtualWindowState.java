@@ -19,6 +19,8 @@ public final class VirtualWindowState {
     /** Selected aspect menu entry and orientation. */
     public int aspectIndex = ASPECT_FREE;
     public boolean landscape = true;
+    /** App content rotation inside the unchanged window frame: 0/90/180/270. */
+    public int contentRotation;
 
     public boolean maximized;
     public boolean minimized;
@@ -58,6 +60,10 @@ public final class VirtualWindowState {
         restoreMaximized = other.maximized;
     }
 
+    public static int normalizeRotation(int rotation) {
+        return ((rotation % 4) + 4) % 4;
+    }
+
     public VirtualWindowState copy() {
         VirtualWindowState copy = new VirtualWindowState();
         copy.xRatio = xRatio;
@@ -66,6 +72,7 @@ public final class VirtualWindowState {
         copy.heightRatio = heightRatio;
         copy.aspectIndex = aspectIndex;
         copy.landscape = landscape;
+        copy.contentRotation = contentRotation;
         copy.maximized = maximized;
         copy.minimized = minimized;
         copy.densityDpi = densityDpi;

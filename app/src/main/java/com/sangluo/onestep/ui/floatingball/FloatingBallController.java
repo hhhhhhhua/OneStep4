@@ -148,6 +148,9 @@ public final class FloatingBallController {
         /** Toggles "every app launches as a floating window". */
         void onToggleWindowLaunch();
 
+        /** Opens or closes the 高效布局 home page. */
+        void onEfficientLayout();
+
         boolean hasNotificationAccess();
 
         void onRequestNotificationAccess();
@@ -233,6 +236,10 @@ public final class FloatingBallController {
     private boolean backgroundActionHighlighted;
     private float backgroundActionCenterX;
     private float backgroundActionCenterY;
+    /** Screen-positioned 高效布局 control, above the 放入后台 control. */
+    private boolean efficientLayoutHighlighted;
+    private float efficientLayoutCenterX;
+    private float efficientLayoutCenterY;
     /** Screen-positioned 任务管理 control, below the kill control. */
     private boolean taskManagerHighlighted;
     private float taskManagerCenterX;
@@ -630,6 +637,7 @@ public final class FloatingBallController {
         screenshotHighlighted = false;
         notificationHighlighted = false;
         backgroundActionHighlighted = false;
+        efficientLayoutHighlighted = false;
         taskManagerHighlighted = false;
         noteHighlighted = false;
         translateHighlighted = false;
@@ -642,6 +650,7 @@ public final class FloatingBallController {
             overlay.setScreenshotHighlighted(false);
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
+            overlay.setEfficientLayoutHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
             overlay.setNoteHighlighted(false);
             overlay.setTranslateHighlighted(false);
@@ -689,9 +698,12 @@ public final class FloatingBallController {
             overlay.setScreenshotHighlighted(false);
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
+            overlay.setEfficientLayoutHighlighted(false);
             overlay.setTaskManagerHighlighted(false);
             overlay.setNoteHighlighted(false);
             overlay.setTranslateHighlighted(false);
+            overlay.setWindowLaunchHighlighted(false);
+            overlay.setEfficientLayoutHighlighted(false);
         }
         setSuppressed(true);
         if (overlay != null) {
@@ -990,6 +1002,7 @@ public final class FloatingBallController {
                 || isNear(x, y, screenshotCenterX, screenshotCenterY, threshold)
                 || isNear(x, y, notificationCenterX, notificationCenterY, threshold)
                 || isNear(x, y, backgroundActionCenterX, backgroundActionCenterY, threshold)
+                || isNear(x, y, efficientLayoutCenterX, efficientLayoutCenterY, threshold)
                 || isNear(x, y, taskManagerCenterX, taskManagerCenterY, threshold)
                 || isNear(x, y, noteCenterX, noteCenterY, threshold)
                 || isNear(x, y, translateCenterX, translateCenterY, threshold)
@@ -1032,6 +1045,7 @@ public final class FloatingBallController {
         setScreenshotHighlighted(false);
         setNotificationHighlighted(false);
         setBackgroundActionHighlighted(false);
+        setEfficientLayoutHighlighted(false);
         setTaskManagerHighlighted(false);
         setNoteHighlighted(false);
         setTranslateHighlighted(false);
@@ -1134,6 +1148,9 @@ public final class FloatingBallController {
                 } else if (backgroundActionHighlighted) {
                     collapse();
                     callbacks.onBackgroundApp();
+                } else if (efficientLayoutHighlighted) {
+                    collapse();
+                    callbacks.onEfficientLayout();
                 } else if (taskManagerHighlighted) {
                     collapse();
                     callbacks.onShowTaskManager();
@@ -1275,6 +1292,11 @@ public final class FloatingBallController {
         backgroundActionCenterY = FloatingBallLayoutPolicy.backgroundCenterY(
                 ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         backgroundActionHighlighted = false;
+        efficientLayoutCenterX = FloatingBallLayoutPolicy.efficientLayoutCenterX(
+                ringCenters[0], itemRadiusPx);
+        efficientLayoutCenterY = FloatingBallLayoutPolicy.efficientLayoutCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
+        efficientLayoutHighlighted = false;
         taskManagerCenterX = FloatingBallLayoutPolicy.taskManagerCenterX(
                 ringCenters[0], itemRadiusPx);
         taskManagerCenterY = FloatingBallLayoutPolicy.taskManagerCenterY(
@@ -1390,12 +1412,14 @@ public final class FloatingBallController {
         boolean onScreenshot = isScreenshotHit(touchX, touchY);
         boolean onNotification = isNotificationHit(touchX, touchY);
         boolean onBackgroundAction = isBackgroundActionHit(touchX, touchY);
+        boolean onEfficientLayout = isEfficientLayoutHit(touchX, touchY);
         boolean onTaskManager = isTaskManagerHit(touchX, touchY);
         boolean onNote = isNoteHit(touchX, touchY);
         boolean onTranslate = isTranslateHit(touchX, touchY);
         boolean onWindowLaunch = isWindowLaunchHit(touchX, touchY);
         if ((onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote || onTranslate || onWindowLaunch) && index >= 0) {
+                || onEfficientLayout || onTaskManager || onNote || onTranslate
+                || onWindowLaunch) && index >= 0) {
             // The satellites sit close to the ring near 12 o'clock; nearest wins.
             float ringDistance = distanceSquared(touchX, touchY,
                     ringCenters[index * 2], ringCenters[index * 2 + 1]);
@@ -1409,6 +1433,8 @@ public final class FloatingBallController {
                     notificationCenterX, notificationCenterY) < ringDistance;
             onBackgroundAction = onBackgroundAction && distanceSquared(touchX, touchY,
                     backgroundActionCenterX, backgroundActionCenterY) < ringDistance;
+            onEfficientLayout = onEfficientLayout && distanceSquared(touchX, touchY,
+                    efficientLayoutCenterX, efficientLayoutCenterY) < ringDistance;
             onTaskManager = onTaskManager && distanceSquared(touchX, touchY,
                     taskManagerCenterX, taskManagerCenterY) < ringDistance;
             onNote = onNote && distanceSquared(touchX, touchY,
@@ -1419,13 +1445,15 @@ public final class FloatingBallController {
                     windowLaunchCenterX, windowLaunchCenterY) < ringDistance;
         }
         if (onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onTaskManager || onNote || onTranslate || onWindowLaunch) {
+                || onEfficientLayout || onTaskManager || onNote || onTranslate
+                || onWindowLaunch) {
             float bestDistance = Float.MAX_VALUE;
             boolean bestOcr = false;
             boolean bestKill = false;
             boolean bestScreenshot = false;
             boolean bestNotification = false;
             boolean bestBackgroundAction = false;
+            boolean bestEfficientLayout = false;
             boolean bestTaskManager = false;
             boolean bestNote = false;
             boolean bestTranslate = false;
@@ -1482,6 +1510,19 @@ public final class FloatingBallController {
                     bestTaskManager = false;
                 }
             }
+            if (onEfficientLayout) {
+                float distance = distanceSquared(touchX, touchY,
+                        efficientLayoutCenterX, efficientLayoutCenterY);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestOcr = false;
+                    bestKill = false;
+                    bestScreenshot = false;
+                    bestNotification = false;
+                    bestBackgroundAction = false;
+                    bestEfficientLayout = true;
+                }
+            }
             if (onTaskManager) {
                 float distance = distanceSquared(touchX, touchY,
                         taskManagerCenterX, taskManagerCenterY);
@@ -1492,6 +1533,7 @@ public final class FloatingBallController {
                     bestScreenshot = false;
                     bestNotification = false;
                     bestBackgroundAction = false;
+                    bestEfficientLayout = false;
                     bestTaskManager = true;
                 }
             }
@@ -1504,6 +1546,7 @@ public final class FloatingBallController {
                     bestScreenshot = false;
                     bestNotification = false;
                     bestBackgroundAction = false;
+                    bestEfficientLayout = false;
                     bestTaskManager = false;
                     bestNote = true;
                 }
@@ -1518,6 +1561,7 @@ public final class FloatingBallController {
                     bestScreenshot = false;
                     bestNotification = false;
                     bestBackgroundAction = false;
+                    bestEfficientLayout = false;
                     bestTaskManager = false;
                     bestNote = false;
                     bestTranslate = true;
@@ -1533,6 +1577,7 @@ public final class FloatingBallController {
                     bestScreenshot = false;
                     bestNotification = false;
                     bestBackgroundAction = false;
+                    bestEfficientLayout = false;
                     bestTaskManager = false;
                     bestNote = false;
                     bestTranslate = false;
@@ -1544,6 +1589,7 @@ public final class FloatingBallController {
             onScreenshot = bestScreenshot;
             onNotification = bestNotification;
             onBackgroundAction = bestBackgroundAction;
+            onEfficientLayout = bestEfficientLayout;
             onTaskManager = bestTaskManager;
             onNote = bestNote;
             onTranslate = bestTranslate;
@@ -1555,6 +1601,7 @@ public final class FloatingBallController {
         setScreenshotHighlighted(onScreenshot);
         setNotificationHighlighted(onNotification);
         setBackgroundActionHighlighted(onBackgroundAction);
+        setEfficientLayoutHighlighted(onEfficientLayout);
         setTaskManagerHighlighted(onTaskManager);
         setNoteHighlighted(onNote);
         setTranslateHighlighted(onTranslate);
@@ -1607,6 +1654,12 @@ public final class FloatingBallController {
         float threshold = itemRadiusPx + hitSlopPx;
         return distanceSquared(touchX, touchY, backgroundActionCenterX,
                 backgroundActionCenterY) <= threshold * threshold;
+    }
+
+    private boolean isEfficientLayoutHit(float touchX, float touchY) {
+        float threshold = itemRadiusPx + hitSlopPx;
+        return distanceSquared(touchX, touchY, efficientLayoutCenterX,
+                efficientLayoutCenterY) <= threshold * threshold;
     }
 
     private boolean isTaskManagerHit(float touchX, float touchY) {
@@ -1704,6 +1757,22 @@ public final class FloatingBallController {
         backgroundActionHighlighted = highlighted;
         if (overlay != null) {
             overlay.setBackgroundActionHighlighted(highlighted);
+        }
+        if (highlighted) {
+            cancelDwell();
+            if (!hoverHighlighting && ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+    }
+
+    private void setEfficientLayoutHighlighted(boolean highlighted) {
+        if (efficientLayoutHighlighted == highlighted) {
+            return;
+        }
+        efficientLayoutHighlighted = highlighted;
+        if (overlay != null) {
+            overlay.setEfficientLayoutHighlighted(highlighted);
         }
         if (highlighted) {
             cancelDwell();
@@ -1902,6 +1971,9 @@ public final class FloatingBallController {
                 } else if (backgroundActionHighlighted) {
                     collapse();
                     callbacks.onBackgroundApp();
+                } else if (efficientLayoutHighlighted) {
+                    collapse();
+                    callbacks.onEfficientLayout();
                 } else if (taskManagerHighlighted) {
                     collapse();
                     callbacks.onShowTaskManager();

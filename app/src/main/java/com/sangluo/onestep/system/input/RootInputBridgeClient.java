@@ -190,6 +190,25 @@ public final class RootInputBridgeClient implements AutoCloseable {
         }
     }
 
+    public boolean setDisplayFixedRotation(String bridgeToken, int displayId, int rotation) {
+        String response = sendRequestOnDedicatedConnection(bridgeToken,
+                "displayFixedRotation " + displayId + " " + rotation);
+        if (TextUtils.isEmpty(response)) {
+            return false;
+        }
+        try {
+            String[] parts = response.trim().split("\\s+");
+            return parts.length == 4
+                    && "displayFixedRotation".equals(parts[0])
+                    && Integer.parseInt(parts[1]) == displayId
+                    && Integer.parseInt(parts[2]) == rotation
+                    && Boolean.parseBoolean(parts[3]);
+        } catch (NumberFormatException e) {
+            logFailure("invalid fixed display rotation response", e);
+            return false;
+        }
+    }
+
     public PinnedTaskState getPinnedTaskState(String bridgeToken) {
         String response = sendRequestOnDedicatedConnection(bridgeToken, "pipState");
         if (TextUtils.isEmpty(response)) {

@@ -1,5 +1,6 @@
 package com.sangluo.onestep.feature.embedding;
 
+import android.view.KeyEvent;
 import android.view.View;
 
 import com.sangluo.onestep.model.LauncherApp;
@@ -33,6 +34,11 @@ public interface EmbeddedAppHost {
     void sendBack();
 
     void sendHome();
+
+    /** Routes a hardware key event to this host's focused app, if it has one. */
+    default boolean sendKeyboardEvent(KeyEvent event) {
+        return false;
+    }
 
     void invalidateTaskResolution();
 

@@ -63,6 +63,7 @@ import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
@@ -91,6 +92,7 @@ import com.sangluo.onestep.data.settings.KeyShortcutAction;
 import com.sangluo.onestep.data.settings.KeyShortcut;
 import com.sangluo.onestep.data.settings.KeyShortcutStore;
 import com.sangluo.onestep.data.settings.OneStepSettings;
+import com.sangluo.onestep.data.settings.EfficientLayoutStore;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.data.settings.TopAppListPolicy;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
@@ -109,6 +111,10 @@ import com.sangluo.onestep.feature.drag.ImageDragShareTarget;
 import com.sangluo.onestep.feature.drag.ImageDragSourcePolicy;
 import com.sangluo.onestep.feature.drag.ImageFileNamePolicy;
 import com.sangluo.onestep.feature.drag.ImageShareTargetPolicy;
+import com.sangluo.onestep.feature.layout.EfficientLayout;
+import com.sangluo.onestep.feature.layout.EfficientLayoutController;
+import com.sangluo.onestep.feature.layout.EfficientLayoutOverlayView;
+import com.sangluo.onestep.feature.layout.EfficientLayoutGeometry;
 import com.sangluo.onestep.feature.logging.SessionLogRecorder;
 import com.sangluo.onestep.feature.screenshot.ScreenshotCaptureClient;
 import com.sangluo.onestep.feature.screenshot.ScreenshotEditorActivity;
@@ -229,7 +235,11 @@ public class MainActivity extends Activity {
     static final int FLOATING_SLOT = MAX_WINDOWS;
     private static final int FLOATING_SLOT_COUNT = OneStepSettings.MAX_FLOATING_WINDOWS;
     /** Every per-slot array covers the layout slots plus every floating-window slot. */
-    private static final int SLOT_CAPACITY = MAX_WINDOWS + FLOATING_SLOT_COUNT;
+    /** Pseudo slot range hosting the individual apps of a 高效布局 region. */
+    static final int LAYOUT_APP_SLOT_BASE = MAX_WINDOWS + FLOATING_SLOT_COUNT;
+    static final int LAYOUT_APP_SLOT_COUNT = 64;
+    private static final int SLOT_CAPACITY =
+            LAYOUT_APP_SLOT_BASE + LAYOUT_APP_SLOT_COUNT;
     private static final int REQUEST_PICK_BACKGROUND = 42;
     private static final int REQUEST_EXPORT_LOG_STORAGE = 43;
     private static final int TOP_MEDIA_AREA_MIN_HEIGHT_DP = 116;
@@ -539,6 +549,12 @@ public class MainActivity extends Activity {
                 break;
             case WINDOW_SWITCHER:
                 onWindowSwitcherShortcut();
+                break;
+            case LAYOUT_HOME:
+                toggleEfficientLayoutHome();
+                break;
+            case LAYOUT_EDITOR:
+                openEfficientLayoutEditor();
                 break;
         }
     }
@@ -964,6 +980,9 @@ public class MainActivity extends Activity {
                     MainActivity.this.onHostedAppExitedAfterBack(
                             slot, app, afterDesktopTakeover);
                 }
+                @Override public boolean isLayoutHostSlot(int slot) {
+                    return false;
+                }
             };
     private OneStepSettingsStore settingsStore;
     private EmbeddedStartEpochStore embeddedStartEpochStore;
@@ -972,6 +991,22 @@ public class MainActivity extends Activity {
     private FrameLayout rootContainer;
     private final VirtualWindowController[] floatingWindowControllers =
             new VirtualWindowController[FLOATING_SLOT_COUNT];
+
+    // ---------------------------------------------------- 高效布局 (efficient layout)
+    private EfficientLayoutController efficientLayoutController;
+    private EfficientLayoutStore efficientLayoutStore;
+    private final Map<Integer, LayoutSlotSession> layoutSessions = new HashMap<>();
+    private long floatingWindowsAllowedUntilUptime;
+    private final boolean[] layoutAppSlotUsed = new boolean[LAYOUT_APP_SLOT_COUNT];
+
+    /** One 高效布局 opened as a whole region inside a slot. */
+    private static final class LayoutSlotSession {
+        String layoutId;
+        EfficientLayout layout;
+        EmbeddedLayoutHost host;
+        LauncherApp syntheticApp;
+        String focusedInstanceKey = "";
+    }
     /** How many floating windows are currently on screen (0 means side input is needed). */
     private int visibleFloatingWindows;
     /** Floating-window slot the user last interacted with; Back-key target. */
@@ -1255,6 +1290,7 @@ public class MainActivity extends Activity {
         if (logRecordingEnabled) {
             startSessionLogRecording();
         }
+        efficientLayoutStore = new EfficientLayoutStore(this);
         settingsPanelController = createSettingsPanelController();
         topPanelController = createTopPanelController();
         windowAnimationController = createWindowAnimationController();
@@ -1346,6 +1382,7 @@ public class MainActivity extends Activity {
             recoverAfterKernelSuAuthorizationReturn();
         }
         resumeFullHome();
+        showLayoutOverlaysAfterHostedPage();
         if (floatingBallController != null) {
             rebindNotificationListenerIfEnabled();
             floatingBallController.refreshNotificationPanel();
@@ -1724,6 +1761,9 @@ public class MainActivity extends Activity {
         if (activeMainSlot < 0 || activeMainSlot >= embeddedHosts.length) {
             return;
         }
+        if (sendBackToLayoutSlot(activeMainSlot)) {
+            return;
+        }
         EmbeddedAppHost host = embeddedHosts[activeMainSlot];
         if (host != null) {
             host.sendBack();
@@ -1740,6 +1780,10 @@ public class MainActivity extends Activity {
         // (isHomeEntry) sitting in the main pane, not just the OneStep home
         // overlay: killing that would pull the desktop up and switch slots, so
         // treat a desktop main pane as a no-op here.
+        if (isLayoutSlot(activeMainSlot)) {
+            killLayoutSlot(activeMainSlot);
+            return;
+        }
         if (isDisplayedMainDesktopSlot(activeMainSlot) || isInternalSettingsSlot(activeMainSlot)) {
             return;
         }
@@ -2261,6 +2305,7 @@ public class MainActivity extends Activity {
         pauseMediaMonitoring();
         stopPipMonitoring(true);
         suspendWindowInputRouting();
+        hideLayoutOverlaysForHostedPage();
         if (floatingBallController != null) {
             floatingBallController.collapse();
         }
@@ -2922,6 +2967,11 @@ public class MainActivity extends Activity {
             return;
         }
         releaseDirectBootBridgePrewarmHost();
+        if (efficientLayoutController != null) {
+            efficientLayoutController.dismissPage();
+            efficientLayoutController = null;
+        }
+        layoutSessions.clear();
         hideWindowSwitcher();
         if (minimizedWindowDock != null) {
             minimizedWindowDock.release();
@@ -3839,6 +3889,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean isWindowSlotEnabled(int slot) {
+        if (slot >= LAYOUT_APP_SLOT_BASE && slot < SLOT_CAPACITY) {
+            return true;
+        }
         if (isFloatingWindowSlot(slot)) {
             return true;
         }
@@ -7834,24 +7887,45 @@ public class MainActivity extends Activity {
             openUnlistedEntryAppInfo(app);
             return;
         }
-        // An app already hosted in a regular slot is surfaced there instead of being
-        // force-restarted inside a floating window.
-        boolean useFloating = windowLaunchEnabled && !app.isHomeEntry()
-                && hasRootAccessForAppLaunch() && findSlot(app) < 0;
-        if (useFloating) {
-            boolean freshWindow = findFloatingWindow(app.packageName) == null;
-            // A fresh virtual display consumes the routed intent while starting; an
-            // already visible window is only raised, so don't leave a stale intent.
-            if (freshWindow && routedIntent != null) {
+        // With 小窗启动 on, opening a single app as a floating window validates
+        // that the app is not already open in a slot, a floating window or a layout.
+        boolean wantsFloating = windowLaunchEnabled && !app.isHomeEntry()
+                && hasRootAccessForAppLaunch();
+        if (wantsFloating) {
+            List<String> locations = openLocationsForPackage(app.packageName);
+            if (!locations.isEmpty()) {
+                String conflict = formatOpenConflict(app.label, app.packageName, locations);
+                boolean hasLayout = containsLayoutLocation(locations);
+                if (hasLayout) {
+                    OneStepToast.makeText(MainActivity.this,
+                            "无法打开浮窗：" + conflict + "，请先关闭后再打开",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                OneStepToast.makeText(MainActivity.this, conflict,
+                        Toast.LENGTH_SHORT).show();
+                if (locations.contains("slot") && findSlot(app) >= 0) {
+                    addOrFocusApp(app);
+                } else if (locations.contains("浮窗")) {
+                    showFloatingApp(app.packageName, true);
+                } else {
+                    addOrFocusApp(app);
+                }
+                return;
+            }
+            if (routedIntent != null) {
                 routedLaunchIntents.put(app.instanceKey(), routedIntent);
             }
             if (showFloatingApp(app.packageName, true)) {
                 return;
             }
-            if (!freshWindow && routedIntent != null) {
-                routedLaunchIntents.put(app.instanceKey(), routedIntent);
-            }
-        } else if (routedIntent != null) {
+        }
+        // Slots may reuse an app that is already hosted in a slot, but an app open
+        // in a floating window or an efficient layout cannot be opened in a slot.
+        if (checkSlotOpenConflict(app)) {
+            return;
+        }
+        if (!wantsFloating && routedIntent != null) {
             routedLaunchIntents.put(app.instanceKey(), routedIntent);
         }
         addOrFocusApp(app);
@@ -7879,6 +7953,9 @@ public class MainActivity extends Activity {
 
     private void addOrFocusApp(LauncherApp app) {
         if (app == null) {
+            return;
+        }
+        if (checkSlotOpenConflict(app)) {
             return;
         }
         if (!hasRootAccessForAppLaunch()) {
@@ -8572,6 +8649,10 @@ public class MainActivity extends Activity {
             floatingBallController.hideNotificationPanel();
             return;
         }
+        if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
+            efficientLayoutController.handleBack();
+            return;
+        }
         if (handleOverlayBack()) {
             return;
         }
@@ -8588,6 +8669,10 @@ public class MainActivity extends Activity {
         if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS
                 || windowApps[activeMainSlot] == null) {
             OneStepToast.makeText(this, "当前主屏没有可返回的应用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isLayoutSlot(activeMainSlot)) {
+            sendBackToLayoutSlot(activeMainSlot);
             return;
         }
         EmbeddedAppHost host = embeddedHosts[activeMainSlot];
@@ -8610,6 +8695,9 @@ public class MainActivity extends Activity {
         if (activeMainSlot < 0 || activeMainSlot >= MAX_WINDOWS
                 || windowApps[activeMainSlot] == null) {
             return false;
+        }
+        if (isLayoutSlot(activeMainSlot)) {
+            return sendBackToLayoutSlot(activeMainSlot);
         }
         EmbeddedAppHost host = embeddedHosts[activeMainSlot];
         if (host == null) {
@@ -9006,6 +9094,11 @@ public class MainActivity extends Activity {
     }
 
     private void dismissSideWindow(int slot) {
+        if (isLayoutSlot(slot)) {
+            // 正方向划出: kill every app in the layout and release the slot.
+            killLayoutSlot(slot);
+            return;
+        }
         dismissAppWindow(slot, false, null);
     }
 
@@ -9035,6 +9128,18 @@ public class MainActivity extends Activity {
 
     private void dismissAppWindow(int slot, boolean allowMainPane, boolean backgroundOnly,
                                   boolean keepProcess, Runnable completion) {
+        if (isLayoutSlot(slot)) {
+            if (backgroundOnly) {
+                OneStepToast.makeText(this, "高效布局不支持放入后台",
+                        Toast.LENGTH_SHORT).show();
+                if (completion != null) {
+                    mainHandler.post(completion);
+                }
+                return;
+            }
+            closeLayoutSession(slot, true, completion);
+            return;
+        }
         if (slot < 0 || slot >= MAX_WINDOWS || (!allowMainPane && isMainPaneSlot(slot))
                 || (windowApps[slot] == null && !isInternalSettingsSlot(slot)
                 && !isDesktopHomeSlot(slot))
@@ -10576,6 +10681,958 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ============================================================== 高效布局
+
+    /** Shortcut / floating-ball entry: captures a backdrop, then opens the layout home. */
+    private void toggleEfficientLayoutHome() {
+        if (activityDestroyed) {
+            return;
+        }
+        if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
+            efficientLayoutController.dismissPage();
+            return;
+        }
+        captureEfficientLayoutBackdrop(bitmap -> {
+            if (activityDestroyed) {
+                return;
+            }
+            hideLayoutOverlaysForHostedPage();
+            efficientLayoutController().showHome(bitmap);
+            focusLayoutPage();
+        });
+    }
+
+    /** Shortcut: opens a fresh editor without going through the list first. */
+    private void openEfficientLayoutEditor() {
+        if (activityDestroyed) {
+            return;
+        }
+        captureEfficientLayoutBackdrop(bitmap -> {
+            if (activityDestroyed) {
+                return;
+            }
+            hideLayoutOverlaysForHostedPage();
+            efficientLayoutController().openEditor(null, bitmap);
+            focusLayoutPage();
+        });
+    }
+
+    /**
+     * Snapshots the OneStep window for the layout canvas backdrop. Copying this window
+     * also works while another display is focused and leaves no temporary screenshot
+     * files behind.
+     */
+    private void captureEfficientLayoutBackdrop(java.util.function.Consumer<Bitmap> consumer) {
+        if (floatingBallController != null) {
+            floatingBallController.hideForScreenshot();
+        }
+        final View decor = getWindow().getDecorView();
+        decor.postOnAnimation(() -> decor.postOnAnimation(() -> {
+            if (activityDestroyed) {
+                return;
+            }
+            int width = decor.getWidth();
+            int height = decor.getHeight();
+            if (width <= 0 || height <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                finishEfficientLayoutBackdrop(null, consumer);
+                return;
+            }
+            final Bitmap bitmap;
+            try {
+                bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                finishEfficientLayoutBackdrop(null, consumer);
+                return;
+            }
+            try {
+                PixelCopy.request(getWindow(), bitmap, result -> {
+                    Bitmap captured = result == PixelCopy.SUCCESS ? bitmap : null;
+                    if (captured == null && !bitmap.isRecycled()) {
+                        bitmap.recycle();
+                    }
+                    finishEfficientLayoutBackdrop(captured, consumer);
+                }, mainHandler);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Efficient layout backdrop copy failed", e);
+                if (!bitmap.isRecycled()) {
+                    bitmap.recycle();
+                }
+                finishEfficientLayoutBackdrop(null, consumer);
+            }
+        }));
+    }
+
+    private void finishEfficientLayoutBackdrop(Bitmap captured,
+                                               java.util.function.Consumer<Bitmap> consumer) {
+        if (!activityDestroyed && floatingBallController != null) {
+            floatingBallController.restoreAfterScreenshot();
+        }
+        if (!activityDestroyed) {
+            consumer.accept(captured);
+        } else if (captured != null) {
+            captured.recycle();
+        }
+    }
+
+    private EfficientLayoutController efficientLayoutController() {
+        if (efficientLayoutController == null) {
+            installEfficientLayoutContentFactory();
+            efficientLayoutController = new EfficientLayoutController(
+                    new EfficientLayoutController.Host() {
+                        @Override
+                        public Context context() {
+                            return MainActivity.this;
+                        }
+
+                        @Override
+                        public WindowManager windowManager() {
+                            return getWindowManager();
+                        }
+
+                        @Override
+                        public IBinder windowToken() {
+                            View decor = getWindow().getDecorView();
+                            return decor == null ? null : decor.getWindowToken();
+                        }
+
+                        @Override
+                        public int displayWidth() {
+                            return getResources().getDisplayMetrics().widthPixels;
+                        }
+
+                        @Override
+                        public int displayHeight() {
+                            return getResources().getDisplayMetrics().heightPixels;
+                        }
+
+                        @Override
+                        public int displayLeft() {
+                            return 0;
+                        }
+
+                        @Override
+                        public int displayTop() {
+                            return 0;
+                        }
+
+                        @Override
+                        public String displayKey() {
+                            return virtualWindowDisplayKey();
+                        }
+
+                        @Override
+                        public int dp(float value) {
+                            return MainActivity.this.dp(value);
+                        }
+
+                        @Override
+                        public OneStepSettingsStore settingsStore() {
+                            if (settingsStore == null) {
+                                settingsStore = new OneStepSettingsStore(MainActivity.this);
+                            }
+                            return settingsStore;
+                        }
+
+                        @Override
+                        public LauncherAppRepository launcherAppRepository() {
+                            return launcherAppRepository;
+                        }
+
+                        @Override
+                        public List<String> runningPackages() {
+                            return new ArrayList<>(taskBackedAppInstances);
+                        }
+
+                        @Override
+                        public List<LauncherApp> pickerApps() {
+                            List<LauncherApp> candidates = new ArrayList<>(
+                                    launcherApps.size() + unlistedEntryApps.size());
+                            candidates.addAll(launcherApps);
+                            candidates.addAll(unlistedEntryApps);
+                            candidates.sort((first, second) ->
+                                    String.CASE_INSENSITIVE_ORDER.compare(
+                                            first.label == null ? "" : first.label,
+                                            second.label == null ? "" : second.label));
+                            return candidates;
+                        }
+
+                        @Override
+                        public LauncherApp resolveApp(String packageName) {
+                            return findLauncherAppForPackage(packageName);
+                        }
+
+                        @Override
+                        public void onLayoutSaved(EfficientLayout layout) {
+                            OneStepToast.makeText(MainActivity.this,
+                                    "布局已保存：" + layout.displayNote(),
+                                    Toast.LENGTH_SHORT).show();
+                        }
+
+                        @Override
+                        public void onOpenLayout(String layoutId) {
+                            openEfficientLayoutInSlot(layoutId);
+                        }
+
+                        @Override
+                        public void onPageDismissed() {
+                            restoreFloatingBallAfterLayoutPage();
+                            showLayoutOverlaysAfterHostedPage();
+                        }
+
+                        @Override
+                        public void onEditorAppFocused(String instanceKey) {
+                        }
+
+                        @Override
+                        public void showToast(String message) {
+                            OneStepToast.makeText(MainActivity.this, message,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+
+                        @Override
+                        public void showAppPicker(List<LauncherApp> candidates, int maxCount,
+                                                  EfficientLayoutController.AppPickerCallback callback) {
+                            if (floatingBallController != null) {
+                                floatingBallController.setSuppressed(true);
+                            }
+                            final List<LauncherApp> picked = new ArrayList<>();
+                            AppSearchPickerDialog.show(MainActivity.this,
+                                    "添加应用到布局（可多选）", candidates,
+                                    Collections.emptyList(), Math.max(1, maxCount),
+                                    keys -> {
+                                        picked.clear();
+                                        if (keys == null) {
+                                            return;
+                                        }
+                                        for (String key : keys) {
+                                            for (LauncherApp app : candidates) {
+                                                if (app.instanceKey().equals(key)) {
+                                                    picked.add(app);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    },
+                                    () -> {
+                                        // Resume only after the dialog is really gone:
+                                        // the layout page is an overlay above it.
+                                        if (!activityDestroyed && floatingBallController != null) {
+                                            floatingBallController.setSuppressed(false);
+                                        }
+                                        callback.onPicked(new ArrayList<>(picked));
+                                    });
+                        }
+
+                        @Override
+                        public void showNoteDialog(String currentNote,
+                                                   EfficientLayoutController.NoteCallback callback) {
+                            android.widget.EditText input = new android.widget.EditText(
+                                    MainActivity.this);
+                            input.setText(currentNote == null ? "" : currentNote);
+                            input.setSingleLine(true);
+                            input.setSelection(input.getText().length());
+                            final String[] result = {currentNote};
+                            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(
+                                    MainActivity.this)
+                                    .setTitle("布局备注")
+                                    .setView(input)
+                                    .setPositiveButton("确定", (d, which) ->
+                                            result[0] = input.getText().toString())
+                                    .setNegativeButton("取消", null)
+                                    .create();
+                            dialog.setOnDismissListener(d -> callback.onNote(result[0]));
+                            dialog.show();
+                        }
+
+                        @Override
+                        public void showDeleteLayoutConfirm(String layoutNote,
+                                                            Runnable onConfirm,
+                                                            Runnable onCancel) {
+                            final boolean[] confirmed = {false};
+                            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(
+                                    MainActivity.this)
+                                    .setTitle("删除布局")
+                                    .setMessage("确定删除「"
+                                            + (layoutNote == null ? "" : layoutNote)
+                                            + "」吗？删除后无法恢复。")
+                                    .setPositiveButton("删除", (d, which) ->
+                                            confirmed[0] = true)
+                                    .setNegativeButton("取消", null)
+                                    .create();
+                            dialog.setOnDismissListener(d -> {
+                                if (confirmed[0]) {
+                                    if (onConfirm != null) {
+                                        onConfirm.run();
+                                    }
+                                } else if (onCancel != null) {
+                                    onCancel.run();
+                                }
+                            });
+                            dialog.show();
+                            android.widget.Button positive = dialog.getButton(
+                                    android.app.AlertDialog.BUTTON_POSITIVE);
+                            if (positive != null) {
+                                positive.setTextColor(0xffe5484d);
+                            }
+                        }
+
+                        @Override
+                        public void forceStopPackages(java.util.Collection<String> packages,
+                                                      Runnable onFinished) {
+                            forceStopLayoutPackages(packages, onFinished);
+                        }
+                    });
+        }
+        return efficientLayoutController;
+    }
+
+    private void installEfficientLayoutContentFactory() {
+        EfficientLayoutController.setLayoutContentFactory((context, app) -> {
+            final int pseudoSlot = allocateLayoutAppSlot();
+            if (pseudoSlot < 0) {
+                return null;
+            }
+            bindLayoutAppSlot(pseudoSlot, app);
+            RootVirtualDisplayHost host = new RootVirtualDisplayHost(
+                    MainActivity.this, context, pseudoSlot, rootVirtualDisplayCallbacks,
+                    false, true, true, true);
+            return new VirtualDisplayContent(host,
+                    () -> releaseLayoutAppSlot(pseudoSlot));
+        });
+    }
+
+    private void forceStopLayoutPackages(java.util.Collection<String> packages,
+                                         Runnable onFinished) {
+        final List<String> targets = new ArrayList<>();
+        if (packages != null) {
+            for (String packageName : packages) {
+                if (!TextUtils.isEmpty(packageName)
+                        && !TextUtils.equals(packageName, getPackageName())
+                        && !targets.contains(packageName)) {
+                    targets.add(packageName);
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            if (onFinished != null) {
+                mainHandler.post(onFinished);
+            }
+            return;
+        }
+        mediaRootExecutor.execute(() -> {
+            for (String packageName : targets) {
+                try {
+                    runMainPrivilegedCommand(
+                            "am force-stop " + mainShellQuote(packageName),
+                            "force-stop layout app " + packageName, false);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Force-stop layout app failed: " + packageName, e);
+                }
+            }
+            if (onFinished != null) {
+                mainHandler.post(onFinished);
+            }
+        });
+    }
+
+    /** Keeps the layout page above the floating ball and every slot overlay. */
+    private void focusLayoutPage() {
+        if (efficientLayoutController == null || !efficientLayoutController.isShowing()) {
+            return;
+        }
+        suspendWindowInputRouting();
+        if (floatingBallController != null) {
+            floatingBallController.collapse();
+            floatingBallController.setSuppressed(true);
+        }
+        mainHandler.postDelayed(() -> {
+            if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
+                efficientLayoutController.raise();
+            }
+        }, 60L);
+    }
+
+    private void restoreFloatingBallAfterLayoutPage() {
+        if (floatingBallController != null && !activityDestroyed) {
+            floatingBallController.setSuppressed(false);
+        }
+        scheduleSideInputProtectionSync();
+    }
+
+    /**
+     * Rebuilds a saved layout for this display when its resolution differs, then opens
+     * every app as a small window inside one slot region.
+     */
+    private void openEfficientLayoutInSlot(String layoutId) {
+        if (activityDestroyed || TextUtils.isEmpty(layoutId)) {
+            return;
+        }
+        EfficientLayout layout = efficientLayoutStore == null ? null
+                : efficientLayoutStore.loadLayout(layoutId);
+        if (layout == null || layout.isEmpty()) {
+            OneStepToast.makeText(this, "布局为空或不存在", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String conflicts = describeLayoutOpenConflicts(layout);
+        if (!TextUtils.isEmpty(conflicts)) {
+            OneStepToast.makeText(this, "无法打开布局：" + conflicts,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final int targetWidth = getResources().getDisplayMetrics().widthPixels;
+        final int targetHeight = getResources().getDisplayMetrics().heightPixels;
+        // Always derive the opening configuration from the saved rectangles: an equal
+        // resolution returns them unchanged, a different one scales the whole canvas.
+        List<EfficientLayoutGeometry.Rect> targetRects =
+                EfficientLayoutGeometry.windowsForResolution(layout, targetWidth, targetHeight);
+
+        int slot = chooseLayoutSlot();
+        if (slot < 0) {
+            OneStepToast.makeText(this, "没有可用的 slot 打开布局", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Give the layout a short window in which user app launches still open as
+        // floating windows even when 小窗启动 is off.
+        floatingWindowsAllowedUntilUptime = SystemClock.uptimeMillis() + 1500L;
+        if (efficientLayoutController != null) {
+            efficientLayoutController.dismissPage();
+        }
+        restoreFloatingBallAfterLayoutPage();
+        openLayoutInSlot(slot, layout, targetRects, targetWidth, targetHeight);
+    }
+
+    /** Where a package is currently open: 浮窗, slot, or 高效布局「note」. */
+    private List<String> openLocationsForPackage(String packageName) {
+        List<String> locations = new ArrayList<>();
+        if (TextUtils.isEmpty(packageName)) {
+            return locations;
+        }
+        if (findFloatingWindow(packageName) != null) {
+            locations.add("浮窗");
+        }
+        if (isPackageInWindowSlot(packageName)) {
+            locations.add("slot");
+        }
+        String layoutNote = findLayoutContainingPackage(packageName);
+        if (layoutNote != null) {
+            locations.add(TextUtils.isEmpty(layoutNote)
+                    ? "高效布局" : "高效布局「" + layoutNote + "」");
+        }
+        return locations;
+    }
+
+    private static boolean containsLayoutLocation(List<String> locations) {
+        if (locations == null) {
+            return false;
+        }
+        for (String location : locations) {
+            if (location != null && location.startsWith("高效布局")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 「应用名」已在浮窗、slot中打开 */
+    private static String formatOpenConflict(String label, String packageName,
+                                             List<String> locations) {
+        if (locations == null || locations.isEmpty()) {
+            return "";
+        }
+        String name = TextUtils.isEmpty(label) ? packageName : label;
+        StringBuilder message = new StringBuilder();
+        message.append("「").append(name).append("」已在");
+        for (int index = 0; index < locations.size(); index++) {
+            if (index > 0) {
+                message.append("、");
+            }
+            message.append(locations.get(index));
+        }
+        message.append("中打开");
+        return message.toString();
+    }
+
+    private String describeOpenConflictForPackage(String label, String packageName) {
+        return formatOpenConflict(label, packageName,
+                openLocationsForPackage(packageName));
+    }
+
+    /**
+     * Lists layout apps that are already open in a floating window, a slot or another
+     * 高效布局. Returns an empty string when every app is free to open.
+     */
+    private String describeLayoutOpenConflicts(EfficientLayout layout) {
+        if (layout == null) {
+            return "";
+        }
+        StringBuilder message = new StringBuilder();
+        List<String> checked = new ArrayList<>();
+        for (EfficientLayout.AppWindow window : layout.apps) {
+            if (window == null || !window.isValid()
+                    || TextUtils.isEmpty(window.packageName)
+                    || checked.contains(window.packageName)) {
+                continue;
+            }
+            String packageName = window.packageName;
+            checked.add(packageName);
+            String conflict = describeOpenConflictForPackage(
+                    window.label, packageName);
+            if (TextUtils.isEmpty(conflict)) {
+                continue;
+            }
+            if (message.length() > 0) {
+                message.append("；");
+            }
+            message.append(conflict);
+        }
+        if (message.length() == 0) {
+            return "";
+        }
+        return message + "，请先关闭后再打开";
+    }
+
+    /**
+     * Slot-open validation: an app already in a slot passes (its slot is focused);
+     * an app open in a floating window or efficient layout is rejected with a prompt.
+     */
+    private boolean checkSlotOpenConflict(LauncherApp app) {
+        if (app == null) {
+            return false;
+        }
+        List<String> blocking = new ArrayList<>();
+        for (String location : openLocationsForPackage(app.packageName)) {
+            if (!"slot".equals(location)) {
+                blocking.add(location);
+            }
+        }
+        if (blocking.isEmpty()) {
+            return false;
+        }
+        String conflict = formatOpenConflict(app.label, app.packageName, blocking);
+        OneStepToast.makeText(this,
+                "无法打开：" + conflict + "，请先关闭后再打开",
+                Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    private boolean isPackageInWindowSlot(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+            if (isLayoutSlot(slot) || embeddedSlotClosing[slot]) {
+                continue;
+            }
+            LauncherApp app = windowApps[slot];
+            if (app == null) {
+                continue;
+            }
+            if (packageName.equals(app.packageName)) {
+                return true;
+            }
+            if (app.componentName != null
+                    && packageName.equals(app.componentName.getPackageName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String findLayoutContainingPackage(String packageName) {
+        for (LayoutSlotSession session : layoutSessions.values()) {
+            if (session == null) {
+                continue;
+            }
+            boolean running = session.host != null
+                    ? session.host.containsPackage(packageName)
+                    : false;
+            if (!running && session.layout != null) {
+                for (EfficientLayout.AppWindow window : session.layout.apps) {
+                    if (window != null && packageName.equals(window.packageName)) {
+                        running = true;
+                        break;
+                    }
+                }
+            }
+            if (running) {
+                return session.layout == null ? "" : session.layout.displayNote();
+            }
+        }
+        return null;
+    }
+
+    private int chooseLayoutSlot() {
+        int mainSlot = activeMainSlot;
+        boolean mainShowsDesktop = isDisplayedMainDesktopSlot(mainSlot)
+                || isDesktopHomeSlot(mainSlot);
+        if (!mainShowsDesktop) {
+            int desktopSlot = findDesktopAppSlot();
+            if (desktopSlot >= 0) {
+                return desktopSlot;
+            }
+            int desktopHomeSlot = findDesktopHomeSlot();
+            if (desktopHomeSlot >= 0) {
+                return desktopHomeSlot;
+            }
+        }
+        int emptySide = findEmptySideSlot();
+        if (emptySide >= 0) {
+            return emptySide;
+        }
+        int emptyMain = findEmptyInactiveMainSlot();
+        if (emptyMain >= 0) {
+            return emptyMain;
+        }
+        // Every slot is busy: the active main slot is the remaining whole region.
+        return mainSlot;
+    }
+
+    private void openLayoutInSlot(int slot, EfficientLayout layout,
+                                  List<EfficientLayoutGeometry.Rect> targetRects,
+                                  int targetWidth, int targetHeight) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS) {
+            return;
+        }
+        closeLayoutSession(slot, false, () -> {
+            if (activityDestroyed) {
+                return;
+            }
+            if (embeddedSlotClosing[slot]) {
+                return;
+            }
+            releaseSlotContentForLayout(slot, () -> installLayoutSession(slot, layout,
+                    targetRects, targetWidth, targetHeight));
+        });
+    }
+
+    /** Frees whatever a regular slot held before its layout region is installed. */
+    private void releaseSlotContentForLayout(int slot, Runnable onReleased) {
+        if (isDesktopHomeSlot(slot)) {
+            windowViews[slot].hideDesktopHome();
+            onReleased.run();
+            return;
+        }
+        if (isInternalSettingsSlot(slot)) {
+            hideInternalSettingsPage();
+            onReleased.run();
+            return;
+        }
+        LauncherApp previousApp = windowApps[slot];
+        EmbeddedAppHost previousHost = embeddedHosts[slot];
+        if (previousApp == null || previousHost == null) {
+            onReleased.run();
+            return;
+        }
+        embeddedSlotClosing[slot] = true;
+        embeddedSyncGenerations[slot]++;
+        previousHost.invalidateTaskResolution();
+        windowViews[slot].setLiveAppVisible(false);
+        Runnable finish = () -> mainHandler.post(() -> {
+            if (slot >= 0 && slot < MAX_WINDOWS) {
+                embeddedSlotClosing[slot] = false;
+                if (windowApps[slot] == previousApp) {
+                    windowApps[slot] = null;
+                }
+                if (embeddedHosts[slot] == previousHost) {
+                    embeddedHosts[slot] = null;
+                }
+                installFreshEmbeddedHost(slot);
+                renderWindows();
+            }
+            onReleased.run();
+        });
+        try {
+            previousHost.closeApp(previousApp, finish);
+        } catch (RuntimeException e) {
+            previousHost.release();
+            finish.run();
+        }
+    }
+
+    private void installLayoutSession(int slot, EfficientLayout layout,
+                                      List<EfficientLayoutGeometry.Rect> targetRects,
+                                      int targetWidth, int targetHeight) {
+        {
+            final LayoutSlotSession session = new LayoutSlotSession();
+            session.layoutId = layout.id;
+            session.layout = layout.copy();
+            session.syntheticApp = createLayoutSyntheticApp(layout);
+            session.host = new EmbeddedLayoutHost(this, new EmbeddedLayoutHost.Callbacks() {
+                @Override
+                public Context context() {
+                    return MainActivity.this;
+                }
+
+                @Override
+                public RootVirtualDisplayHost.Callbacks rootCallbacks() {
+                    return rootVirtualDisplayCallbacks;
+                }
+
+                @Override
+                public int dp(float value) {
+                    return MainActivity.this.dp(value);
+                }
+
+                @Override
+                public void onLayoutAppFocused(String instanceKey) {
+                    session.focusedInstanceKey = instanceKey == null ? "" : instanceKey;
+                }
+
+                @Override
+                public void onLayoutAllClosed() {
+                }
+
+                @Override
+                public int allocateLayoutSlot(LauncherApp app) {
+                    int pseudoSlot = allocateLayoutAppSlot();
+                    if (pseudoSlot >= 0) {
+                        bindLayoutAppSlot(pseudoSlot, app);
+                    }
+                    return pseudoSlot;
+                }
+
+                @Override
+                public void releaseLayoutSlot(int slot) {
+                    releaseLayoutAppSlot(slot);
+                }
+
+                @Override
+                public boolean isSlotMinimized() {
+                    // A layout slot moved to the side rail is only a preview: its
+                    // chrome toolbars and minimised-app dock stay hidden.
+                    return !isMainPaneSlot(slot);
+                }
+
+                @Override
+                public int layoutSlotScreenEdge() {
+                    View slotView = windowViews[slot];
+                    int screenWidth = getResources().getDisplayMetrics().widthPixels;
+                    if (slotView == null || screenWidth <= 0) {
+                        return -1;
+                    }
+                    int[] location = new int[2];
+                    slotView.getLocationOnScreen(location);
+                    int width = slotView.getWidth() > 0
+                            ? slotView.getWidth() : screenWidth;
+                    int centerX = location[0] + width / 2;
+                    return centerX <= screenWidth / 2 ? -1 : 1;
+                }
+            });
+            layoutSessions.put(slot, session);
+            windowApps[slot] = session.syntheticApp;
+            embeddedHosts[slot] = session.host;
+            windowViews[slot].hideDesktopHome();
+            windowViews[slot].attachEmbeddedHost(session.host.getView());
+            windowViews[slot].setLiveAppVisible(true);
+            renderWindows();
+            boolean started = session.host.startLayout(layout, targetRects,
+                    targetWidth, targetHeight);
+            if (!started) {
+                closeLayoutSession(slot, false, null);
+                OneStepToast.makeText(this, "布局打开失败", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            session.host.refreshContainerSize(true);
+            windowViews[slot].post(() -> {
+                if (layoutSessions.get(slot) == session) {
+                    session.host.refreshContainerSize(true);
+                }
+            });
+            if (slot != activeMainSlot) {
+                switchMainSlot(slot, true);
+            } else {
+                applyWindowLayout(true);
+            }
+            scheduleHostedDisplayFocus("efficient layout opened");
+            OneStepToast.makeText(this, "已打开布局：" + layout.displayNote(),
+                    Toast.LENGTH_SHORT).show();
+            Log.i(TAG, "Efficient layout opened: id=" + layout.id + " slot=" + slot
+                    + " apps=" + layout.appCount()
+                    + " target=" + targetWidth + "x" + targetHeight);
+        }
+    }
+
+    /** Placeholder app bound to a layout slot; it is never launched by a host. */
+    private LauncherApp createLayoutSyntheticApp(EfficientLayout layout) {
+        String name = "layout://" + layout.id;
+        String label = "高效布局 · " + layout.displayNote();
+        return new LauncherApp(label, new ComponentName(name, "layout"), null);
+    }
+
+    private boolean isLayoutSlot(int slot) {
+        return layoutSessions.containsKey(slot);
+    }
+
+    /** Reserves one pseudo slot for an app rendered inside a layout region. */
+    int allocateLayoutAppSlot() {
+        for (int index = 0; index < layoutAppSlotUsed.length; index++) {
+            if (!layoutAppSlotUsed[index]) {
+                layoutAppSlotUsed[index] = true;
+                int slot = LAYOUT_APP_SLOT_BASE + index;
+                embeddedSlotClosing[slot] = false;
+                windowApps[slot] = null;
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    void bindLayoutAppSlot(int slot, LauncherApp app) {
+        if (slot >= LAYOUT_APP_SLOT_BASE && slot < SLOT_CAPACITY) {
+            windowApps[slot] = app;
+        }
+    }
+
+    void releaseLayoutAppSlot(int slot) {
+        if (slot < LAYOUT_APP_SLOT_BASE || slot >= SLOT_CAPACITY) {
+            return;
+        }
+        windowApps[slot] = null;
+        embeddedSlotClosing[slot] = false;
+        layoutAppSlotUsed[slot - LAYOUT_APP_SLOT_BASE] = false;
+    }
+
+    private LayoutSlotSession layoutSession(int slot) {
+        return layoutSessions.get(slot);
+    }
+
+    /** Kills every app in the slot's layout, then releases the slot region. */
+    private void closeLayoutSession(int slot, boolean kill, Runnable onFinished) {
+        final LayoutSlotSession session = layoutSessions.remove(slot);
+        if (session == null) {
+            if (onFinished != null) {
+                mainHandler.post(onFinished);
+            }
+            return;
+        }
+        if (embeddedHosts[slot] == session.host) {
+            embeddedHosts[slot] = null;
+        }
+        if (windowApps[slot] == session.syntheticApp) {
+            windowApps[slot] = null;
+        }
+        clearHostedAppRevealState(slot);
+        if (windowViews[slot] != null) {
+            windowViews[slot].setLiveAppVisible(false);
+            windowViews[slot].animate().cancel();
+            windowViews[slot].setTranslationX(0f);
+            windowViews[slot].setTranslationY(0f);
+            windowViews[slot].setScaleX(1f);
+            windowViews[slot].setScaleY(1f);
+            windowViews[slot].setAlpha(1f);
+        }
+        renderWindows();
+        applyWindowLayout(false);
+        Runnable finish = () -> {
+            if (embeddedHosts[slot] == null) {
+                installFreshEmbeddedHost(slot);
+            }
+            renderWindows();
+            applyWindowLayout(false);
+            if (kill) {
+                settleClosedLayoutSlot(slot);
+            }
+            if (onFinished != null) {
+                onFinished.run();
+            }
+        };
+        if (kill) {
+            session.host.closeAll(() -> {
+                if (efficientLayoutStore != null) {
+                    // layout window configurations stay with the saved layout
+                }
+                finish.run();
+            });
+        } else {
+            session.host.release();
+            finish.run();
+        }
+    }
+
+    /**
+     * A layout in a main pane ended (kill / dismiss): the emptied slot goes back to the
+     * side rail and the main pane shows the built-in desktop. If the desktop is already
+     * hosted in another slot, that slot is promoted instead; when there is no free side
+     * slot to swap with, the desktop is shown directly in the main slot.
+     */
+    private void settleClosedLayoutSlot(int slot) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS) {
+            return;
+        }
+        if (activeMainSlot != slot || !isMainPaneSlot(slot)
+                || hasWindowContent(slot) || embeddedSlotClosing[slot]) {
+            return;
+        }
+        int otherMain = getOtherMainSlot(slot);
+        if (otherMain >= 0 && !embeddedSlotClosing[otherMain]
+                && hasWindowContent(otherMain)) {
+            activateMainPane(otherMain, true);
+            return;
+        }
+        // Promote an existing built-in desktop slot; the emptied slot slides to the side.
+        int desktopSlot = findDesktopAppSlot();
+        if (desktopSlot < 0) {
+            desktopSlot = findDesktopHomeSlot();
+        }
+        if (desktopSlot >= 0 && desktopSlot != slot && !embeddedSlotClosing[desktopSlot]
+                && hasWindowContent(desktopSlot)) {
+            switchMainSlot(desktopSlot, true);
+            return;
+        }
+        // Move the empty main slot to the side by promoting an empty side slot and
+        // putting the built-in desktop there.
+        int emptySide = findEmptySideSlot();
+        if (emptySide >= 0) {
+            showBuiltInDesktopInEmptySideSlot(emptySide);
+            if (activeMainSlot == emptySide
+                    || pendingDesktopHomeSlot == emptySide
+                    || pendingMainAppStartSlot == emptySide) {
+                return;
+            }
+        }
+        // No free side slot (or promotion was blocked): show the built-in desktop in
+        // the main slot itself.
+        LauncherApp desktopApp = resolveBuiltInDesktopApp();
+        if (desktopApp != null) {
+            int existing = findSlotByComponent(desktopApp.componentName);
+            if (existing >= 0 && existing != slot && !embeddedSlotClosing[existing]) {
+                switchMainSlot(existing, true);
+                return;
+            }
+            if (!isDesktopHeldInOtherSlot(desktopApp, slot)) {
+                startAppInSlot(slot, desktopApp);
+            }
+            return;
+        }
+        windowViews[slot].hideDesktopHome();
+        windowViews[slot].showDesktopHome();
+        renderWindows();
+        animateDesktopHomeAppear(slot);
+        Log.i(TAG, "Layout slot closed in main: empty slot moved to side, "
+                + "desktop shown in main slot " + slot);
+    }
+
+    /** Back gesture target: the focused app inside the layout, or the layout's first app. */
+    private boolean sendBackToLayoutSlot(int slot) {
+        LayoutSlotSession session = layoutSession(slot);
+        if (session == null || session.host == null) {
+            return false;
+        }
+        session.host.sendBack();
+        return true;
+    }
+
+    /** 杀死应用 / opposite side swipe: kill every app in the layout and free the slot. */
+    private void killLayoutSlot(int slot) {
+        closeLayoutSession(slot, true, () -> OneStepToast.makeText(this,
+                "已关闭布局并结束全部应用", Toast.LENGTH_SHORT).show());
+    }
+
+    /** Floating windows are allowed briefly while a layout is being opened. */
+    private boolean isLayoutLaunching() {
+        return SystemClock.uptimeMillis() < floatingWindowsAllowedUntilUptime;
+    }
+
     private FloatingBallController createFloatingBallController() {
         rebindNotificationListenerIfEnabled();
         return new FloatingBallController(this, new FloatingBallController.Callbacks() {
@@ -10691,6 +11748,11 @@ public class MainActivity extends Activity {
             @Override
             public void onToggleWindowLaunch() {
                 toggleWindowLaunch();
+            }
+
+            @Override
+            public void onEfficientLayout() {
+                toggleEfficientLayoutHome();
             }
 
             @Override
@@ -11012,6 +12074,22 @@ public class MainActivity extends Activity {
             }
             return shown;
         }
+        // Validate that the app is not already hosted elsewhere before creating a
+        // new single-app floating window (openAppFromUser checks too; this covers
+        // slot-to-floating conversions).
+        List<String> locations = openLocationsForPackage(packageName);
+        if (!locations.isEmpty()) {
+            LauncherApp resolved = launcherAppRepository == null ? null
+                    : launcherAppRepository.loadLauncherApp(packageName);
+            String label = resolved != null && !TextUtils.isEmpty(resolved.label)
+                    ? resolved.label : packageName;
+            String conflict = formatOpenConflict(label, packageName, locations);
+            OneStepToast.makeText(this,
+                    "无法打开浮窗：" + conflict + "，请先关闭后再打开",
+                    Toast.LENGTH_LONG).show();
+            Log.i(TAG, "Floating window open blocked: " + conflict);
+            return false;
+        }
         int slot = findFreeFloatingWindowSlot();
         if (slot < 0) {
             OneStepToast.makeText(this,
@@ -11074,6 +12152,7 @@ public class MainActivity extends Activity {
         if (minimizedWindowDock != null) {
             minimizedWindowDock.suspend();
         }
+        hideLayoutOverlaysForHostedPage();
     }
 
     private void showFloatingWindowsAfterHostedPage() {
@@ -11084,6 +12163,28 @@ public class MainActivity extends Activity {
         }
         if (minimizedWindowDock != null) {
             minimizedWindowDock.resume();
+        }
+        showLayoutOverlaysAfterHostedPage();
+    }
+
+    /** Layout child chrome/dock are system overlays: hide them with full-screen pages. */
+    private void hideLayoutOverlaysForHostedPage() {
+        for (LayoutSlotSession session : layoutSessions.values()) {
+            if (session != null && session.host != null) {
+                session.host.hideOverlaysForHostedPage();
+            }
+        }
+    }
+
+    private void showLayoutOverlaysAfterHostedPage() {
+        if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
+            // The 高效布局 page is itself a system overlay; keep slot chrome hidden.
+            return;
+        }
+        for (LayoutSlotSession session : layoutSessions.values()) {
+            if (session != null && session.host != null) {
+                session.host.showOverlaysAfterHostedPage();
+            }
         }
     }
 
@@ -11541,6 +12642,14 @@ public class MainActivity extends Activity {
                 || embeddedSlotClosing[slot]) {
             return;
         }
+        if (isLayoutSlot(slot)) {
+            // 反方向划出: layouts do not support re-opening as floating windows.
+            OneStepToast.makeText(this, "高效布局不支持此操作", Toast.LENGTH_SHORT).show();
+            if (windowViews[slot] != null) {
+                settleSideWindowBack(windowViews[slot]);
+            }
+            return;
+        }
         LauncherApp app = windowApps[slot];
         if (app == null || isDesktopHomeSlot(slot) || isInternalSettingsSlot(slot)
                 || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
@@ -11565,6 +12674,10 @@ public class MainActivity extends Activity {
      */
     private void openMainSlotAsFloating() {
         final int slot = activeMainSlot;
+        if (isLayoutSlot(slot)) {
+            OneStepToast.makeText(this, "高效布局不支持此操作", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || embeddedSlotClosing[slot]
                 || isDisplayedMainDesktopSlot(slot) || isInternalSettingsSlot(slot)) {
             OneStepToast.makeText(this, "主窗口没有可窗口化的应用",
@@ -11849,6 +12962,10 @@ public class MainActivity extends Activity {
         if (slot < 0 || slot >= MAX_WINDOWS) {
             return;
         }
+        if (isLayoutSlot(slot)) {
+            OneStepToast.makeText(this, "高效布局不支持放入后台", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (isDisplayedMainDesktopSlot(slot) || isInternalSettingsSlot(slot)) {
             OneStepToast.makeText(this, "当前主屏没有可放入后台的应用", Toast.LENGTH_SHORT).show();
             return;
@@ -11900,6 +13017,11 @@ public class MainActivity extends Activity {
                 openAppFromUser(app);
             });
         });
+    }
+
+    /** Layout hosts resolve app entries through the same catalog as slots. */
+    LauncherAppRepository launcherAppRepositoryForLayout() {
+        return launcherAppRepository;
     }
 
     private LauncherApp findLauncherAppForPackage(String packageName) {
@@ -12206,6 +13328,10 @@ public class MainActivity extends Activity {
      * dismisses the app in the active main slot.
      */
     private void killFloatingBallTarget() {
+        if (isLayoutSlot(activeMainSlot)) {
+            killLayoutSlot(activeMainSlot);
+            return;
+        }
         if (isInternalSettingsSlot(activeMainSlot)) {
             Log.i(TAG, "杀死应用：当前主 slot 是设置页面，忽略");
             return;
@@ -12348,7 +13474,8 @@ public class MainActivity extends Activity {
     private List<FloatingBallItem> collectOpenedAppItems() {
         List<FloatingBallItem> items = new ArrayList<>();
         for (int slot : getVisualSlotOrder()) {
-            if (!isWindowSlotEnabled(slot) || embeddedSlotClosing[slot]) {
+            if (!isWindowSlotEnabled(slot) || embeddedSlotClosing[slot]
+                    || isLayoutSlot(slot)) {
                 continue;
             }
             LauncherApp app = windowApps[slot];

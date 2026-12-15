@@ -23,6 +23,10 @@ public interface VirtualWindowContent {
         return 0;
     }
 
+    /** Rotates the app content inside the unchanged window: 0, 1, 2, 3 (x90°). */
+    default void setContentRotation(int rotation) {
+    }
+
     /** The window frame changed; virtual-display backends resize their display here. */
     default void onBoundsChanged() {
     }

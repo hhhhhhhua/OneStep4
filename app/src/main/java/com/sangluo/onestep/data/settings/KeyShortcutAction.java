@@ -18,7 +18,9 @@ public enum KeyShortcutAction {
     TOGGLE_NOTE("打开/小化记笔记"),
     SCREEN_TRANSLATE("翻译"),
     TOGGLE_WINDOW_LAUNCH("开启/关闭小窗启动"),
-    WINDOW_SWITCHER("小窗切换");
+    WINDOW_SWITCHER("小窗切换"),
+    LAYOUT_HOME("高效布局首页"),
+    LAYOUT_EDITOR("新建/编辑高效布局");
 
     public final String label;
 

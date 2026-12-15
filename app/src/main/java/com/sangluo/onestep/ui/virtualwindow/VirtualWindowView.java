@@ -63,6 +63,9 @@ public final class VirtualWindowView extends FrameLayout {
 
         void onOrientationToggled();
 
+        /** Title-bar rotate icon: cycle app content through four directions. */
+        void onContentRotateClicked();
+
         /** Title-bar action: move the app into an empty side slot. */
         void onMoveToSlotClicked();
 
@@ -179,12 +182,15 @@ public final class VirtualWindowView extends FrameLayout {
     private final View bottomHandle;
     private final View[] cornerHandles = new View[4];
     private final View handleBarView;
+    private View layoutResizeGrip;
     private int handleDotColor = HANDLE_DOT_COLOR;
 
     private final int handleHitPx;
     private final int touchSlopPx;
 
     private boolean minimized;
+    /** 高效布局 windows show app content only; dragging/resizing stays available. */
+    private boolean minimalChrome;
     private boolean toolbarVisible;
     /** The toolbar was opened by hovering the handle, so it folds away on its own. */
     private boolean toolbarHoverShown;
@@ -260,6 +266,20 @@ public final class VirtualWindowView extends FrameLayout {
         densityButton.setOnClickListener(v -> showDensityMenu());
         applyBarHoverBackground(densityButton);
         titleBar.addView(densityButton, squareButton());
+
+        ImageView rotateButton = new ImageView(context);
+        rotateButton.setImageResource(R.drawable.ic_window_rotate_cycle);
+        rotateButton.setColorFilter(BUTTON_TEXT_COLOR);
+        rotateButton.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        rotateButton.setPadding(dp(5), dp(5), dp(5), dp(5));
+        rotateButton.setContentDescription("旋转内容方向");
+        rotateButton.setClickable(true);
+        rotateButton.setOnClickListener(v -> {
+            dismissAspectMenu();
+            callbacks.onContentRotateClicked();
+        });
+        applyBarHoverBackground(rotateButton);
+        titleBar.addView(rotateButton, squareButton());
 
         ImageView orientationButton = new ImageView(context);
         orientationButton.setImageResource(R.drawable.ic_window_orientation);
@@ -342,6 +362,13 @@ public final class VirtualWindowView extends FrameLayout {
         barLp.topMargin = dp(HANDLE_DOT_TOP_DP);
         handleBar.addView(handleBarView, barLp);
         handleBar.setOnTouchListener(new HandleTouchListener());
+
+        // --- editor resize grip (高效布局 minimal chrome) ---------------------
+        layoutResizeGrip = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT);
+        layoutResizeGrip.setVisibility(GONE);
+        LayoutParams editorGripLp = new LayoutParams(dp(46), dp(46),
+                Gravity.BOTTOM | Gravity.END);
+        addView(layoutResizeGrip, editorGripLp);
 
         // --- resize grips ----------------------------------------------------
         gripView = new View(context);
@@ -724,7 +751,28 @@ public final class VirtualWindowView extends FrameLayout {
         }
     }
 
+    /** Content-only chrome for the 高效布局 editor canvas. */
+    public void setMinimalChrome(boolean minimalChrome) {
+        if (this.minimalChrome == minimalChrome) {
+            return;
+        }
+        this.minimalChrome = minimalChrome;
+        if (minimalChrome) {
+            titleBar.setVisibility(GONE);
+            toolbarVisible = false;
+            toolbarHoverShown = false;
+        }
+        if (layoutResizeGrip != null) {
+            layoutResizeGrip.setVisibility(minimalChrome && !minimized ? VISIBLE : GONE);
+        }
+    }
+
     private void toggleToolbar() {
+        if (minimalChrome) {
+            // No toolbar in the 高效布局 editor: a bottom-right drag grip replaces it.
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            return;
+        }
         if (toolbarVisible) {
             hideToolbar();
         } else {

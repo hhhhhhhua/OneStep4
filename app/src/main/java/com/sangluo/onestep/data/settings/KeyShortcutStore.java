@@ -24,6 +24,7 @@ public final class KeyShortcutStore {
     private static final String PREF_WINDOW_LAUNCH_KEY_MIGRATED = "window_launch_key_migrated";
     private static final String PREF_WINDOW_SWITCHER_KEY_MIGRATED =
             "window_switcher_key_migrated";
+    private static final String PREF_LAYOUT_KEYS_MIGRATED = "layout_keys_migrated";
 
     private final SharedPreferences preferences;
 
@@ -61,6 +62,7 @@ public final class KeyShortcutStore {
         migrateTranslateShortcut(shortcuts);
         migrateWindowLaunchShortcut(shortcuts);
         migrateWindowSwitcherShortcut(shortcuts);
+        migrateLayoutShortcuts(shortcuts);
         return shortcuts;
     }
 
@@ -154,6 +156,24 @@ public final class KeyShortcutStore {
         preferences.edit().putBoolean(PREF_WINDOW_SWITCHER_KEY_MIGRATED, true).apply();
     }
 
+    /**
+     * Existing installs gain the 高效布局 defaults: RightCtrl+Tab opens the layout home,
+     * RightCtrl+Shift+Tab opens a fresh editor.
+     */
+    private void migrateLayoutShortcuts(List<KeyShortcut> shortcuts) {
+        if (preferences.getBoolean(PREF_LAYOUT_KEYS_MIGRATED, false)) {
+            return;
+        }
+        boolean changed = addMissingShortcut(shortcuts,
+                KeyShortcutAction.LAYOUT_HOME, "RCTRL+KEY_TAB");
+        changed |= addMissingShortcut(shortcuts,
+                KeyShortcutAction.LAYOUT_EDITOR, "RCTRL+RSHIFT+KEY_TAB");
+        if (changed) {
+            save(shortcuts);
+        }
+        preferences.edit().putBoolean(PREF_LAYOUT_KEYS_MIGRATED, true).apply();
+    }
+
     private static boolean addMissingShortcut(List<KeyShortcut> shortcuts,
                                               KeyShortcutAction action, String keySpec) {
         boolean hasAction = false;
@@ -192,6 +212,9 @@ public final class KeyShortcutStore {
         defaults.add(new KeyShortcut("RCTRL+KEY_EQUAL", KeyShortcutAction.SCREEN_TRANSLATE));
         defaults.add(new KeyShortcut("RCTRL+KEY_MINUS", KeyShortcutAction.TOGGLE_WINDOW_LAUNCH));
         defaults.add(new KeyShortcut("LALT+KEY_TAB", KeyShortcutAction.WINDOW_SWITCHER));
+        defaults.add(new KeyShortcut("RCTRL+KEY_TAB", KeyShortcutAction.LAYOUT_HOME));
+        defaults.add(new KeyShortcut("RCTRL+RSHIFT+KEY_TAB",
+                KeyShortcutAction.LAYOUT_EDITOR));
         return defaults;
     }
 
