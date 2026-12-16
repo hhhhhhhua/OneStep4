@@ -1168,10 +1168,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             return false;
         }
         // Shortcut entries can launch a WebAPK shell whose task still exists on the
-        // default display (for example after OneStep restarted). Remove stale tasks for
-        // this package before starting the shortcut so its singleTask activities stay on
-        // this host's display instead of pulling an old task to another display.
-        rootInputBridgeClient.removeTasksForPackage(
+        // default display (for example after OneStep restarted). Remove only stale tasks
+        // on the default display: a layout can host several shortcuts from the same
+        // package (e.g. 小X分身 shortcuts), and those are already on OneStep displays.
+        rootInputBridgeClient.removeStaleTasksForShortcut(
                 getRootInputBridgeToken(), app.packageName, app.userId());
         Intent shortcutIntent = app.createLaunchIntent();
         boolean launched = false;
@@ -3655,6 +3655,104 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             Log.w(TAG, "Queue content-driven display rotation failed: "
                     + e.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Lets a layout host wait until a shortcut launch has moved past its initial
+     * launcher activity before starting another shortcut from the same package.
+     * Concurrent launches of the same process on two displays make Android route
+     * child starts made from a service/application context to the process's newest
+     * top task, which collapses both shortcut flows onto one display.
+     */
+    void waitForLayoutShortcutAdvance(LauncherApp app, Runnable onSettled) {
+        if (onSettled == null) {
+            return;
+        }
+        if (app == null || !app.isShortcutEntry()) {
+            onSettled.run();
+            return;
+        }
+        Intent launchIntent = app.createLaunchIntent();
+        ComponentName initialComponent = launchIntent == null
+                ? null : launchIntent.getComponent();
+        if (initialComponent == null) {
+            onSettled.run();
+            return;
+        }
+        final String initial = initialComponent.flattenToString();
+        waitForLayoutShortcutLaunchIssued(app, initial,
+                SystemClock.uptimeMillis() + 3500L, onSettled);
+    }
+
+    /**
+     * A layout host may still be waiting for its virtual display/surface before the
+     * shortcut launch is actually issued; only start watching for chain progress once
+     * this host has really launched its shortcut on its own display.
+     */
+    private void waitForLayoutShortcutLaunchIssued(LauncherApp app, String initialComponent,
+                                                   long launchDeadline, Runnable onSettled) {
+        mainHandler.postDelayed(() -> {
+            if (embeddedSlotClosing[stateSlot]) {
+                onSettled.run();
+                return;
+            }
+            if (displayId > DEFAULT_DISPLAY_ID
+                    && launchRequestedDisplayId == displayId
+                    && TextUtils.equals(launchRequestedPackage, app.packageName)) {
+                final int targetDisplayId = displayId;
+                final long advanceDeadline = SystemClock.uptimeMillis() + 2200L;
+                scheduleLayoutShortcutAdvancePoll(targetDisplayId, app.packageName,
+                        initialComponent, advanceDeadline, onSettled);
+                return;
+            }
+            if (SystemClock.uptimeMillis() >= launchDeadline) {
+                onSettled.run();
+                return;
+            }
+            waitForLayoutShortcutLaunchIssued(app, initialComponent,
+                    launchDeadline, onSettled);
+        }, 70L);
+    }
+
+    private void scheduleLayoutShortcutAdvancePoll(int targetDisplayId,
+                                                   String targetPackage,
+                                                   String initialComponent,
+                                                   long deadline, Runnable onSettled) {
+        mainHandler.postDelayed(() -> {
+            if (displayId != targetDisplayId || embeddedSlotClosing[stateSlot]) {
+                onSettled.run();
+                return;
+            }
+            try {
+                rootExecutor.execute(() -> {
+                    boolean advanced = false;
+                    if (displayId == targetDisplayId && !embeddedSlotClosing[stateSlot]) {
+                        ShellCommandResult stackList = runPrivilegedCommand(
+                                TASK_STACK_LIST_COMMAND,
+                                "check layout shortcut launch advance", false);
+                        advanced = stackList.exitCode == 0
+                                && !TextUtils.isEmpty(stackList.output)
+                                && HostedTaskParser.hasTaskBeyondComponent(
+                                stackList.output, targetDisplayId, targetPackage,
+                                initialComponent);
+                    }
+                    final boolean done = advanced
+                            || SystemClock.uptimeMillis() >= deadline
+                            || displayId != targetDisplayId
+                            || embeddedSlotClosing[stateSlot];
+                    mainHandler.post(() -> {
+                        if (done) {
+                            onSettled.run();
+                        } else {
+                            scheduleLayoutShortcutAdvancePoll(targetDisplayId,
+                                    targetPackage, initialComponent, deadline, onSettled);
+                        }
+                    });
+                });
+            } catch (RuntimeException e) {
+                mainHandler.post(onSettled);
+            }
+        }, 160L);
     }
 
     private void scheduleHostedTaskResolution(String reason) {

@@ -385,6 +385,9 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 return removeTask(parts);
             } else if ("removeTasksForPackage".equals(parts[0]) && parts.length == 3) {
                 return removeTasksForPackage(parts[1], Integer.parseInt(parts[2]));
+            } else if ("removeStaleTasksForShortcut".equals(parts[0]) && parts.length == 3) {
+                return removeTasksForPackage(parts[1], Integer.parseInt(parts[2]), true,
+                        "removeStaleTasksForShortcut");
             } else if ("moveTaskToDisplay".equals(parts[0]) && parts.length == 4) {
                 return moveTaskToDisplay(parts);
             } else if ("moveTaskToDisplayQuiet".equals(parts[0]) && parts.length == 3) {
@@ -1033,15 +1036,30 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
     }
 
     private String removeTasksForPackage(String packageName, int userId) {
+        return removeTasksForPackage(packageName, userId, false, "removeTasksForPackage");
+    }
+
+    private String removeTasksForPackage(String packageName, int userId,
+                                         boolean defaultDisplayOnly, String responsePrefix) {
         int removed = 0;
         if (packageName != null && !packageName.isEmpty()) {
             try {
                 ShellCommandResult stackList = run("am stack list", 5);
                 if (stackList.exitCode == 0 && stackList.output != null) {
                     LinkedHashSet<Integer> taskIds = new LinkedHashSet<>();
+                    int currentDisplayId = -1;
                     for (String rawLine : stackList.output.split("\n")) {
                         String line = rawLine.trim();
+                        if (line.startsWith("RootTask id=")) {
+                            currentDisplayId = parseStackDisplayId(line);
+                            continue;
+                        }
                         if (!line.startsWith("taskId=")) {
+                            continue;
+                        }
+                        if (defaultDisplayOnly && currentDisplayId != 0) {
+                            // Keep tasks already hosted on OneStep virtual displays: layout
+                            // entries can contain multiple shortcuts of the same package.
                             continue;
                         }
                         int colon = line.indexOf(':', "taskId=".length());
@@ -1091,13 +1109,34 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException e) {
-                Log.w(TAG, "removeTasksForPackage failed package=" + packageName
+                Log.w(TAG, responsePrefix + " failed package=" + packageName
                         + ": " + describeThrowable(e));
             }
         }
         Log.i(TAG, "Removed stale tasks package=" + packageName + " userId=" + userId
-                + " count=" + removed);
-        return "removeTasksForPackage " + removed;
+                + " count=" + removed + " defaultDisplayOnly=" + defaultDisplayOnly);
+        return responsePrefix + " " + removed;
+    }
+
+    private static int parseStackDisplayId(String rootTaskLine) {
+        int marker = rootTaskLine.indexOf("displayId=");
+        if (marker < 0) {
+            return -1;
+        }
+        int start = marker + "displayId=".length();
+        int end = start;
+        while (end < rootTaskLine.length()
+                && Character.isDigit(rootTaskLine.charAt(end))) {
+            end++;
+        }
+        if (end <= start) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(rootTaskLine.substring(start, end));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private String removeTask(String[] parts) {

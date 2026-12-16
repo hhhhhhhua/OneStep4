@@ -86,6 +86,10 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
     private final Callbacks callbacks;
     private final FrameLayout container;
     private final List<Entry> entries = new ArrayList<>();
+    /** Newly created entries waiting to launch; same-package entries launch in order. */
+    private final List<Entry> pendingStarts = new ArrayList<>();
+    /** Package/user keys whose shortcut launch is still advancing to its real activity. */
+    private final List<String> activeLaunchOwners = new ArrayList<>();
     private final ViewTreeObserver.OnPreDrawListener overlayPreDrawListener;
     private final List<String> minimizedDockKeys = new ArrayList<>();
     private EfficientLayout layout;
@@ -323,6 +327,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
                 if (entry == null) {
                     continue;
                 }
+                pendingStarts.add(entry);
             } else {
                 if (!entry.app.isSameInstance(app)) {
                     entry.app = app;
@@ -374,6 +379,62 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
                 }
             }
         }
+        pumpPendingStarts();
+    }
+
+    private static String launchOwnerKey(LauncherApp app) {
+        if (app == null) {
+            return "";
+        }
+        return app.userId() + ":" + app.packageName;
+    }
+
+    private boolean hasPendingSamePackage(LauncherApp app) {
+        String key = launchOwnerKey(app);
+        for (Entry pending : pendingStarts) {
+            if (pending != null && key.equals(launchOwnerKey(pending.app))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void pumpPendingStarts() {
+        if (closing) {
+            pendingStarts.clear();
+            return;
+        }
+        boolean progressed;
+        do {
+            progressed = false;
+            for (int index = 0; index < pendingStarts.size(); index++) {
+                Entry entry = pendingStarts.get(index);
+                if (entry == null || entry.host == null || entry.app == null
+                        || !entries.contains(entry) || entry.pseudoSlot < 0) {
+                    pendingStarts.remove(index--);
+                    progressed = true;
+                    continue;
+                }
+                String key = launchOwnerKey(entry.app);
+                if (activeLaunchOwners.contains(key)) {
+                    continue;
+                }
+                pendingStarts.remove(index--);
+                progressed = true;
+                boolean waitForAdvance = entry.app.isShortcutEntry()
+                        && hasPendingSamePackage(entry.app);
+                boolean started = entry.host.start(entry.app);
+                Log.i(TAG, "Layout app start: " + entry.app.packageName
+                        + " started=" + started + " waitForAdvance=" + waitForAdvance);
+                if (started && waitForAdvance) {
+                    activeLaunchOwners.add(key);
+                    entry.host.waitForLayoutShortcutAdvance(entry.app, () -> {
+                        activeLaunchOwners.remove(key);
+                        pumpPendingStarts();
+                    });
+                }
+            }
+        } while (progressed && !pendingStarts.isEmpty());
     }
 
     /**
@@ -513,8 +574,6 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         if (!host.isAvailable()) {
             Log.w(TAG, "Layout host unavailable for " + app.packageName);
         }
-        boolean started = host.start(app);
-        Log.i(TAG, "Layout app start: " + app.packageName + " started=" + started);
         return entry;
     }
 
@@ -1021,6 +1080,8 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             return;
         }
         closing = true;
+        pendingStarts.clear();
+        activeLaunchOwners.clear();
         List<Entry> closingEntries = new ArrayList<>(entries);
         entries.clear();
         focused = null;
@@ -1092,6 +1153,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         if (entry == null) {
             return;
         }
+        pendingStarts.remove(entry);
         releaseChrome(entry);
         if (entry.view != null) {
             container.removeView(entry.view);
@@ -1133,6 +1195,8 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
 
     @Override
     public void release() {
+        pendingStarts.clear();
+        activeLaunchOwners.clear();
         List<Entry> releasing = new ArrayList<>(entries);
         entries.clear();
         focused = null;

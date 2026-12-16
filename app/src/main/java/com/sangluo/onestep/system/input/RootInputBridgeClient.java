@@ -117,6 +117,17 @@ public final class RootInputBridgeClient implements AutoCloseable {
         return response.trim().startsWith("removeTasksForPackage ");
     }
 
+    public boolean removeStaleTasksForShortcut(String bridgeToken, String packageName,
+                                               int userId) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        String response = sendRequestOnDedicatedConnection(bridgeToken,
+                "removeStaleTasksForShortcut " + packageName + " " + userId);
+        return !TextUtils.isEmpty(response)
+                && response.trim().startsWith("removeStaleTasksForShortcut ");
+    }
+
     public boolean moveTaskToDisplay(
             String bridgeToken, int taskId, int displayId, ComponentName component) {
         if (component == null) {

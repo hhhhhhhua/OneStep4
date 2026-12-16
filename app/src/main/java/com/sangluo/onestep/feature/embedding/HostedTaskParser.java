@@ -141,6 +141,59 @@ public final class HostedTaskParser {
         return false;
     }
 
+    /**
+     * True once the launch on {@code targetDisplayId} has moved past the initial
+     * launcher activity (for example a shortcut splash that starts the real app).
+     * Apps that start their next activity from a service/application context may
+     * otherwise attribute that activity to another display owned by the same process.
+     */
+    public static boolean hasTaskBeyondComponent(String stackList, int targetDisplayId,
+                                                 String packageName,
+                                                 String initialComponent) {
+        String normalizedInitial = normalizeComponent(initialComponent);
+        if (stackList == null || packageName == null || packageName.isEmpty()
+                || normalizedInitial.isEmpty()) {
+            return false;
+        }
+        int rootDisplayId = -1;
+        String[] lines = stackList.split("\n");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (isDisplayContainerLine(line)) {
+                rootDisplayId = parseIntAfter(line, "displayId=");
+                continue;
+            }
+            if (rootDisplayId != targetDisplayId || !line.startsWith("taskId=")
+                    || !hasDisplayableTopActivity(line)) {
+                continue;
+            }
+            String top = normalizeComponent(parseTopActivity(line));
+            if (top.startsWith(packageName + "/") && !normalizedInitial.equals(top)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeComponent(String component) {
+        if (component == null) {
+            return "";
+        }
+        String value = component.trim();
+        int slash = value.indexOf('/');
+        if (slash <= 0 || slash + 1 >= value.length()) {
+            return value;
+        }
+        String packageName = value.substring(0, slash);
+        String className = value.substring(slash + 1);
+        if (className.startsWith(".")) {
+            className = packageName + className;
+        } else if (!className.contains(".")) {
+            className = packageName + "." + className;
+        }
+        return packageName + "/" + className;
+    }
+
     public static String findVisibleTopActivity(
             String stackList, int targetDisplayId, String packageName) {
         if (stackList == null || packageName == null || packageName.isEmpty()) {
