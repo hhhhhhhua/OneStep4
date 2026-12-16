@@ -185,6 +185,8 @@ public final class VirtualWindowController {
     private int boundsRetryCount;
     /** True while the window belongs to the 高效布局 editor canvas. */
     private boolean layoutMode;
+    private int layoutDesignAreaWidth;
+    private int layoutDesignAreaHeight;
     private VirtualWindowState layoutWindowState;
     private Runnable layoutSaveCallback;
 
@@ -209,6 +211,15 @@ public final class VirtualWindowController {
     /** Marks this window as part of the 高效布局 editor: app content only, no chrome. */
     public void setLayoutMode(boolean layoutMode) {
         this.layoutMode = layoutMode;
+    }
+
+    /**
+     * Design-pixel resolution of the layout canvas. In layout mode geometry remains
+     * stored in design pixels while the on-screen editor canvas can be scaled to fit.
+     */
+    public void setLayoutDesignArea(int width, int height) {
+        layoutDesignAreaWidth = Math.max(0, width);
+        layoutDesignAreaHeight = Math.max(0, height);
     }
 
     /**
@@ -1696,31 +1707,51 @@ public final class VirtualWindowController {
 
                 @Override
                 public int windowWidthPx() {
-                    return state == null ? 0 : currentBounds().width();
+                    if (state == null) {
+                        return 0;
+                    }
+                    if (layoutMode && layoutDesignAreaWidth > 0) {
+                        return Math.max(1,
+                                Math.round(state.widthRatio * layoutDesignAreaWidth));
+                    }
+                    return currentBounds().width();
                 }
 
                 @Override
                 public int windowHeightPx() {
-                    return state == null ? 0 : currentBounds().height();
+                    if (state == null) {
+                        return 0;
+                    }
+                    if (layoutMode && layoutDesignAreaHeight > 0) {
+                        return Math.max(1,
+                                Math.round(state.heightRatio * layoutDesignAreaHeight));
+                    }
+                    return currentBounds().height();
                 }
 
                 @Override
                 public int windowMinWidthPx() {
-                    return minWidthPx();
+                    return layoutMode ? 1 : minWidthPx();
                 }
 
                 @Override
                 public int windowMinHeightPx() {
-                    return minHeightPx();
+                    return layoutMode ? 1 : minHeightPx();
                 }
 
                 @Override
                 public int windowMaxWidthPx() {
+                    if (layoutMode && layoutDesignAreaWidth > 0) {
+                        return layoutDesignAreaWidth;
+                    }
                     return areaWidth();
                 }
 
                 @Override
                 public int windowMaxHeightPx() {
+                    if (layoutMode && layoutDesignAreaHeight > 0) {
+                        return layoutDesignAreaHeight;
+                    }
                     return areaHeight();
                 }
 
@@ -1809,6 +1840,30 @@ public final class VirtualWindowController {
         int areaW = areaWidth();
         int areaH = areaHeight();
         if (areaW <= 0 || areaH <= 0) {
+            return;
+        }
+        if (layoutMode && layoutDesignAreaWidth > 0 && layoutDesignAreaHeight > 0) {
+            int designAreaW = layoutDesignAreaWidth;
+            int designAreaH = layoutDesignAreaHeight;
+            int designW = Math.max(1, Math.min(designAreaW, widthPx));
+            int designH = Math.max(1, Math.min(designAreaH, heightPx));
+            int designLeft = Math.round(state.xRatio * designAreaW);
+            int designTop = Math.round(state.yRatio * designAreaH);
+            VirtualWindowBounds designBounds = VirtualWindowGeometryPolicy.clampToArea(
+                    new VirtualWindowBounds(designLeft, designTop,
+                            designLeft + designW, designTop + designH),
+                    designAreaW, designAreaH, 1, 1);
+            state.maximized = false;
+            windowView.setMaximized(false);
+            state.setBoundsRatios(
+                    designBounds.left / (float) designAreaW,
+                    designBounds.top / (float) designAreaH,
+                    designBounds.width() / (float) designAreaW,
+                    designBounds.height() / (float) designAreaH);
+            applyBounds();
+            saveState();
+            Log.d(TAG, "virtual window custom design size=" + designBounds.width()
+                    + "x" + designBounds.height() + " bounds=" + designBounds);
             return;
         }
         int minW = Math.min(layoutMode ? 1 : minWidthPx(), areaW);

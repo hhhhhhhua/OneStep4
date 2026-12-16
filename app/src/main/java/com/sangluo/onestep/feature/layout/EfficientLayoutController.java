@@ -1419,6 +1419,8 @@ public final class EfficientLayoutController {
         windowHost.areaWidthValue = Math.max(1, Math.round(editorCanvas.width()));
         windowHost.areaHeightValue = Math.max(1, Math.round(editorCanvas.height()));
         VirtualWindowState state = buildEditorWindowState(window);
+        controller.setLayoutDesignArea(
+                editingLayout.resolutionWidth, editingLayout.resolutionHeight);
         controller.setLayoutWindowState(state);
         controller.setLayoutMode(true);
         controller.showApp(app, true);
