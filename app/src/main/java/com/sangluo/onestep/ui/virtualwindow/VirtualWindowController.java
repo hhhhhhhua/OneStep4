@@ -142,7 +142,7 @@ public final class VirtualWindowController {
         void onOpenFailed(String packageName, String reason);
 
         /** Title-bar action: move this app into an empty side slot. */
-        void onMoveToSideSlot(String packageName);
+        void onMoveToSideSlot(LauncherApp app);
     }
 
     public interface ContentFactory {
@@ -180,6 +180,7 @@ public final class VirtualWindowController {
     private VirtualWindowContent content;
     private LauncherApp app;
     private String packageName = "";
+    private String instanceKey = "";
     private VirtualWindowState state;
     private int boundsRetryCount;
     /** True while the window belongs to the 高效布局 editor canvas. */
@@ -198,6 +199,11 @@ public final class VirtualWindowController {
 
     public String currentPackage() {
         return packageName;
+    }
+
+    /** Identifies the exact app instance (package + Android user) hosted here. */
+    public String currentInstanceKey() {
+        return instanceKey;
     }
 
     /** Marks this window as part of the 高效布局 editor: app content only, no chrome. */
@@ -487,7 +493,7 @@ public final class VirtualWindowController {
     }
 
     /**
-     * Opens the app in the floating window.
+     * Opens the app in the floating window from a package name (current-user instance).
      *
      * @param restartApp force-stop the app before launching so a running task is replaced;
      *                   pass false when the caller already removed the app's task and the
@@ -497,19 +503,31 @@ public final class VirtualWindowController {
         if (TextUtils.isEmpty(packageName)) {
             return false;
         }
-        if (windowView != null) {
-            if (packageName.equals(this.packageName)) {
-                raise();
-                restoreFromMinimizedIfNeeded();
-                return true;
-            }
-            closeWindow(true);
-        }
         LauncherAppRepository repository = host.launcherAppRepository();
         LauncherApp target = repository == null ? null : repository.loadLauncherApp(packageName);
         if (target == null) {
             host.onOpenFailed(packageName, "应用未安装");
             return false;
+        }
+        return showApp(target, restartApp);
+    }
+
+    /**
+     * Opens an exact launcher instance in the floating window, preserving its Android
+     * user so a clone/app-twin entry never opens the primary-user app.
+     */
+    public boolean showApp(LauncherApp target, boolean restartApp) {
+        if (target == null || TextUtils.isEmpty(target.packageName)) {
+            return false;
+        }
+        String packageName = target.packageName;
+        if (windowView != null) {
+            if (TextUtils.equals(target.instanceKey(), instanceKey)) {
+                raise();
+                restoreFromMinimizedIfNeeded();
+                return true;
+            }
+            closeWindow(true);
         }
         VirtualWindowContent backend = contentFactory.create(host.context(), target, restartApp);
         if (backend == null || !backend.isAvailable()) {
@@ -535,6 +553,7 @@ public final class VirtualWindowController {
         this.content = backend;
         this.app = target;
         this.packageName = packageName;
+        this.instanceKey = target.instanceKey();
         this.state = layoutWindowState != null
                 ? layoutWindowState.copy() : loadState(packageName);
         this.boundsRetryCount = 0;
@@ -586,6 +605,7 @@ public final class VirtualWindowController {
         windowParams = null;
         app = null;
         packageName = "";
+        instanceKey = "";
         state = null;
         if (view != null) {
             boolean wasAttached = windowAttached;
@@ -627,6 +647,7 @@ public final class VirtualWindowController {
         windowParams = null;
         app = null;
         packageName = "";
+        instanceKey = "";
         state = null;
         if (view != null) {
             boolean wasAttached = windowAttached;
@@ -1649,8 +1670,8 @@ public final class VirtualWindowController {
 
                 @Override
                 public void onMoveToSlotClicked() {
-                    if (!TextUtils.isEmpty(packageName)) {
-                        host.onMoveToSideSlot(packageName);
+                    if (app != null) {
+                        host.onMoveToSideSlot(app);
                     }
                 }
 

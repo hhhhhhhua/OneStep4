@@ -988,8 +988,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             if (floatingMode && floatingRestartOnLaunch) {
                 // A running task stays on its old display when am start targets another
                 // one ("delivered to currently running top-most instance"), leaving the
-                // window black. Restart the app so it really launches here.
-                command = "am force-stop " + shellQuote(app.packageName) + "; " + command;
+                // window black. Restart the app so it really launches here. Target only
+                // the app's own Android user: ColorOS force-stops every profile of the
+                // package when --user is omitted, which would kill the other clone
+                // instance (e.g. the main app in the same 高效布局).
+                command = "am force-stop --user " + app.userId() + " "
+                        + shellQuote(app.packageName) + "; " + command;
             }
             launchRequestedPackage = app.packageName;
             launchRequestedUserId = app.userId();

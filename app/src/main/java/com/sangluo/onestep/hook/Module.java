@@ -70,6 +70,12 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
 
         Log.d(TAG, "Hooking system_server process");
+        try {
+            CloneLaunchUserHook.hook(lpparam.classLoader);
+            Log.d(TAG, "CloneLaunchUserHook loaded");
+        } catch (Throwable t) {
+            Log.e(TAG, "CloneLaunchUserHook failed", t);
+        }
 
         try {
             DisplayServiceHook.hook(lpparam);

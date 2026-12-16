@@ -3,7 +3,9 @@ package com.sangluo.onestep;
 import android.content.Intent;
 
 /** Keeps common activity-result contracts attached to their original caller task. */
-final class CrossAppLaunchRoutingPolicy {
+public final class CrossAppLaunchRoutingPolicy {
+    /** Ephemeral launch-extra carrying the target profile id into the controller callback. */
+    public static final String EXTRA_TARGET_USER = "onestep.cross_app.target_user";
     private CrossAppLaunchRoutingPolicy() {
     }
 

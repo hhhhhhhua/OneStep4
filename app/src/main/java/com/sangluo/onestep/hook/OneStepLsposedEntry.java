@@ -70,6 +70,12 @@ public final class OneStepLsposedEntry implements IXposedHookLoadPackage {
         }
 
         Log.d(TAG, "Hooking system_server process");
+        try {
+            CloneLaunchUserHook.hook(loadPackageParam.classLoader);
+            Log.d(TAG, "CloneLaunchUserHook loaded");
+        } catch (Throwable t) {
+            Log.e(TAG, "CloneLaunchUserHook failed", t);
+        }
 
         try {
             DisplayServiceHook.hook(loadPackageParam);

@@ -81,7 +81,7 @@ public final class EfficientLayoutController {
 
         List<LauncherApp> pickerApps();
 
-        LauncherApp resolveApp(String packageName);
+        LauncherApp resolveApp(EfficientLayout.AppWindow window);
 
         /** Redirects the page to the list after a layout was saved. */
         void onLayoutSaved(EfficientLayout layout);
@@ -1161,7 +1161,7 @@ public final class EfficientLayoutController {
                     Math.min(rect.width(), rect.height()) / 2));
             canvas.drawRect(rect.left + 2, rect.top + 2,
                     rect.left + 2 + iconSize, rect.top + 2 + iconSize, thumbnailPaint);
-            LauncherApp app = host.resolveApp(window.packageName);
+            LauncherApp app = host.resolveApp(window);
             if (app != null && app.icon != null) {
                 app.icon.setBounds(rect.left + 2, rect.top + 2,
                         rect.left + 2 + iconSize, rect.top + 2 + iconSize);
@@ -1247,7 +1247,7 @@ public final class EfficientLayoutController {
             // coordinates so the outline lands exactly on the floating app window.
             RectF bounds = mapDesignRect(fit, window.x, window.y,
                     window.x + window.width, window.y + window.height);
-            LauncherApp app = host.resolveApp(window.packageName);
+            LauncherApp app = host.resolveApp(window);
             apps.add(new EfficientLayoutOverlayView.EditorApp(
                     window.instanceKey,
                     window.label == null ? window.packageName : window.label,
@@ -1326,7 +1326,7 @@ public final class EfficientLayoutController {
                     items.add(new EfficientLayoutOverlayView.SidebarItem(
                             "slot:" + slot, "空槽", null, true, slot, false));
                 } else {
-                    LauncherApp app = host.resolveApp(match.packageName);
+                    LauncherApp app = host.resolveApp(match);
                     items.add(new EfficientLayoutOverlayView.SidebarItem(
                             match.instanceKey,
                             match.label == null ? match.packageName : match.label,
@@ -1339,7 +1339,7 @@ public final class EfficientLayoutController {
             if (window == null) {
                 continue;
             }
-            LauncherApp app = host.resolveApp(window.packageName);
+            LauncherApp app = host.resolveApp(window);
             items.add(new EfficientLayoutOverlayView.SidebarItem(
                     window.instanceKey,
                     window.label == null ? window.packageName : window.label,
@@ -1353,7 +1353,7 @@ public final class EfficientLayoutController {
     }
 
     private void openEditorWindow(EfficientLayout.AppWindow window) {
-        LauncherApp app = host.resolveApp(window.packageName);
+        LauncherApp app = host.resolveApp(window);
         if (app == null) {
             host.showToast("应用未安装：" + window.packageName);
             return;
@@ -1377,7 +1377,7 @@ public final class EfficientLayoutController {
         VirtualWindowState state = buildEditorWindowState(window);
         controller.setLayoutWindowState(state);
         controller.setLayoutMode(true);
-        controller.showApp(app.packageName, true);
+        controller.showApp(app, true);
         EditorWindow entry = new EditorWindow();
         entry.window = window;
         entry.app = app;
@@ -1800,7 +1800,7 @@ public final class EfficientLayoutController {
         }
 
         @Override
-        public void onMoveToSideSlot(String packageName) {
+        public void onMoveToSideSlot(LauncherApp app) {
             host.showToast("高效布局不支持此操作");
         }
 

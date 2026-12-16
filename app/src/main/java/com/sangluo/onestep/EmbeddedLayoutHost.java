@@ -507,21 +507,26 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
 
     private LauncherApp resolveApp(EfficientLayout.AppWindow window) {
         LauncherAppRepository repository = owner.launcherAppRepositoryForLayout();
-        LauncherApp app = repository == null ? null
-                : repository.loadLauncherApp(window.packageName);
+        if (window == null || repository == null) {
+            return null;
+        }
+        android.content.ComponentName component = null;
+        if (window.componentKey != null && !window.componentKey.isEmpty()) {
+            component = android.content.ComponentName.unflattenFromString(
+                    window.componentKey);
+        }
+        LauncherApp app = repository.loadLauncherApp(
+                window.packageName, window.userId, component);
         if (app != null) {
             return app;
         }
-        if (window.componentKey != null && !window.componentKey.isEmpty()) {
-            android.content.ComponentName component =
-                    android.content.ComponentName.unflattenFromString(window.componentKey);
-            if (component != null && repository != null) {
-                List<LauncherApp> candidates =
-                        repository.loadLauncherAppsForPackage(component.getPackageName());
-                for (LauncherApp candidate : candidates) {
-                    if (component.equals(candidate.componentName)) {
-                        return candidate;
-                    }
+        if (component != null) {
+            List<LauncherApp> candidates =
+                    repository.loadLauncherAppsForPackage(component.getPackageName());
+            for (LauncherApp candidate : candidates) {
+                if (component.equals(candidate.componentName)
+                        && candidate.userId() == window.userId) {
+                    return candidate;
                 }
             }
         }

@@ -289,10 +289,41 @@ public final class LauncherAppRepository {
     }
 
     public LauncherApp loadLauncherApp(String packageName) {
+        return loadLauncherApp(packageName, Process.myUserHandle().hashCode(), null, false);
+    }
+
+    /**
+     * Resolves the launcher instance belonging to a specific Android user. Unlike the
+     * single-argument lookup this never falls back to the primary-user instance, so a
+     * clone/app-twin launch cannot silently open the main app.
+     */
+    public LauncherApp loadLauncherApp(String packageName, int userId,
+                                       ComponentName componentName) {
+        return loadLauncherApp(packageName, userId, componentName, true);
+    }
+
+    private LauncherApp loadLauncherApp(String packageName, int userId,
+                                        ComponentName componentName, boolean strictUser) {
         Intent launchIntent = packageManager.getLaunchIntentForPackage(packageName);
-        ComponentName preferredComponent = launchIntent == null
-                ? null : launchIntent.getComponent();
+        ComponentName preferredComponent = componentName != null
+                ? componentName : (launchIntent == null ? null : launchIntent.getComponent());
         List<LauncherActivityEntry> launcherActivities = queryLauncherActivities(packageName);
+        if (preferredComponent != null) {
+            for (LauncherActivityEntry entry : launcherActivities) {
+                if (entry.userId() == userId
+                        && preferredComponent.equals(entry.componentName())) {
+                    return createLauncherApp(entry);
+                }
+            }
+        }
+        for (LauncherActivityEntry entry : launcherActivities) {
+            if (entry.userId() == userId) {
+                return createLauncherApp(entry);
+            }
+        }
+        if (strictUser) {
+            return null;
+        }
         if (preferredComponent != null) {
             for (LauncherActivityEntry entry : launcherActivities) {
                 if (entry.isCurrentUser()
@@ -497,6 +528,10 @@ public final class LauncherAppRepository {
         String label() {
             return String.valueOf(activityInfo != null
                     ? activityInfo.getLabel() : resolveInfo.loadLabel(packageManager));
+        }
+
+        int userId() {
+            return userHandle.hashCode();
         }
 
         boolean isCurrentUser() {

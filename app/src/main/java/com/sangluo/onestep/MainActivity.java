@@ -7578,7 +7578,13 @@ public class MainActivity extends Activity {
         if (sourceApp == null || !TextUtils.equals(sourceApp.packageName, sourcePackage)) {
             return false;
         }
-        LauncherApp targetApp = createLauncherAppForPackage(targetPackage);
+        int targetUserId = intent.getIntExtra(
+                CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER, -1);
+        if (intent.hasExtra(CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER)) {
+            intent.removeExtra(CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER);
+        }
+        LauncherApp targetApp = createLauncherAppForPackage(
+                targetPackage, targetUserId, intent.getComponent());
         if (targetApp == null) {
             return false;
         }
@@ -7892,7 +7898,7 @@ public class MainActivity extends Activity {
         boolean wantsFloating = windowLaunchEnabled && !app.isHomeEntry()
                 && hasRootAccessForAppLaunch();
         if (wantsFloating) {
-            List<String> locations = openLocationsForPackage(app.packageName);
+            List<String> locations = openLocationsForApp(app);
             if (!locations.isEmpty()) {
                 String conflict = formatOpenConflict(app.label, app.packageName, locations);
                 boolean hasLayout = containsLayoutLocation(locations);
@@ -7907,7 +7913,7 @@ public class MainActivity extends Activity {
                 if (locations.contains("slot") && findSlot(app) >= 0) {
                     addOrFocusApp(app);
                 } else if (locations.contains("浮窗")) {
-                    showFloatingApp(app.packageName, true);
+                    showFloatingApp(app, true);
                 } else {
                     addOrFocusApp(app);
                 }
@@ -7916,7 +7922,7 @@ public class MainActivity extends Activity {
             if (routedIntent != null) {
                 routedLaunchIntents.put(app.instanceKey(), routedIntent);
             }
-            if (showFloatingApp(app.packageName, true)) {
+            if (showFloatingApp(app, true)) {
                 return;
             }
         }
@@ -9013,9 +9019,19 @@ public class MainActivity extends Activity {
     }
 
     private LauncherApp createLauncherAppForPackage(String packageName) {
+        return createLauncherAppForPackage(packageName, -1, null);
+    }
+
+    private LauncherApp createLauncherAppForPackage(String packageName, int userId,
+                                                    ComponentName componentName) {
         try {
-            return launcherAppRepository == null
-                    ? null : launcherAppRepository.loadLauncherApp(packageName);
+            if (launcherAppRepository == null) {
+                return null;
+            }
+            return userId >= 0
+                    ? launcherAppRepository.loadLauncherApp(
+                            packageName, userId, componentName)
+                    : launcherAppRepository.loadLauncherApp(packageName);
         } catch (RuntimeException e) {
             return null;
         }
@@ -10857,8 +10873,8 @@ public class MainActivity extends Activity {
                         }
 
                         @Override
-                        public LauncherApp resolveApp(String packageName) {
-                            return findLauncherAppForPackage(packageName);
+                        public LauncherApp resolveApp(EfficientLayout.AppWindow window) {
+                            return findLauncherAppForLayoutWindow(window);
                         }
 
                         @Override
@@ -11191,6 +11207,26 @@ public class MainActivity extends Activity {
         return locations;
     }
 
+    /** Instance-aware variant: clone and primary-user apps do not conflict. */
+    private List<String> openLocationsForApp(LauncherApp app) {
+        List<String> locations = new ArrayList<>();
+        if (app == null || TextUtils.isEmpty(app.packageName)) {
+            return locations;
+        }
+        if (findFloatingWindow(app) != null) {
+            locations.add("浮窗");
+        }
+        if (isInstanceInWindowSlot(app)) {
+            locations.add("slot");
+        }
+        String layoutNote = findLayoutContainingPackage(app.packageName);
+        if (layoutNote != null) {
+            locations.add(TextUtils.isEmpty(layoutNote)
+                    ? "高效布局" : "高效布局「" + layoutNote + "」");
+        }
+        return locations;
+    }
+
     private static boolean containsLayoutLocation(List<String> locations) {
         if (locations == null) {
             return false;
@@ -11270,7 +11306,7 @@ public class MainActivity extends Activity {
             return false;
         }
         List<String> blocking = new ArrayList<>();
-        for (String location : openLocationsForPackage(app.packageName)) {
+        for (String location : openLocationsForApp(app)) {
             if (!"slot".equals(location)) {
                 blocking.add(location);
             }
@@ -11302,6 +11338,22 @@ public class MainActivity extends Activity {
             }
             if (app.componentName != null
                     && packageName.equals(app.componentName.getPackageName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isInstanceInWindowSlot(LauncherApp target) {
+        if (target == null) {
+            return false;
+        }
+        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+            if (isLayoutSlot(slot) || embeddedSlotClosing[slot]) {
+                continue;
+            }
+            LauncherApp app = windowApps[slot];
+            if (app != null && app.isSameInstance(target)) {
                 return true;
             }
         }
@@ -12043,7 +12095,7 @@ public class MainActivity extends Activity {
                             raiseMinimizedWindowDock();
                             LauncherApp raised = windowApps[slot];
                             if (raised != null) {
-                                noteFloatingWindowUsed(raised.packageName);
+                                noteFloatingWindowUsed(raised.instanceKey());
                             }
                         }
 
@@ -12059,8 +12111,8 @@ public class MainActivity extends Activity {
                         }
 
                         @Override
-                        public void onMoveToSideSlot(String packageName) {
-                            placeFloatingWindowInSideSlot(packageName);
+                        public void onMoveToSideSlot(LauncherApp app) {
+                            placeFloatingWindowInSideSlot(app);
                         }
                     },
                     (context, app, restartApp) -> {
@@ -12103,6 +12155,21 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    /** The open floating window running this exact instance, if any. */
+    private VirtualWindowController findFloatingWindow(LauncherApp target) {
+        if (target == null) {
+            return null;
+        }
+        String instanceKey = target.instanceKey();
+        for (VirtualWindowController controller : floatingWindowControllers) {
+            if (controller != null && controller.isShowing()
+                    && instanceKey.equals(controller.currentInstanceKey())) {
+                return controller;
+            }
+        }
+        return null;
+    }
+
     /** Slot backing the open floating window that runs the app, or -1. */
     private int findFloatingWindowSlot(String packageName) {
         if (TextUtils.isEmpty(packageName)) {
@@ -12112,6 +12179,21 @@ public class MainActivity extends Activity {
             VirtualWindowController controller = floatingWindowControllers[i];
             if (controller != null && controller.isShowing()
                     && packageName.equals(controller.currentPackage())) {
+                return floatingSlotAt(i);
+            }
+        }
+        return -1;
+    }
+
+    private int findFloatingWindowSlot(LauncherApp target) {
+        if (target == null) {
+            return -1;
+        }
+        String instanceKey = target.instanceKey();
+        for (int i = 0; i < floatingWindowControllers.length; i++) {
+            VirtualWindowController controller = floatingWindowControllers[i];
+            if (controller != null && controller.isShowing()
+                    && instanceKey.equals(controller.currentInstanceKey())) {
                 return floatingSlotAt(i);
             }
         }
@@ -12136,29 +12218,42 @@ public class MainActivity extends Activity {
 
     /**
      * Opens the app in a Windows-style floating window: reuses the window that already
-     * runs it, otherwise takes a free floating slot. One window per app.
+     * runs it, otherwise takes a free floating slot. One window per app instance.
      */
     private boolean showFloatingApp(String packageName, boolean restartApp) {
         if (activityDestroyed || TextUtils.isEmpty(packageName)) {
             return false;
         }
-        VirtualWindowController existing = findFloatingWindow(packageName);
+        LauncherApp resolved = launcherAppRepository == null ? null
+                : launcherAppRepository.loadLauncherApp(packageName);
+        if (resolved == null) {
+            Log.w(TAG, "Floating window target unavailable: " + packageName);
+            return false;
+        }
+        return showFloatingApp(resolved, restartApp);
+    }
+
+    private boolean showFloatingApp(LauncherApp target, boolean restartApp) {
+        if (activityDestroyed || target == null
+                || TextUtils.isEmpty(target.packageName)) {
+            return false;
+        }
+        String packageName = target.packageName;
+        String instanceKey = target.instanceKey();
+        VirtualWindowController existing = findFloatingWindow(target);
         if (existing != null) {
-            boolean shown = existing.showApp(packageName, restartApp);
+            boolean shown = existing.showApp(target, restartApp);
             if (shown) {
-                noteFloatingWindowUsed(packageName);
+                noteFloatingWindowUsed(instanceKey);
             }
             return shown;
         }
-        // Validate that the app is not already hosted elsewhere before creating a
-        // new single-app floating window (openAppFromUser checks too; this covers
+        // Validate that the app instance is not already hosted elsewhere before creating
+        // a new single-app floating window (openAppFromUser checks too; this covers
         // slot-to-floating conversions).
-        List<String> locations = openLocationsForPackage(packageName);
+        List<String> locations = openLocationsForApp(target);
         if (!locations.isEmpty()) {
-            LauncherApp resolved = launcherAppRepository == null ? null
-                    : launcherAppRepository.loadLauncherApp(packageName);
-            String label = resolved != null && !TextUtils.isEmpty(resolved.label)
-                    ? resolved.label : packageName;
+            String label = !TextUtils.isEmpty(target.label) ? target.label : packageName;
             String conflict = formatOpenConflict(label, packageName, locations);
             OneStepToast.makeText(this,
                     "无法打开浮窗：" + conflict + "，请先关闭后再打开",
@@ -12174,27 +12269,27 @@ public class MainActivity extends Activity {
             return false;
         }
         VirtualWindowController controller = controllerForFloatingSlot(slot);
-        boolean shown = controller != null && controller.showApp(packageName, restartApp);
+        boolean shown = controller != null && controller.showApp(target, restartApp);
         if (shown) {
-            noteFloatingWindowUsed(packageName);
+            noteFloatingWindowUsed(instanceKey);
         }
         return shown;
     }
 
-    /** Moves a floating-window package to the front of the Alt-Tab order. */
-    private void noteFloatingWindowUsed(String packageName) {
-        if (TextUtils.isEmpty(packageName)) {
+    /** Moves a floating-window app instance to the front of the Alt-Tab order. */
+    private void noteFloatingWindowUsed(String instanceKey) {
+        if (TextUtils.isEmpty(instanceKey)) {
             return;
         }
-        floatingWindowMru.remove(packageName);
-        floatingWindowMru.add(0, packageName);
+        floatingWindowMru.remove(instanceKey);
+        floatingWindowMru.add(0, instanceKey);
         while (floatingWindowMru.size() > FLOATING_SLOT_COUNT) {
             floatingWindowMru.remove(floatingWindowMru.size() - 1);
         }
     }
 
-    private int floatingWindowMruPosition(String packageName) {
-        int index = floatingWindowMru.indexOf(packageName);
+    private int floatingWindowMruPosition(String instanceKey) {
+        int index = floatingWindowMru.indexOf(instanceKey);
         return index < 0 ? Integer.MAX_VALUE : index;
     }
 
@@ -12498,7 +12593,7 @@ public class MainActivity extends Activity {
                 ? windowSwitcherWindows.get(index) : null;
         hideWindowSwitcher();
         if (target != null && target.isShowing()) {
-            noteFloatingWindowUsed(target.currentPackage());
+            noteFloatingWindowUsed(target.currentInstanceKey());
             target.activate();
             scheduleLayoutLayerRestack();
         }
@@ -12510,9 +12605,9 @@ public class MainActivity extends Activity {
             return;
         }
         VirtualWindowController controller = windowSwitcherWindows.get(index);
-        String closingPackage = controller.currentPackage();
-        if (!TextUtils.isEmpty(closingPackage)) {
-            floatingWindowMru.remove(closingPackage);
+        String closingInstance = controller.currentInstanceKey();
+        if (!TextUtils.isEmpty(closingInstance)) {
+            floatingWindowMru.remove(closingInstance);
         }
         controller.closeWindow(true, true);
         if (!windowSwitcherShown) {
@@ -12543,8 +12638,8 @@ public class MainActivity extends Activity {
         // The window picked last time comes first; the stable sort keeps slot order for
         // windows that were never switched to.
         Collections.sort(controllers, (first, second) -> Integer.compare(
-                floatingWindowMruPosition(first.currentPackage()),
-                floatingWindowMruPosition(second.currentPackage())));
+                floatingWindowMruPosition(first.currentInstanceKey()),
+                floatingWindowMruPosition(second.currentInstanceKey())));
         List<FloatingWindowSwitcherView.Item> items = new ArrayList<>();
         for (VirtualWindowController controller : controllers) {
             LauncherApp app = controller.currentApp();
@@ -12669,31 +12764,34 @@ public class MainActivity extends Activity {
      * Minimised floating-window action: hand the app over to an empty side slot. The
      * hosted task is removed but the process is kept, so no force-stop is involved.
      */
-    private void placeFloatingWindowInSideSlot(String packageName) {
-        if (activityDestroyed) {
+    private void placeFloatingWindowInSideSlot(LauncherApp targetApp) {
+        if (activityDestroyed || targetApp == null) {
             return;
         }
-        VirtualWindowController controller = findFloatingWindow(packageName);
+        VirtualWindowController controller = findFloatingWindow(targetApp);
         if (controller == null) {
             return;
         }
-        int floatingSlot = findFloatingWindowSlot(packageName);
+        int floatingSlot = findFloatingWindowSlot(targetApp);
         LauncherApp app = floatingSlot >= 0 ? windowApps[floatingSlot] : null;
-        if (app == null && launcherAppRepository != null) {
-            app = launcherAppRepository.loadLauncherApp(packageName);
+        if (app == null) {
+            app = controller.currentApp();
+        }
+        if (app == null) {
+            app = targetApp;
         }
         int slot = findEmptySideSlot();
         if (app == null || slot < 0) {
             OneStepToast.makeText(this, "没有空闲的侧边窗口", Toast.LENGTH_SHORT).show();
             return;
         }
-        final LauncherApp targetApp = app;
+        final LauncherApp movedApp = app;
         final int targetSlot = slot;
         controller.closeWindowForMove(() -> {
             if (activityDestroyed) {
                 return;
             }
-            startAppInSlot(targetSlot, targetApp);
+            startAppInSlot(targetSlot, movedApp);
             applyWindowLayout(false);
             scheduleHostedDisplayFocus("floating window moved to side slot");
         });
@@ -12736,7 +12834,7 @@ public class MainActivity extends Activity {
             if (activityDestroyed) {
                 return;
             }
-            if (!showFloatingApp(app.packageName, false)) {
+            if (!showFloatingApp(app, false)) {
                 int fallbackSlot = findEmptySideSlot();
                 if (fallbackSlot >= 0) {
                     startAppInSlot(fallbackSlot, app);
@@ -12772,7 +12870,7 @@ public class MainActivity extends Activity {
             if (activityDestroyed) {
                 return;
             }
-            if (!showFloatingApp(app.packageName, false)) {
+            if (!showFloatingApp(app, false)) {
                 int fallbackSlot = findEmptySideSlot();
                 if (fallbackSlot >= 0) {
                     startAppInSlot(fallbackSlot, app);
@@ -13099,6 +13197,40 @@ public class MainActivity extends Activity {
     /** Layout hosts resolve app entries through the same catalog as slots. */
     LauncherAppRepository launcherAppRepositoryForLayout() {
         return launcherAppRepository;
+    }
+
+    /** Resolves the exact app instance saved in an 高效布局 window (clone aware). */
+    private LauncherApp findLauncherAppForLayoutWindow(EfficientLayout.AppWindow window) {
+        if (window == null || TextUtils.isEmpty(window.packageName)) {
+            return null;
+        }
+        if (!TextUtils.isEmpty(window.instanceKey)) {
+            for (LauncherApp app : launcherApps) {
+                if (app != null && window.instanceKey.equals(app.instanceKey())) {
+                    return app;
+                }
+            }
+        }
+        if (launcherAppRepository == null) {
+            return null;
+        }
+        ComponentName component = null;
+        if (!TextUtils.isEmpty(window.componentKey)) {
+            component = ComponentName.unflattenFromString(window.componentKey);
+        }
+        LauncherApp resolved = launcherAppRepository.loadLauncherApp(
+                window.packageName, window.userId, component);
+        if (resolved != null) {
+            return resolved;
+        }
+        if (!TextUtils.isEmpty(window.instanceKey)) {
+            for (LauncherApp app : launcherApps) {
+                if (app != null && window.instanceKey.equals(app.instanceKey())) {
+                    return app;
+                }
+            }
+        }
+        return null;
     }
 
     private LauncherApp findLauncherAppForPackage(String packageName) {
