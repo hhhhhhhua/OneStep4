@@ -77,6 +77,9 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
          * its chrome and minimised-app dock must be hidden and non-interactive.
          */
         boolean isSlotMinimized();
+
+        /** A layout chrome or dock window attached; keep them below the ball. */
+        void onLayoutOverlayLayerChanged();
     }
 
     private final MainActivity owner;
@@ -93,6 +96,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
     private boolean overlaysSuspended;
     /** Chrome/dock are hidden because this layout's slot sits in the side rail. */
     private boolean slotMinimizedHidden;
+    private boolean minimizedDockAttached;
     private MinimizedWindowDock minimizedDock;
 
     private static final class Entry {
@@ -116,6 +120,8 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         boolean runtimeMaximized;
         /** Temporary minimize state; the app keeps running behind its dock icon. */
         boolean minimized;
+        /** Tracks attachment transitions so new chrome windows re-stack the ball. */
+        boolean chromeAttached;
     }
 
     public EmbeddedLayoutHost(MainActivity owner, Callbacks callbacks) {
@@ -261,8 +267,10 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         for (Entry entry : entries) {
             if (entry.chrome != null) {
                 entry.chrome.update(false, null, entry.runtimeMaximized);
+                entry.chromeAttached = false;
             }
         }
+        minimizedDockAttached = false;
         if (minimizedDock != null) {
             minimizedDock.suspend();
         }
@@ -802,6 +810,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
                     location[0] + entry.wrapper.getWidth(),
                     location[1] + entry.wrapper.getHeight());
         }
+        boolean overlayWindowAppeared = false;
         for (int index = 0; index < entries.size(); index++) {
             Entry entry = entries.get(index);
             if (entry.chrome == null) {
@@ -811,9 +820,39 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             boolean visible = rect != null && !entry.minimized
                     && !isChromeCoveredByHigher(index, rect, entry, rects);
             entry.chrome.update(visible, visible ? rect : null, entry.runtimeMaximized);
+            boolean chromeNow = entry.chrome.isAttached();
+            if (chromeNow && !entry.chromeAttached) {
+                overlayWindowAppeared = true;
+            }
+            entry.chromeAttached = chromeNow;
         }
         if (minimizedDock != null) {
             minimizedDock.refreshBounds();
+            boolean dockNow = minimizedDock.isAttached();
+            if (dockNow && !minimizedDockAttached) {
+                overlayWindowAppeared = true;
+            }
+            minimizedDockAttached = dockNow;
+        } else {
+            minimizedDockAttached = false;
+        }
+        if (overlayWindowAppeared && !closing) {
+            callbacks.onLayoutOverlayLayerChanged();
+        }
+    }
+
+    /** Re-adds attached chrome/dock windows above ordinary floating windows. */
+    public void raiseOverlays() {
+        if (closing || overlaysSuspended) {
+            return;
+        }
+        for (Entry entry : entries) {
+            if (entry.chrome != null) {
+                entry.chrome.raise();
+            }
+        }
+        if (minimizedDock != null) {
+            minimizedDock.raise(true);
         }
     }
 

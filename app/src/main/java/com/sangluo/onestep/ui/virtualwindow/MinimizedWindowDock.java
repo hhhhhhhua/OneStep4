@@ -182,8 +182,18 @@ public final class MinimizedWindowDock {
         }
     }
 
+    /** True while the dock window is attached to the window manager. */
+    public boolean isAttached() {
+        return attached;
+    }
+
     /** Re-attaches the dock above windows added later. */
     public void raise() {
+        raise(false);
+    }
+
+    /** Same as {@link #raise()}; force skips the raise throttle for layer restacks. */
+    public void raise(boolean force) {
         if (!attached || suspended) {
             return;
         }
@@ -192,7 +202,7 @@ public final class MinimizedWindowDock {
             return;
         }
         long now = android.os.SystemClock.uptimeMillis();
-        if (now - lastRaiseUptime < RAISE_THROTTLE_MS) {
+        if (!force && now - lastRaiseUptime < RAISE_THROTTLE_MS) {
             return;
         }
         lastRaiseUptime = now;

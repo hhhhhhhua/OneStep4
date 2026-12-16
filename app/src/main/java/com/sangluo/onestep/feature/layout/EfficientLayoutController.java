@@ -95,6 +95,12 @@ public final class EfficientLayoutController {
         /** The user tapped an app inside the editor; MainActivity may focus its display. */
         void onEditorAppFocused(String instanceKey);
 
+        /** The layout page or its editor windows were attached; restack them. */
+        void onLayoutLayersChanged();
+
+        /** One editor window raised itself after a gesture; keep the ball above it. */
+        void onEditorWindowRaised();
+
         void showToast(String message);
 
         /** Runs a system dialog above the page: the page detaches while it is visible. */
@@ -137,6 +143,8 @@ public final class EfficientLayoutController {
     private boolean editorSuspended;
 
     private final List<EditorWindow> editorWindows = new ArrayList<>();
+    /** Live editor windows in current bottom-to-top stacking order. */
+    private final List<EditorWindow> editorWindowOrder = new ArrayList<>();
     private final Set<String> openedPackages = new LinkedHashSet<>();
     private String focusedEditorInstance = "";
 
@@ -698,6 +706,7 @@ public final class EfficientLayoutController {
             target.controller.closeWindow(false, true);
         }
         editorWindows.remove(target);
+        editorWindowOrder.remove(target);
         editingLayout.apps.remove(target.window);
         boolean stillUsed = false;
         for (EfficientLayout.AppWindow window : editingLayout.apps) {
@@ -766,16 +775,33 @@ public final class EfficientLayoutController {
     private void applyEditorWindowZOrder() {
         for (EditorWindow entry : editorWindows) {
             if (entry.window != null && entry.window.maximized
-                    && !entry.window.pinned && entry.controller != null) {
-                entry.controller.bringToFront();
+                    && !entry.window.pinned) {
+                bringEditorWindowToFront(entry);
             }
         }
         for (EditorWindow entry : editorWindows) {
-            if (entry.window != null && entry.window.pinned
-                    && entry.controller != null) {
-                entry.controller.bringToFront();
+            if (entry.window != null && entry.window.pinned) {
+                bringEditorWindowToFront(entry);
             }
         }
+    }
+
+    /** Raises one editor window and keeps the tracked stacking order in sync. */
+    private void bringEditorWindowToFront(EditorWindow entry) {
+        if (entry == null || entry.controller == null) {
+            return;
+        }
+        editorWindowOrder.remove(entry);
+        editorWindowOrder.add(entry);
+        entry.controller.bringToFront();
+    }
+
+    /** Moves an editor window to the top of the tracked order after a user focus. */
+    private void noteEditorWindowFocused(EditorWindow entry) {
+        if (entry == null || !editorWindowOrder.remove(entry)) {
+            return;
+        }
+        editorWindowOrder.add(entry);
     }
 
     /**
@@ -990,6 +1016,9 @@ public final class EfficientLayoutController {
                 }
             }
         }
+        if (pageAttached) {
+            host.onLayoutLayersChanged();
+        }
     }
 
     private void detachPage() {
@@ -1005,7 +1034,10 @@ public final class EfficientLayoutController {
         }
     }
 
-    /** Re-attaches the page above newly added overlays without losing its state. */
+    /**
+     * Re-attaches the page above newly added overlays without losing its state, then
+     * puts the editor app windows back above the page in their tracked z-order.
+     */
     public void raise() {
         if (!pageAttached || page == null || pageParams == null) {
             return;
@@ -1019,6 +1051,12 @@ public final class EfficientLayoutController {
             manager.addView(page, pageParams);
         } catch (RuntimeException e) {
             Log.w(TAG, "Raise layout page failed: " + e.getClass().getSimpleName());
+        }
+        for (EditorWindow entry : new ArrayList<>(editorWindowOrder)) {
+            if (entry != null && editorWindows.contains(entry)
+                    && entry.controller != null) {
+                entry.controller.bringToFront();
+            }
         }
     }
 
@@ -1346,9 +1384,11 @@ public final class EfficientLayoutController {
         entry.controller = controller;
         entry.windowHost = windowHost;
         editorWindows.add(entry);
+        editorWindowOrder.add(entry);
         openedPackages.add(app.packageName);
         windowHost.entry = entry;
         controller.setLayoutSaveCallback(() -> onEditorWindowGeometryChanged(entry));
+        host.onLayoutLayersChanged();
         Log.i(TAG, "Editor window opened: " + app.packageName);
     }
 
@@ -1402,6 +1442,7 @@ public final class EfficientLayoutController {
     private void releaseEditorWindows() {
         List<EditorWindow> closing = new ArrayList<>(editorWindows);
         editorWindows.clear();
+        editorWindowOrder.clear();
         for (EditorWindow entry : closing) {
             if (entry.controller != null) {
                 entry.controller.setLayoutSaveCallback(null);
@@ -1438,6 +1479,7 @@ public final class EfficientLayoutController {
             return;
         }
         editorWindows.remove(entry);
+        editorWindowOrder.remove(entry);
         if (entry.window != null) {
             editingLayout.apps.remove(entry.window);
         }
@@ -1720,12 +1762,18 @@ public final class EfficientLayoutController {
         @Override
         public void onWindowFocused() {
             if (entry != null && entry.window != null) {
+                noteEditorWindowFocused(entry);
                 focusedEditorInstance = entry.window.instanceKey;
                 if (page != null && pageAttached) {
                     page.setFocusedInstanceKey(focusedEditorInstance);
                 }
                 host.onEditorAppFocused(focusedEditorInstance);
             }
+        }
+
+        @Override
+        public void onWindowRaised() {
+            host.onEditorWindowRaised();
         }
 
         @Override

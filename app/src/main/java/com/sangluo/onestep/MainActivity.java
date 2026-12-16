@@ -10877,10 +10877,21 @@ public class MainActivity extends Activity {
                         public void onPageDismissed() {
                             restoreFloatingBallAfterLayoutPage();
                             showLayoutOverlaysAfterHostedPage();
+                            scheduleLayoutLayerRestack();
                         }
 
                         @Override
                         public void onEditorAppFocused(String instanceKey) {
+                        }
+
+                        @Override
+                        public void onLayoutLayersChanged() {
+                            scheduleLayoutLayerRestack();
+                        }
+
+                        @Override
+                        public void onEditorWindowRaised() {
+                            scheduleRaiseBallAboveLayoutLayers();
                         }
 
                         @Override
@@ -11035,7 +11046,15 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Keeps the layout page above the floating ball and every slot overlay. */
+    private boolean layoutRestackPosted;
+    private boolean layoutRestackRunning;
+    private boolean layoutBallRaisePosted;
+
+    /**
+     * Keeps the generated layout layers (page + layout-slot chrome/dock) above ordinary
+     * floating windows and the floating ball above those layers. Every same-uid overlay
+     * is ordered by insertion, so pages/windows are raised first and the ball last.
+     */
     private void focusLayoutPage() {
         if (efficientLayoutController == null || !efficientLayoutController.isShowing()) {
             return;
@@ -11043,13 +11062,64 @@ public class MainActivity extends Activity {
         suspendWindowInputRouting();
         if (floatingBallController != null) {
             floatingBallController.collapse();
-            floatingBallController.setSuppressed(true);
         }
         mainHandler.postDelayed(() -> {
+            if (activityDestroyed) {
+                return;
+            }
+            if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
+                restackLayoutLayersBelowBall(true);
+            }
+        }, 60L);
+    }
+
+    private void scheduleLayoutLayerRestack() {
+        if (activityDestroyed || layoutRestackPosted) {
+            return;
+        }
+        layoutRestackPosted = true;
+        mainHandler.post(() -> {
+            layoutRestackPosted = false;
+            if (!activityDestroyed) {
+                restackLayoutLayersBelowBall(true);
+            }
+        });
+    }
+
+    private void scheduleRaiseBallAboveLayoutLayers() {
+        if (activityDestroyed || layoutRestackRunning || layoutBallRaisePosted) {
+            return;
+        }
+        layoutBallRaisePosted = true;
+        mainHandler.post(() -> {
+            layoutBallRaisePosted = false;
+            if (!activityDestroyed && floatingBallController != null) {
+                floatingBallController.raise(true);
+            }
+        });
+    }
+
+    private void restackLayoutLayersBelowBall(boolean forceBallRaise) {
+        if (activityDestroyed) {
+            return;
+        }
+        boolean previousRunning = layoutRestackRunning;
+        layoutRestackRunning = true;
+        try {
             if (efficientLayoutController != null && efficientLayoutController.isShowing()) {
                 efficientLayoutController.raise();
             }
-        }, 60L);
+            for (LayoutSlotSession session : layoutSessions.values()) {
+                if (session != null && session.host != null) {
+                    session.host.raiseOverlays();
+                }
+            }
+            if (floatingBallController != null) {
+                floatingBallController.raise(forceBallRaise);
+            }
+        } finally {
+            layoutRestackRunning = previousRunning;
+        }
     }
 
     private void restoreFloatingBallAfterLayoutPage() {
@@ -11416,6 +11486,11 @@ public class MainActivity extends Activity {
                             ? slotView.getWidth() : screenWidth;
                     int centerX = location[0] + width / 2;
                     return centerX <= screenWidth / 2 ? -1 : 1;
+                }
+
+                @Override
+                public void onLayoutOverlayLayerChanged() {
+                    scheduleLayoutLayerRestack();
                 }
             });
             layoutSessions.put(slot, session);
@@ -11927,8 +12002,9 @@ public class MainActivity extends Activity {
                                 visibleFloatingWindows++;
                                 topFloatingSlot = slot;
                                 suspendWindowInputRouting();
-                                // New windows are added above the ball; put the ball back.
-                                raiseFloatingBallAboveFloatingWindows(true);
+                                // New windows are added above the layout layers and ball;
+                                // put the layout layers and then the ball back.
+                                scheduleLayoutLayerRestack();
                                 raiseMinimizedWindowDock();
                             } else {
                                 visibleFloatingWindows =
@@ -11963,7 +12039,7 @@ public class MainActivity extends Activity {
                         public void onWindowRaised() {
                             topFloatingSlot = slot;
                             focusedFloatingSlot = slot;
-                            raiseFloatingBallAboveFloatingWindows(true);
+                            scheduleLayoutLayerRestack();
                             raiseMinimizedWindowDock();
                             LauncherApp raised = windowApps[slot];
                             if (raised != null) {
@@ -12165,6 +12241,7 @@ public class MainActivity extends Activity {
             minimizedWindowDock.resume();
         }
         showLayoutOverlaysAfterHostedPage();
+        scheduleLayoutLayerRestack();
     }
 
     /** Layout child chrome/dock are system overlays: hide them with full-screen pages. */
@@ -12423,7 +12500,7 @@ public class MainActivity extends Activity {
         if (target != null && target.isShowing()) {
             noteFloatingWindowUsed(target.currentPackage());
             target.activate();
-            raiseFloatingBallAboveFloatingWindows(true);
+            scheduleLayoutLayerRestack();
         }
     }
 

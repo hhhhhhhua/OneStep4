@@ -320,6 +320,37 @@ final class LayoutWindowChromeOverlay {
         return attached && toolbarVisible;
     }
 
+    /** True while the overlay window is attached to the window manager. */
+    boolean isAttached() {
+        return attached;
+    }
+
+    /** Re-adds the same overlay window so it sorts above newer floating windows. */
+    void raise() {
+        if (!attached || params == null) {
+            return;
+        }
+        WindowManager manager = host.windowManager();
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.removeViewImmediate(root);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Detach layout chrome for raise failed: "
+                    + e.getClass().getSimpleName());
+            return;
+        }
+        attached = false;
+        try {
+            manager.addView(root, params);
+            attached = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Raise layout chrome failed: " + e.getClass().getSimpleName());
+            attachWithCurrentParams();
+        }
+    }
+
     private void toggleToolbar() {
         if (toolbarVisible) {
             hideToolbar();
