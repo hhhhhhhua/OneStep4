@@ -12,6 +12,11 @@ public interface VirtualWindowContent {
 
     boolean start(LauncherApp app);
 
+    /** Restarts the currently hosted app inside this backend. */
+    default boolean restart() {
+        return false;
+    }
+
     void sendBack();
 
     /** Overrides the virtual-display density; 0 restores the backend default. */

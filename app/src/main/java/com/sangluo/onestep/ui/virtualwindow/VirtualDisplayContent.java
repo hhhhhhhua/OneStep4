@@ -35,6 +35,11 @@ public final class VirtualDisplayContent implements VirtualWindowContent {
     }
 
     @Override
+    public boolean restart() {
+        return host.restartHostedApp();
+    }
+
+    @Override
     public void sendBack() {
         host.sendBack();
     }

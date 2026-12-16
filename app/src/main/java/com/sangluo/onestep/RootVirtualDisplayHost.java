@@ -830,6 +830,76 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return start(app, true);
     }
 
+    /**
+     * Restarts the app hosted in this host without recreating its display or window:
+     * removes only the tasks on this host's own display, then launches the same app
+     * instance again. Used by the restart toolbar button on floating windows and
+     * opened layout windows.
+     */
+    public boolean restartHostedApp() {
+        if (displayId <= DEFAULT_DISPLAY_ID || embeddedSlotClosing[stateSlot]) {
+            return false;
+        }
+        LauncherApp current = slot >= 0 && slot < MAX_WINDOWS ? windowApps[stateSlot] : null;
+        if (current == null) {
+            current = pendingApp;
+        }
+        if (current == null) {
+            return false;
+        }
+        final LauncherApp targetApp = current;
+        final int targetDisplayId = displayId;
+        final int startEpoch = callbacks.embeddedStartEpoch();
+        Log.i(TAG, "Restart hosted app: slot=" + slot + ", display=" + targetDisplayId
+                + ", package=" + targetApp.packageName);
+        invalidateTaskResolution();
+        pendingApp = null;
+        launchRequestedPackage = "";
+        launchRequestedUserId = -1;
+        launchRequestedDisplayId = -1;
+        try {
+            rootExecutor.execute(() -> {
+                if (!shouldRunEmbeddedStart(startEpoch) || displayId != targetDisplayId
+                        || embeddedSlotClosing[stateSlot]) {
+                    return;
+                }
+                rootInputBridgeClient.removeTasksForPackageOnDisplay(
+                        getRootInputBridgeToken(), targetApp.packageName,
+                        targetApp.userId(), targetDisplayId);
+                mainHandler.post(() -> {
+                    if (!shouldRunEmbeddedStart(startEpoch)
+                            || displayId != targetDisplayId
+                            || embeddedSlotClosing[stateSlot]) {
+                        return;
+                    }
+                    LauncherApp latest = slot >= 0 && slot < MAX_WINDOWS
+                            ? windowApps[stateSlot] : null;
+                    if (layoutHostMode && latest != null
+                            && !latest.isSameInstance(targetApp)) {
+                        return;
+                    }
+                    boolean started = start(targetApp, true);
+                    Log.i(TAG, "Restarted hosted app: slot=" + slot
+                            + ", display=" + targetDisplayId
+                            + ", package=" + targetApp.packageName
+                            + ", started=" + started);
+                    if (!started) {
+                        applyHostedSurfaceAlpha(1f, false);
+                        return;
+                    }
+                    if (targetApp.isShortcutEntry()) {
+                        waitForLayoutShortcutAdvance(targetApp, 30000L, () -> {
+                        });
+                    }
+                });
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Queue hosted app restart failed: slot=" + slot, e);
+            return false;
+        }
+        return true;
+    }
+
     private boolean start(LauncherApp app, boolean forceLaunch) {
         if (!isAvailable()) {
             return false;

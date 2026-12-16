@@ -388,6 +388,10 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
             } else if ("removeStaleTasksForShortcut".equals(parts[0]) && parts.length == 3) {
                 return removeTasksForPackage(parts[1], Integer.parseInt(parts[2]), true,
                         "removeStaleTasksForShortcut");
+            } else if ("removeTasksForPackageOnDisplay".equals(parts[0])
+                    && parts.length == 4) {
+                return removeTasksForPackageOnDisplay(parts[1],
+                        Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
             } else if ("moveTaskToDisplay".equals(parts[0]) && parts.length == 4) {
                 return moveTaskToDisplay(parts);
             } else if ("moveTaskToDisplayQuiet".equals(parts[0]) && parts.length == 3) {
@@ -1116,6 +1120,78 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         Log.i(TAG, "Removed stale tasks package=" + packageName + " userId=" + userId
                 + " count=" + removed + " defaultDisplayOnly=" + defaultDisplayOnly);
         return responsePrefix + " " + removed;
+    }
+
+    private String removeTasksForPackageOnDisplay(String packageName, int userId,
+                                                  int displayId) {
+        int removed = 0;
+        if (packageName != null && !packageName.isEmpty() && displayId >= 0) {
+            try {
+                ShellCommandResult stackList = run("am stack list", 5);
+                if (stackList.exitCode == 0 && stackList.output != null) {
+                    LinkedHashSet<Integer> taskIds = new LinkedHashSet<>();
+                    int currentDisplayId = -1;
+                    for (String rawLine : stackList.output.split("\n")) {
+                        String line = rawLine.trim();
+                        if (line.startsWith("RootTask id=")) {
+                            currentDisplayId = parseStackDisplayId(line);
+                            continue;
+                        }
+                        if (!line.startsWith("taskId=") || currentDisplayId != displayId) {
+                            continue;
+                        }
+                        int colon = line.indexOf(':', "taskId=".length());
+                        if (colon <= "taskId=".length()) {
+                            continue;
+                        }
+                        String component = line.substring(colon + 1).trim();
+                        if (!component.startsWith(packageName + "/")) {
+                            continue;
+                        }
+                        if (userId >= 0 && !line.contains(" userId=" + userId + " ")) {
+                            if (!line.endsWith(" userId=" + userId)) {
+                                continue;
+                            }
+                        }
+                        try {
+                            int taskId = Integer.parseInt(
+                                    line.substring("taskId=".length(), colon).trim());
+                            if (taskId > 0) {
+                                taskIds.add(taskId);
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    Method removeMethod = getRemoveTaskMethod();
+                    Object service = getActivityTaskManagerService();
+                    for (int taskId : taskIds) {
+                        try {
+                            if (Boolean.TRUE.equals(removeMethod.invoke(service, taskId))) {
+                                removed++;
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException e) {
+                            throwIfSystemServiceDead(e);
+                            Log.w(TAG, "Remove task on display failed task=" + taskId
+                                    + " package=" + packageName
+                                    + " display=" + displayId + ": " + describeThrowable(e));
+                        }
+                    }
+                    if (removed > 0) {
+                        try {
+                            Thread.sleep(60L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "removeTasksForPackageOnDisplay failed package=" + packageName
+                        + " display=" + displayId + ": " + describeThrowable(e));
+            }
+        }
+        Log.i(TAG, "Removed tasks on display package=" + packageName
+                + " userId=" + userId + " displayId=" + displayId + " count=" + removed);
+        return "removeTasksForPackageOnDisplay " + removed;
     }
 
     private static int parseStackDisplayId(String rootTaskLine) {

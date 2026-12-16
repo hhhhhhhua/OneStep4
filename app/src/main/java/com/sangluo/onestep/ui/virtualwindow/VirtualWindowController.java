@@ -1689,6 +1689,14 @@ public final class VirtualWindowController {
                 }
 
                 @Override
+                public void onRestartClicked() {
+                    VirtualWindowContent backend = content;
+                    if (backend != null && backend.restart()) {
+                        scheduleHandleDotSampling(windowView);
+                    }
+                }
+
+                @Override
                 public void onMoveToSlotClicked() {
                     if (app != null) {
                         host.onMoveToSideSlot(app);

@@ -66,6 +66,10 @@ public final class VirtualWindowView extends FrameLayout {
         /** Title-bar rotate icon: cycle app content through four directions. */
         void onContentRotateClicked();
 
+        /** Title-bar restart button: relaunch the app in this window. */
+        default void onRestartClicked() {
+        }
+
         /** Title-bar action: move the app into an empty side slot. */
         void onMoveToSlotClicked();
 
@@ -280,6 +284,16 @@ public final class VirtualWindowView extends FrameLayout {
         });
         applyBarHoverBackground(rotateButton);
         titleBar.addView(rotateButton, squareButton());
+
+        TextView restartButton = createBarButton("重启", BUTTON_TEXT_COLOR);
+        restartButton.setPadding(dp(5), dp(4), dp(5), dp(4));
+        restartButton.setContentDescription("重启应用");
+        restartButton.setOnClickListener(v -> {
+            dismissAspectMenu();
+            callbacks.onRestartClicked();
+        });
+        applyBarHoverBackground(restartButton);
+        titleBar.addView(restartButton, wrapContent());
 
         ImageView orientationButton = new ImageView(context);
         orientationButton.setImageResource(R.drawable.ic_window_orientation);

@@ -601,6 +601,17 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             public void onContentRotate() {
                 rotateEntryContent(entry);
             }
+
+            @Override
+            public void onRestart() {
+                if (closing || entry.host == null || entry.app == null) {
+                    return;
+                }
+                Log.i(TAG, "Restart layout app: " + entry.app.packageName);
+                if (!entry.host.restartHostedApp()) {
+                    Log.w(TAG, "Restart layout app rejected: " + entry.app.packageName);
+                }
+            }
         });
         container.addView(entry.view, new FrameLayout.LayoutParams(1, 1));
         if (!host.isAvailable()) {

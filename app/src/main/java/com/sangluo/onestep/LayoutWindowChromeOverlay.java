@@ -54,6 +54,9 @@ final class LayoutWindowChromeOverlay {
 
         /** Temporarily rotate the app content inside the unchanged small window. */
         void onContentRotate();
+
+        /** Restart the app hosted in this layout window. */
+        void onRestart();
     }
 
     private static final float HANDLE_BAR_HEIGHT_DP = 2.1f;
@@ -62,7 +65,7 @@ final class LayoutWindowChromeOverlay {
     private static final float HANDLE_DOT_TOP_DP = 5f;
     private static final int TOOLBAR_GAP_DP = 2;
     private static final int TOOLBAR_ROW_HEIGHT_DP = 30;
-    private static final int TOOLBAR_ROW_COUNT = 3;
+    private static final int TOOLBAR_ROW_COUNT = 4;
     private static final int TOOLBAR_VERTICAL_PADDING_DP = 4;
     private static final int TOOLBAR_WIDTH_DP = 92;
     private static final float TOOLBAR_RADIUS_DP = 12f;
@@ -227,6 +230,9 @@ final class LayoutWindowChromeOverlay {
         maximizeButton = createRow(context, "最大化");
         maximizeButton.setOnClickListener(v -> host.onMaximizeToggle());
         toolbar.addView(maximizeButton, rowParams(context));
+        TextView restartButton = createRow(context, "重启");
+        restartButton.setOnClickListener(v -> host.onRestart());
+        toolbar.addView(restartButton, rowParams(context));
         ImageView rotateButton = createIconRow(context);
         rotateButton.setOnClickListener(v -> host.onContentRotate());
         toolbar.addView(rotateButton, rowParams(context));
