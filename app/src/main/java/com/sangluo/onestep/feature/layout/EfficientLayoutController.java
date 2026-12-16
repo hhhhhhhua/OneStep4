@@ -52,6 +52,9 @@ public final class EfficientLayoutController {
     private static final int HOME_THUMB_WIDTH = 144;
     private static final int HOME_THUMB_HEIGHT = 104;
     private static final int MAX_EDITOR_APPS = 16;
+    /** Fallback prefill for a new layout; the user edits it in the resolution dialog. */
+    private static final int NEW_LAYOUT_DEFAULT_WIDTH = 1920;
+    private static final int NEW_LAYOUT_DEFAULT_HEIGHT = 1080;
 
     public interface Host {
         Context context();
@@ -109,6 +112,10 @@ public final class EfficientLayoutController {
 
         void showNoteDialog(String currentNote, NoteCallback callback);
 
+        /** Asks the user for the design resolution of a new layout before opening it. */
+        void showNewLayoutResolutionDialog(int defaultWidth, int defaultHeight,
+                                          ResolutionCallback callback);
+
         /** Asks the user to confirm deleting a saved layout from the home list. */
         void showDeleteLayoutConfirm(String layoutNote, Runnable onConfirm, Runnable onCancel);
 
@@ -122,6 +129,11 @@ public final class EfficientLayoutController {
 
     public interface NoteCallback {
         void onNote(String note);
+    }
+
+    public interface ResolutionCallback {
+        /** Width/height in design pixels; 0 x 0 when the dialog was cancelled. */
+        void onResolution(int width, int height);
     }
 
     private final Host host;
@@ -240,13 +252,32 @@ public final class EfficientLayoutController {
 
     // -------------------------------------------------------------- editor
 
-    /** Opens the editor for a saved layout, or a new one when {@code layoutId} is null. */
+    /** Opens the editor for a saved layout, or asks for a resolution for a new one. */
     public void openEditor(String layoutId, Bitmap oneStepBackdrop) {
+        if (TextUtils.isEmpty(layoutId)) {
+            suspendPageForDialog();
+            host.showNewLayoutResolutionDialog(NEW_LAYOUT_DEFAULT_WIDTH,
+                    NEW_LAYOUT_DEFAULT_HEIGHT, (width, height) -> {
+                        if (width <= 0 || height <= 0) {
+                            resumePageAfterDialog();
+                            return;
+                        }
+                        editorSuspended = false;
+                        leaveEditor(false);
+                        beginEditor(null, width, height, oneStepBackdrop);
+                    });
+            return;
+        }
         leaveEditor(false);
+        beginEditor(layoutId, 0, 0, oneStepBackdrop);
+    }
+
+    private void beginEditor(String layoutId, int newWidth, int newHeight,
+                             Bitmap oneStepBackdrop) {
         EfficientLayout layout;
         if (TextUtils.isEmpty(layoutId)) {
             layouts = store.loadLayouts();
-            layout = EfficientLayout.create(host.displayWidth(), host.displayHeight());
+            layout = EfficientLayout.create(newWidth, newHeight);
             layout.note = "布局 " + (layouts.size() + 1);
         } else {
             layout = store.loadLayout(layoutId);
@@ -254,10 +285,12 @@ public final class EfficientLayoutController {
                 host.showToast("布局不存在");
                 return;
             }
-        }
-        if (layout.isEmpty() && !TextUtils.isEmpty(layoutId)) {
-            layout.resolutionWidth = host.displayWidth();
-            layout.resolutionHeight = host.displayHeight();
+            if (layout.resolutionWidth <= 0) {
+                layout.resolutionWidth = NEW_LAYOUT_DEFAULT_WIDTH;
+            }
+            if (layout.resolutionHeight <= 0) {
+                layout.resolutionHeight = NEW_LAYOUT_DEFAULT_HEIGHT;
+            }
         }
         normalizePresetLayout(layout);
         editingLayout = layout;
@@ -883,6 +916,8 @@ public final class EfficientLayoutController {
         for (EditorWindow entry : editorWindows) {
             if (entry.controller != null && entry.window != null) {
                 entry.controller.replaceState(buildEditorWindowState(entry.window));
+                entry.controller.setLayoutContentSize(
+                        entry.window.width, entry.window.height);
             }
         }
         for (final EditorWindow entry : editorWindows) {
@@ -1365,11 +1400,20 @@ public final class EfficientLayoutController {
             }
         }
         LayoutWindowHost windowHost = new LayoutWindowHost();
+        final int designWidth = Math.max(1, window.width);
+        final int designHeight = Math.max(1, window.height);
         VirtualWindowController controller = new VirtualWindowController(windowHost,
                 (context, target, restartApp) -> {
                     LayoutContentFactory contentFactory = factory;
-                    return contentFactory == null ? null
-                            : contentFactory.create(context, target);
+                    if (contentFactory == null) {
+                        return null;
+                    }
+                    com.sangluo.onestep.ui.virtualwindow.VirtualWindowContent content =
+                            contentFactory.create(context, target);
+                    if (content != null) {
+                        content.setFixedContentSize(designWidth, designHeight);
+                    }
+                    return content;
                 });
         windowHost.controller = controller;
         windowHost.areaWidthValue = Math.max(1, Math.round(editorCanvas.width()));
@@ -1501,6 +1545,8 @@ public final class EfficientLayoutController {
         }
         int width = Math.max(1, editingLayout.resolutionWidth);
         int height = Math.max(1, editingLayout.resolutionHeight);
+        int previousWidth = entry.window.width;
+        int previousHeight = entry.window.height;
         entry.window.x = Math.round(state.xRatio * width);
         entry.window.y = Math.round(state.yRatio * height);
         entry.window.width = Math.max(1, Math.round(state.widthRatio * width));
@@ -1512,6 +1558,10 @@ public final class EfficientLayoutController {
                 state.contentRotation);
         boolean maximizedChanged = entry.window.maximized != state.maximized;
         entry.window.maximized = state.maximized;
+        if (previousWidth != entry.window.width
+                || previousHeight != entry.window.height) {
+            entry.controller.setLayoutContentSize(entry.window.width, entry.window.height);
+        }
         if (maximizedChanged) {
             applyEditorWindowZOrder();
         }

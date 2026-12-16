@@ -18,6 +18,13 @@ public interface VirtualWindowContent {
     default void setDensityDpi(int densityDpi) {
     }
 
+    /**
+     * Pins the backend's actual display resolution for a layout editor window while the
+     * view itself is only scaled to the editor canvas.
+     */
+    default void setFixedContentSize(int width, int height) {
+    }
+
     /** Current virtual-display density, or 0 when unknown. */
     default int getDensityDpi() {
         return 0;

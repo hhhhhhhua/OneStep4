@@ -247,6 +247,15 @@ public final class VirtualWindowController {
         applyBounds();
     }
 
+    /** Updates the backend's fixed design resolution for a layout editor window. */
+    public void setLayoutContentSize(int width, int height) {
+        if (content == null) {
+            return;
+        }
+        content.setFixedContentSize(Math.max(1, width), Math.max(1, height));
+        content.onBoundsChanged();
+    }
+
     /** Replaces the live state (rebuilt for another resolution) and re-fits the window. */
     public void replaceState(VirtualWindowState newState) {
         if (newState == null || windowView == null) {

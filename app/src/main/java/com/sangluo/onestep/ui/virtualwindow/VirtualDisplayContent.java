@@ -45,6 +45,11 @@ public final class VirtualDisplayContent implements VirtualWindowContent {
     }
 
     @Override
+    public void setFixedContentSize(int width, int height) {
+        host.setFixedDisplaySize(width, height);
+    }
+
+    @Override
     public int getDensityDpi() {
         return host.getDensityDpi();
     }

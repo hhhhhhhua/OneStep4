@@ -248,6 +248,32 @@ public final class EfficientLayoutGeometry {
     }
 
     /**
+     * The layout's own window rectangles in its design resolution, with maximized
+     * windows covering the full layout canvas. Opening a layout in a slot uses these
+     * directly; the slot view scales the whole canvas for display only.
+     */
+    public static List<Rect> savedWindowRects(EfficientLayout layout) {
+        List<Rect> result = new ArrayList<>();
+        if (layout == null) {
+            return result;
+        }
+        int canvasW = Math.max(1, layout.resolutionWidth);
+        int canvasH = Math.max(1, layout.resolutionHeight);
+        for (EfficientLayout.AppWindow window : layout.apps) {
+            if (window == null || !window.isValid()) {
+                continue;
+            }
+            if (window.maximized) {
+                result.add(new Rect(0, 0, canvasW, canvasH));
+            } else {
+                result.add(new Rect(window.x, window.y,
+                        window.x + window.width, window.y + window.height));
+            }
+        }
+        return result;
+    }
+
+    /**
      * Temporary configuration for opening the layout on {@code targetWidth} x
      * {@code targetHeight}. Same resolution returns the saved rectangles unchanged;
      * a different one scales the whole arrangement uniformly and centres it.

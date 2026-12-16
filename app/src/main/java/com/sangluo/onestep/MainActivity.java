@@ -10985,6 +10985,92 @@ public class MainActivity extends Activity {
                         }
 
                         @Override
+                        public void showNewLayoutResolutionDialog(int defaultWidth,
+                                                                  int defaultHeight,
+                                                                  EfficientLayoutController.ResolutionCallback callback) {
+                            final android.widget.EditText widthInput =
+                                    new android.widget.EditText(MainActivity.this);
+                            widthInput.setSingleLine(true);
+                            widthInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+                            widthInput.setText(String.valueOf(Math.max(1, defaultWidth)));
+                            widthInput.setSelectAllOnFocus(true);
+                            final android.widget.EditText heightInput =
+                                    new android.widget.EditText(MainActivity.this);
+                            heightInput.setSingleLine(true);
+                            heightInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+                            heightInput.setText(String.valueOf(Math.max(1, defaultHeight)));
+                            heightInput.setSelectAllOnFocus(true);
+
+                            LinearLayout content = new LinearLayout(MainActivity.this);
+                            content.setOrientation(LinearLayout.VERTICAL);
+                            content.setPadding(dp(24), dp(8), dp(24), 0);
+                            android.widget.TextView widthLabel =
+                                    new android.widget.TextView(MainActivity.this);
+                            widthLabel.setText("宽度（像素）");
+                            content.addView(widthLabel);
+                            content.addView(widthInput);
+                            android.widget.TextView heightLabel =
+                                    new android.widget.TextView(MainActivity.this);
+                            heightLabel.setText("高度（像素）");
+                            content.addView(heightLabel);
+                            content.addView(heightInput);
+                            android.widget.Button displaySizeButton =
+                                    new android.widget.Button(MainActivity.this);
+                            displaySizeButton.setAllCaps(false);
+                            displaySizeButton.setText("获取当前显示宽高");
+                            displaySizeButton.setOnClickListener(v -> {
+                                android.util.DisplayMetrics metrics =
+                                        getResources().getDisplayMetrics();
+                                widthInput.setText(String.valueOf(metrics.widthPixels));
+                                heightInput.setText(String.valueOf(metrics.heightPixels));
+                            });
+                            content.addView(displaySizeButton);
+
+                            final int[] result = {0, 0};
+                            final android.app.AlertDialog dialog =
+                                    new android.app.AlertDialog.Builder(MainActivity.this)
+                                            .setTitle("新建布局分辨率")
+                                            .setMessage("输入布局设计分辨率，布局内小窗按此分辨率运行，放入 slot 时仅等比缩放显示")
+                                            .setView(content)
+                                            .setPositiveButton("确定", null)
+                                            .setNegativeButton("取消", null)
+                                            .create();
+                            dialog.setOnShowListener(ignored -> {
+                                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                                        .setOnClickListener(view -> {
+                                            int width = parseLayoutResolutionInput(
+                                                    widthInput.getText().toString());
+                                            int height = parseLayoutResolutionInput(
+                                                    heightInput.getText().toString());
+                                            if (width < 160 || width > 7680
+                                                    || height < 160 || height > 7680) {
+                                                OneStepToast.makeText(MainActivity.this,
+                                                        "请输入 160–7680 之间的宽度和高度",
+                                                        Toast.LENGTH_SHORT).show();
+                                                return;
+                                            }
+                                            result[0] = width;
+                                            result[1] = height;
+                                            dialog.dismiss();
+                                        });
+                            });
+                            dialog.setOnDismissListener(ignored ->
+                                    callback.onResolution(result[0], result[1]));
+                            dialog.show();
+                        }
+
+                        private int parseLayoutResolutionInput(String text) {
+                            if (TextUtils.isEmpty(text)) {
+                                return -1;
+                            }
+                            try {
+                                return Integer.parseInt(text.trim());
+                            } catch (NumberFormatException e) {
+                                return -1;
+                            }
+                        }
+
+                        @Override
                         public void showDeleteLayoutConfirm(String layoutNote,
                                                             Runnable onConfirm,
                                                             Runnable onCancel) {
@@ -11159,8 +11245,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Rebuilds a saved layout for this display when its resolution differs, then opens
-     * every app as a small window inside one slot region.
+     * Opens a saved layout inside one slot region using the layout's own design
+     * resolution; the slot only scales the rendered canvas for display.
      */
     private void openEfficientLayoutInSlot(String layoutId) {
         if (activityDestroyed || TextUtils.isEmpty(layoutId)) {
@@ -11178,12 +11264,12 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        final int targetWidth = getResources().getDisplayMetrics().widthPixels;
-        final int targetHeight = getResources().getDisplayMetrics().heightPixels;
-        // Always derive the opening configuration from the saved rectangles: an equal
-        // resolution returns them unchanged, a different one scales the whole canvas.
+        // Keep the layout's design resolution even when the slot display has another
+        // resolution; the slot view scales the canvas uniformly for display only.
+        final int targetWidth = Math.max(1, layout.resolutionWidth);
+        final int targetHeight = Math.max(1, layout.resolutionHeight);
         List<EfficientLayoutGeometry.Rect> targetRects =
-                EfficientLayoutGeometry.windowsForResolution(layout, targetWidth, targetHeight);
+                EfficientLayoutGeometry.savedWindowRects(layout);
 
         int slot = chooseLayoutSlot();
         if (slot < 0) {

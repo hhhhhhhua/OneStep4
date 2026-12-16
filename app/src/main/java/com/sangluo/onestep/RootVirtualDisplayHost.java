@@ -3932,7 +3932,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     /** Pins the virtual-display resolution of a 高效布局 child window. */
-    void setFixedDisplaySize(int width, int height) {
+    public void setFixedDisplaySize(int width, int height) {
         fixedDisplayWidth = Math.max(0, width);
         fixedDisplayHeight = Math.max(0, height);
     }
