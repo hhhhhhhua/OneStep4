@@ -942,6 +942,40 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             return launchAppShortcutInHost(app, startEpoch);
         }
 
+        // When ActivityOptions launch is unavailable (non-system install), the fallback
+        // shell command can only carry action/categories/component. Any routed launch
+        // extras and flags from the source app would be lost. Start the original intent
+        // through the root bridge, which parcels the complete Intent.
+        boolean waitForImageReady = routedLaunchIntent != null
+                && routedLaunchIntent.getBooleanExtra(
+                MainActivity.EXTRA_IMAGE_SHARE_ROUTE, false)
+                && routedLaunchIntent.getBooleanExtra(
+                MainActivity.EXTRA_IMAGE_SHARE_WAIT_FOR_APP_READY, false);
+        int adoptedTaskId = routedLaunchIntent == null
+                ? -1 : routedLaunchIntent.getIntExtra(
+                CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_EXISTING_TASK, -1);
+        if (adoptedTaskId > 0) {
+            return adoptExternalHostedTask(app, adoptedTaskId, startEpoch);
+        }
+        if (routedLaunchIntent != null
+                && (!systemLaunchAvailable || skipActivityOptionsLaunch)
+                && !waitForImageReady
+                && startRoutedIntentViaRootBridge(routedLaunchIntent, app, startEpoch)) {
+            launchRequestedPackage = app.packageName;
+            launchRequestedUserId = app.userId();
+            launchRequestedDisplayId = displayId;
+            if (routedLaunchIntent.getBooleanExtra(
+                    MainActivity.EXTRA_IMAGE_SHARE_ROUTE, false)) {
+                armImageShareValidationGuard();
+                ComponentName initialComponent = routedLaunchIntent.getComponent();
+                scheduleImageShareReadinessChecks(app,
+                        initialComponent == null ? null : initialComponent.getClassName());
+            }
+            scheduleHostedTaskResolution("routed launch " + app.packageName);
+            unavailableReason = "";
+            return true;
+        }
+
         boolean directImageShare = routedLaunchIntent != null
                 && routedLaunchIntent.getBooleanExtra(
                 MainActivity.EXTRA_IMAGE_SHARE_ROUTE, false)
@@ -1037,6 +1071,94 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         launchRequestedUserId = -1;
         launchRequestedDisplayId = -1;
         return false;
+    }
+
+    private boolean startRoutedIntentViaRootBridge(Intent routedLaunchIntent,
+                                                   LauncherApp app, int startEpoch) {
+        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]
+                || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
+            unavailableReason = "启动已取消";
+            return false;
+        }
+        // Routed launches (for example a container app starting a secondary activity
+        // with extras) can reuse a stale task on another display. Remove old tasks first.
+        rootInputBridgeClient.removeTasksForPackage(
+                getRootInputBridgeToken(), app.packageName, app.userId());
+        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]) {
+            unavailableReason = "启动已取消";
+            return false;
+        }
+        Intent displayIntent = new Intent(routedLaunchIntent);
+        displayIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        boolean started = rootVirtualDisplayBridgeClient.startActivityAsUser(
+                getRootInputBridgeToken(), displayIntent,
+                android.os.Process.myUserHandle().hashCode(),
+                app.userId(), displayId);
+        if (!started) {
+            unavailableReason = "root bridge routed launch failed";
+            Log.w(TAG, "Start routed intent via root bridge failed: slot=" + slot
+                    + ", package=" + app.packageName + ", user=" + app.userId()
+                    + ", display=" + displayId + ", intent=" + routedLaunchIntent);
+            return false;
+        }
+        Log.i(TAG, "Start routed intent via root bridge: slot=" + slot
+                + ", package=" + app.packageName + ", user=" + app.userId()
+                + ", display=" + displayId
+                + ", flags=0x" + Integer.toHexString(routedLaunchIntent.getFlags())
+                + ", intent=" + routedLaunchIntent);
+        return true;
+    }
+
+    private boolean adoptExternalHostedTask(LauncherApp app, int taskId, int startEpoch) {
+        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]
+                || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
+            unavailableReason = "启动已取消";
+            return false;
+        }
+        final int targetDisplayId = displayId;
+        final int adoptedTaskId = taskId;
+        launchRequestedPackage = app.packageName;
+        launchRequestedUserId = app.userId();
+        launchRequestedDisplayId = targetDisplayId;
+        hostedTaskId = -1;
+        invalidateTaskResolution();
+        unavailableReason = "";
+        try {
+            rootExecutor.execute(() -> {
+                if (!shouldRunEmbeddedStart(startEpoch)) {
+                    return;
+                }
+                boolean moved = rootInputBridgeClient.moveTaskToDisplayQuiet(
+                        getRootInputBridgeToken(), adoptedTaskId, targetDisplayId);
+                Log.i(TAG, "Adopt external task: slot=" + slot
+                        + ", package=" + app.packageName
+                        + ", task=" + adoptedTaskId
+                        + ", display=" + targetDisplayId
+                        + ", moved=" + moved);
+                mainHandler.post(() -> {
+                    if (!shouldRunEmbeddedStart(startEpoch)
+                            || displayId != targetDisplayId
+                            || embeddedSlotClosing[stateSlot]) {
+                        return;
+                    }
+                    if (moved) {
+                        scheduleHostedTaskResolution("adopted task " + app.packageName);
+                    } else {
+                        unavailableReason = "任务移动失败";
+                        Log.w(TAG, "Adopt external task failed: slot=" + slot
+                                + ", package=" + app.packageName
+                                + ", task=" + adoptedTaskId
+                                + ", display=" + targetDisplayId);
+                    }
+                });
+            });
+        } catch (RuntimeException e) {
+            unavailableReason = "任务移动失败";
+            Log.w(TAG, "Queue adopted task move failed: slot=" + slot
+                    + ", package=" + app.packageName, e);
+            return false;
+        }
+        return true;
     }
 
     private boolean launchAppShortcutInHost(LauncherApp app, int startEpoch) {
@@ -4724,6 +4846,24 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     void ensureRootInputBridgeStarted() {
         ensureRootInputBridgeStarted(false, false);
+    }
+
+    void cleanupStaleTasksForPackages(String[] packageNames, int userId) {
+        if (packageNames == null || packageNames.length == 0) {
+            return;
+        }
+        rootExecutor.execute(() -> {
+            ShizukuServiceUtil.waitServiceInitOver();
+            for (String packageName : packageNames) {
+                if (TextUtils.isEmpty(packageName)) {
+                    continue;
+                }
+                boolean cleaned = rootInputBridgeClient.removeTasksForPackage(
+                        getRootInputBridgeToken(), packageName, userId);
+                Log.i(TAG, "Cleanup stale startup tasks: package=" + packageName
+                        + ", userId=" + userId + ", result=" + cleaned);
+            }
+        });
     }
 
     /**

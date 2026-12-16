@@ -387,6 +387,8 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 return removeTasksForPackage(parts[1], Integer.parseInt(parts[2]));
             } else if ("moveTaskToDisplay".equals(parts[0]) && parts.length == 4) {
                 return moveTaskToDisplay(parts);
+            } else if ("moveTaskToDisplayQuiet".equals(parts[0]) && parts.length == 3) {
+                return moveTaskToDisplayQuiet(parts);
             } else if ("key".equals(parts[0]) && parts.length == 3) {
                 injectKey(parts);
             } else if ("imePolicy".equals(parts[0]) && parts.length == 3) {
@@ -1005,6 +1007,29 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 + " success=" + success
                 + (failure.isEmpty() ? "" : " failure=" + failure));
         return "moveTaskToDisplay " + taskId + " " + displayId + " " + success;
+    }
+
+    private String moveTaskToDisplayQuiet(String[] parts) {
+        int taskId = Integer.parseInt(parts[1]);
+        int displayId = Integer.parseInt(parts[2]);
+        boolean success = false;
+        String failure = "";
+        try {
+            getMoveRootTaskToDisplayMethod().invoke(
+                    getActivityTaskManagerService(), taskId, displayId);
+            if (activityManager != null) {
+                activityManager.moveTaskToFront(taskId, 0);
+            }
+            success = true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throwIfSystemServiceDead(e);
+            failure = describeThrowable(e);
+        }
+        Log.println(success ? Log.INFO : Log.WARN, TAG,
+                "Moved task without refresh: task=" + taskId + " display=" + displayId
+                        + " success=" + success
+                        + (failure.isEmpty() ? "" : " failure=" + failure));
+        return "moveTaskToDisplayQuiet " + taskId + " " + displayId + " " + success;
     }
 
     private String removeTasksForPackage(String packageName, int userId) {

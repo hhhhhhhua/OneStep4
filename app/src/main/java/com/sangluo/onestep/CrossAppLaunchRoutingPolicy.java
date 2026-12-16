@@ -2,6 +2,7 @@ package com.sangluo.onestep;
 
 import android.content.Intent;
 
+
 /** Keeps common activity-result contracts attached to their original caller task. */
 public final class CrossAppLaunchRoutingPolicy {
     /** Ephemeral launch-extra carrying the target profile id into the controller callback. */
@@ -14,6 +15,12 @@ public final class CrossAppLaunchRoutingPolicy {
      */
     public static final String EXTRA_CALLER_PACKAGE =
             "onestep.cross_app.caller_package";
+    /** Internal marker: let the original launch run, then relocate its new task. */
+    public static final String EXTRA_PRESERVE_CALLER_ALLOW =
+            "onestep.cross_app.preserve_caller_allow";
+    /** Internal routed-intent extra telling a host to adopt an already running task. */
+    public static final String EXTRA_ADOPT_EXISTING_TASK =
+            "onestep.cross_app.adopt_existing_task";
     private CrossAppLaunchRoutingPolicy() {
     }
 
@@ -21,6 +28,26 @@ public final class CrossAppLaunchRoutingPolicy {
             String action, boolean hasHomeCategory, boolean hasSecondaryHomeCategory) {
         return Intent.ACTION_MAIN.equals(action)
                 && (hasHomeCategory || hasSecondaryHomeCategory);
+    }
+
+    /**
+     * Anland (Droidspaces' Wayland display companion) chooses its per-container display
+     * socket from the real launching process. Let Droidspaces launch it directly instead
+     * of aborting and relaunching as shell, otherwise Anland connects to the fallback
+     * display_daemon socket and stays black.
+     */
+    static boolean shouldPreserveCallerLaunch(String sourcePackage, String targetPackage) {
+        return "com.droidspaces.app".equals(sourcePackage)
+                && "com.anland.consumer".equals(targetPackage);
+    }
+
+    /**
+     * Target packages whose tasks must not survive a OneStep session: after OneStep is
+     * closed such a task stays on the default display and would capture the next launch
+     * there instead of opening on the caller's slot display.
+     */
+    static String[] preservedCallerTargetPackages() {
+        return new String[] {"com.anland.consumer"};
     }
 
     static boolean shouldPreserveCallerTask(String action, int flags) {

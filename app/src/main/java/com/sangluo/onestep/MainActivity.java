@@ -348,6 +348,26 @@ public class MainActivity extends Activity {
     private final List<Integer> sideSlotOrder = new ArrayList<>();
     private final ArrayDeque<RoutedAppLaunch> pendingCrossAppRoutes = new ArrayDeque<>();
     private final Map<String, Intent> routedLaunchIntents = new HashMap<>();
+    private final Map<String, PendingPreservedCallerRoute> pendingPreservedCallerRoutes =
+            new HashMap<>();
+    private static final long PRESERVED_CALLER_TASK_TIMEOUT_MS = 6000L;
+
+    private static final class PendingPreservedCallerRoute {
+        final LauncherApp targetApp;
+        final int sourceDisplayId;
+        final int sourceSlot;
+        final String sourcePackage;
+        final long createdAtUptime;
+
+        PendingPreservedCallerRoute(LauncherApp targetApp, int sourceDisplayId, int sourceSlot,
+                                    String sourcePackage, long createdAtUptime) {
+            this.targetApp = targetApp;
+            this.sourceDisplayId = sourceDisplayId;
+            this.sourceSlot = sourceSlot;
+            this.sourcePackage = sourcePackage;
+            this.createdAtUptime = createdAtUptime;
+        }
+    }
     private PendingImageSharePromotion pendingImageSharePromotion;
 
     private List<LauncherApp> launcherApps = Collections.emptyList();
@@ -2542,6 +2562,10 @@ public class MainActivity extends Activity {
     private void handleSystemTaskEvent(
             int event, int displayId, int taskId, String packageName, String componentName) {
         requestRunningTaskStatusRefresh();
+        if (handlePendingPreservedCallerTask(
+                event, displayId, taskId, packageName, componentName)) {
+            return;
+        }
         if (event == RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
                 && displayId == getActivityDisplayId()) {
             if (isScreenOcrPagePackage(packageName)) {
@@ -3060,6 +3084,7 @@ public class MainActivity extends Activity {
         windowSwitchAnimationCritical = false;
         deferredWindowSwitchUiWork = 0;
         pendingCrossAppRoutes.clear();
+        pendingPreservedCallerRoutes.clear();
         routedLaunchIntents.clear();
         pauseMediaMonitoring();
         if (!supersededOnDefaultDisplay && (isFinishing() || exitOneStepPending)) {
@@ -6624,6 +6649,9 @@ public class MainActivity extends Activity {
                 return;
             }
             rootHost.ensureRootInputBridgeStarted();
+            rootHost.cleanupStaleTasksForPackages(
+                    CrossAppLaunchRoutingPolicy.preservedCallerTargetPackages(),
+                    android.os.Process.myUserHandle().hashCode());
             return;
         }
     }
@@ -7603,6 +7631,16 @@ public class MainActivity extends Activity {
         if (component != null && !TextUtils.equals(component.getPackageName(), targetPackage)) {
             return false;
         }
+        if (intent.getBooleanExtra(
+                CrossAppLaunchRoutingPolicy.EXTRA_PRESERVE_CALLER_ALLOW, false)) {
+            intent.removeExtra(CrossAppLaunchRoutingPolicy.EXTRA_PRESERVE_CALLER_ALLOW);
+            final LauncherApp preservedApp = targetApp;
+            final int preservedDisplayId = sourceDisplayId;
+            final int preservedSlot = sourceSlot;
+            final String preservedSource = sourcePackage;
+            return mainHandler.post(() -> registerPendingPreservedCallerRoute(
+                    preservedApp, preservedDisplayId, preservedSlot, preservedSource));
+        }
         if (sharedImageDescriptor != null
                 && !TextUtils.isEmpty(sharedImageMimeType)
                 && sharedImageMimeType.startsWith("image/")) {
@@ -7622,6 +7660,67 @@ public class MainActivity extends Activity {
         RoutedAppLaunch routedLaunch = new RoutedAppLaunch(
                 sourceSlot, sourcePackage, targetApp, new Intent(intent), null);
         return mainHandler.post(() -> enqueueCrossAppRoute(routedLaunch));
+    }
+
+    private void registerPendingPreservedCallerRoute(LauncherApp targetApp, int sourceDisplayId,
+                                                    int sourceSlot, String sourcePackage) {
+        if (activityDestroyed || targetApp == null) {
+            return;
+        }
+        pruneExpiredPreservedCallerRoutes(SystemClock.uptimeMillis());
+        pendingPreservedCallerRoutes.put(targetApp.instanceKey(),
+                new PendingPreservedCallerRoute(targetApp, sourceDisplayId, sourceSlot,
+                        sourcePackage, SystemClock.uptimeMillis()));
+        Log.i(TAG, "Pending preserved caller route: source=" + sourcePackage
+                + " sourceSlot=" + sourceSlot + " sourceDisplay=" + sourceDisplayId
+                + " target=" + targetApp.packageName);
+    }
+
+    private void pruneExpiredPreservedCallerRoutes(long now) {
+        pendingPreservedCallerRoutes.entrySet().removeIf(entry ->
+                entry.getValue() == null
+                        || now - entry.getValue().createdAtUptime
+                        > PRESERVED_CALLER_TASK_TIMEOUT_MS);
+    }
+
+    private boolean handlePendingPreservedCallerTask(int event, int displayId, int taskId,
+                                                     String packageName, String componentName) {
+        if (event != RootVirtualDisplayBridge.TASK_EVENT_MOVED_TO_FRONT
+                || taskId <= 0 || TextUtils.isEmpty(packageName)
+                || pendingPreservedCallerRoutes.isEmpty()) {
+            return false;
+        }
+        long now = SystemClock.uptimeMillis();
+        pruneExpiredPreservedCallerRoutes(now);
+        PendingPreservedCallerRoute matched = null;
+        String matchedKey = null;
+        for (Map.Entry<String, PendingPreservedCallerRoute> entry
+                : pendingPreservedCallerRoutes.entrySet()) {
+            PendingPreservedCallerRoute route = entry.getValue();
+            if (route == null || route.targetApp == null) {
+                continue;
+            }
+            if (TextUtils.equals(route.targetApp.packageName, packageName)
+                    && (route.sourceDisplayId <= 0
+                        || displayId == route.sourceDisplayId
+                        || displayId == Display.DEFAULT_DISPLAY)) {
+                matched = route;
+                matchedKey = entry.getKey();
+                break;
+            }
+        }
+        if (matched == null) {
+            return false;
+        }
+        pendingPreservedCallerRoutes.remove(matchedKey);
+        Log.i(TAG, "Relocate preserved caller task: source=" + matched.sourcePackage
+                + " target=" + matched.targetApp.packageName
+                + " task=" + taskId + " fromDisplay=" + displayId
+                + " component=" + componentName);
+        Intent adoptIntent = new Intent();
+        adoptIntent.putExtra(CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_EXISTING_TASK, taskId);
+        openAppFromUser(matched.targetApp, adoptIntent);
+        return true;
     }
 
     private boolean enqueueCrossAppImageRoute(

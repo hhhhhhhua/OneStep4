@@ -235,6 +235,22 @@ final class RootCrossAppLaunchController extends Binder {
                         + " target=" + targetPackage + " action=" + intent.getAction());
                 return true;
             }
+            if (CrossAppLaunchRoutingPolicy.shouldPreserveCallerLaunch(
+                    source.packageName, targetPackage)) {
+                Intent preserveIntent = new Intent(intent);
+                preserveIntent.putExtra(
+                        CrossAppLaunchRoutingPolicy.EXTRA_PRESERVE_CALLER_ALLOW, true);
+                boolean accepted = displayBridge.routeCrossAppLaunch(
+                        source.displayId, source.packageName, preserveIntent, targetPackage);
+                if (accepted) {
+                    Log.i(TAG, "allow original caller launch and relocate task: source="
+                            + source.packageName + " display=" + source.displayId
+                            + " target=" + targetPackage);
+                }
+                // Let Droidspaces launch Anland itself so the app keeps its real
+                // caller identity/Intent parameters; OneStep relocates the new task.
+                return true;
+            }
             boolean routed = displayBridge.routeCrossAppLaunch(
                     source.displayId, source.packageName, new Intent(intent), targetPackage);
             if (routed) {
