@@ -240,6 +240,19 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         return false;
     }
 
+    /** True while this layout hosts exactly the given app instance (including shortcuts). */
+    public boolean containsInstance(LauncherApp app) {
+        if (app == null) {
+            return false;
+        }
+        for (Entry entry : entries) {
+            if (entry.app != null && entry.app.isSameInstance(app)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Hides toolbar and dock overlays while a full-screen OneStep page is on top. */
     public void hideOverlaysForHostedPage() {
         if (closing) {
@@ -506,31 +519,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
     }
 
     private LauncherApp resolveApp(EfficientLayout.AppWindow window) {
-        LauncherAppRepository repository = owner.launcherAppRepositoryForLayout();
-        if (window == null || repository == null) {
-            return null;
-        }
-        android.content.ComponentName component = null;
-        if (window.componentKey != null && !window.componentKey.isEmpty()) {
-            component = android.content.ComponentName.unflattenFromString(
-                    window.componentKey);
-        }
-        LauncherApp app = repository.loadLauncherApp(
-                window.packageName, window.userId, component);
-        if (app != null) {
-            return app;
-        }
-        if (component != null) {
-            List<LauncherApp> candidates =
-                    repository.loadLauncherAppsForPackage(component.getPackageName());
-            for (LauncherApp candidate : candidates) {
-                if (component.equals(candidate.componentName)
-                        && candidate.userId() == window.userId) {
-                    return candidate;
-                }
-            }
-        }
-        return null;
+        return window == null ? null : owner.findLauncherAppForLayoutWindow(window);
     }
 
     private Entry entryAt(float x, float y) {

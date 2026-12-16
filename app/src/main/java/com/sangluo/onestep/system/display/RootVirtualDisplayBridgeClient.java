@@ -1,6 +1,8 @@
 package com.sangluo.onestep.system.display;
 
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -14,8 +16,15 @@ import com.sangluo.onestep.frida.FridaBridge;
 import com.sangluo.onestep.system.root.SystemServiceFailurePolicy;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /** Binder client for virtual displays owned by the root bridge process. */
 public final class RootVirtualDisplayBridgeClient {
@@ -86,6 +95,129 @@ public final class RootVirtualDisplayBridgeClient {
                     data.writeInt(slot);
                     data.writeStrongBinder(ownerToken);
                 });
+    }
+
+    /** Returns the launcher shortcuts published by apps for one Android user. */
+    public List<ShortcutEntry> queryShortcuts(String bridgeToken, int userId,
+                                              int iconSizePx, int densityDpi) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            IBinder target = requireService();
+            writeHeader(data, bridgeToken);
+            data.writeInt(userId);
+            data.writeInt(iconSizePx);
+            data.writeInt(densityDpi);
+            target.transact(RootVirtualDisplayBridge.TRANSACTION_QUERY_SHORTCUTS,
+                    data, reply, 0);
+            reply.readException();
+            if (reply.readInt() == 0) {
+                return Collections.emptyList();
+            }
+            ParcelFileDescriptor descriptor =
+                    ParcelFileDescriptor.CREATOR.createFromParcel(reply);
+            byte[] payload = readDescriptorBytes(descriptor);
+            if (payload.length == 0) {
+                return Collections.emptyList();
+            }
+            return parseShortcutPayload(payload);
+        } catch (RemoteException | IOException | RuntimeException e) {
+            service = null;
+            Log.w(TAG, "Querying app shortcuts failed: " + describe(e));
+            return Collections.emptyList();
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    private static List<ShortcutEntry> parseShortcutPayload(byte[] payload) {
+        List<ShortcutEntry> entries = new ArrayList<>();
+        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int magic = input.readInt();
+            if (magic != 0x4F535343) {
+                Log.w(TAG, "Unexpected shortcut payload magic: " + Integer.toHexString(magic));
+                return entries;
+            }
+            int count = Math.max(0, input.readInt());
+            for (int index = 0; index < count; index++) {
+                String id = input.readUTF();
+                String packageName = input.readUTF();
+                String label = input.readUTF();
+                int iconLength = input.readInt();
+                Bitmap icon = null;
+                if (iconLength > 0 && iconLength <= 2 * 1024 * 1024) {
+                    byte[] iconBytes = new byte[iconLength];
+                    input.readFully(iconBytes);
+                    icon = BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.length);
+                } else if (iconLength > 0) {
+                    input.skipBytes(iconLength);
+                }
+                int intentLength = input.readInt();
+                Intent launchIntent = null;
+                if (intentLength > 0 && intentLength <= 4 * 1024 * 1024) {
+                    byte[] intentBytes = new byte[intentLength];
+                    input.readFully(intentBytes);
+                    launchIntent = readIntentBytes(intentBytes);
+                } else if (intentLength > 0) {
+                    input.skipBytes(intentLength);
+                }
+                entries.add(new ShortcutEntry(id, packageName, label, icon, launchIntent));
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Parsing shortcut payload failed", e);
+        }
+        return entries;
+    }
+
+    private static byte[] readDescriptorBytes(ParcelFileDescriptor descriptor)
+            throws IOException {
+        if (descriptor == null) {
+            return new byte[0];
+        }
+        try (ParcelFileDescriptor.AutoCloseInputStream input =
+                     new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) {
+                    output.write(buffer, 0, count);
+                }
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static Intent readIntentBytes(byte[] bytes) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            parcel.unmarshall(bytes, 0, bytes.length);
+            parcel.setDataPosition(0);
+            return Intent.CREATOR.createFromParcel(parcel);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Parsing shortcut intent failed", e);
+            return null;
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    public static final class ShortcutEntry {
+        public final String id;
+        public final String packageName;
+        public final String label;
+        public final Bitmap icon;
+        public final Intent launchIntent;
+
+        ShortcutEntry(String id, String packageName, String label, Bitmap icon,
+                      Intent launchIntent) {
+            this.id = id;
+            this.packageName = packageName;
+            this.label = label;
+            this.icon = icon;
+            this.launchIntent = launchIntent;
+        }
     }
 
     public boolean registerCrossAppLaunchCallback(

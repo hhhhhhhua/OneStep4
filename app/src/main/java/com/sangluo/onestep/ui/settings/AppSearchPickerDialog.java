@@ -327,9 +327,9 @@ public final class AppSearchPickerDialog {
             Collections.sort(remaining, new Comparator<Row>() {
                 @Override
                 public int compare(Row first, Row second) {
-                    // Catalog apps first; icon-less pages are an opt-in extra.
-                    if (first.app.isUnlistedEntry() != second.app.isUnlistedEntry()) {
-                        return first.app.isUnlistedEntry() ? 1 : -1;
+                    int rank = Integer.compare(sortRank(first.app), sortRank(second.app));
+                    if (rank != 0) {
+                        return rank;
                     }
                     return String.CASE_INSENSITIVE_ORDER.compare(
                             first.displayName(), second.displayName());
@@ -344,7 +344,7 @@ public final class AppSearchPickerDialog {
         List<ScoredRow> scored = new ArrayList<>();
         for (Row row : rows) {
             row.resolveKeys();
-            int score = AppSearchPolicy.score(query, row.app.label, row.pinyin,
+            int score = AppSearchPolicy.score(query, row.searchLabel, row.pinyin,
                     row.initials, row.app.packageName);
             if (score > AppSearchPolicy.NO_MATCH) {
                 scored.add(new ScoredRow(row, score));
@@ -359,8 +359,10 @@ public final class AppSearchPickerDialog {
                 if (first.row.checked != second.row.checked) {
                     return first.row.checked ? -1 : 1;
                 }
-                if (first.row.app.isUnlistedEntry() != second.row.app.isUnlistedEntry()) {
-                    return first.row.app.isUnlistedEntry() ? 1 : -1;
+                int rank = Integer.compare(sortRank(first.row.app),
+                        sortRank(second.row.app));
+                if (rank != 0) {
+                    return rank;
                 }
                 return String.CASE_INSENSITIVE_ORDER.compare(
                         first.row.displayName(), second.row.displayName());
@@ -379,6 +381,17 @@ public final class AppSearchPickerDialog {
             return;
         }
         emptyView.setVisibility(visibleRows.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    /** Catalog apps first; shortcuts next; icon-less pages are an opt-in extra. */
+    private static int sortRank(LauncherApp app) {
+        if (app == null) {
+            return 0;
+        }
+        if (app.isUnlistedEntry()) {
+            return 2;
+        }
+        return app.isShortcutEntry() ? 1 : 0;
     }
 
     private void toggle(Row row, boolean checked) {
@@ -444,6 +457,7 @@ public final class AppSearchPickerDialog {
     private static final class Row {
         final LauncherApp app;
         boolean checked;
+        String searchLabel;
         String pinyin;
         String initials;
         private boolean keysResolved;
@@ -457,8 +471,14 @@ public final class AppSearchPickerDialog {
                 return;
             }
             keysResolved = true;
-            pinyin = PinyinTransliterator.toPinyin(app.label);
-            initials = PinyinTransliterator.initials(app.label);
+            String label = app.label == null ? "" : app.label;
+            if (app.isShortcutEntry()
+                    && !TextUtils.isEmpty(app.shortcutSourceLabel())) {
+                label = label + " " + app.shortcutSourceLabel();
+            }
+            searchLabel = label;
+            pinyin = PinyinTransliterator.toPinyin(label);
+            initials = PinyinTransliterator.initials(label);
         }
 
         String displayName() {
@@ -472,6 +492,10 @@ public final class AppSearchPickerDialog {
         String subtitleText() {
             String phonetic = pinyin == null || pinyin.equalsIgnoreCase(displayName())
                     ? "" : pinyin;
+            if (app.isShortcutEntry()) {
+                String source = app.shortcutSourceLabel();
+                return TextUtils.isEmpty(source) ? "快捷方式" : "快捷方式 · " + source;
+            }
             if (!app.isUnlistedEntry()) {
                 return phonetic;
             }

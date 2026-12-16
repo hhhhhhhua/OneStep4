@@ -355,6 +355,13 @@ public class MainActivity extends Activity {
     private List<LauncherApp> unlistedEntryApps = Collections.emptyList();
     private boolean unlistedEntryAppsLoading;
     private boolean unlistedEntryAppsPendingReload;
+    private List<LauncherApp> shortcutEntryApps = Collections.emptyList();
+    private boolean shortcutEntryAppsLoading;
+    private boolean shortcutEntryAppsPendingReload;
+    private boolean shortcutEntryAppsLoaded;
+    private final com.sangluo.onestep.system.display.RootVirtualDisplayBridgeClient
+            shortcutBridgeClient =
+            new com.sangluo.onestep.system.display.RootVirtualDisplayBridgeClient();
     private List<LauncherApp> orderedTopAppCandidates = Collections.emptyList();
     private List<LauncherApp> topAppStripApps = Collections.emptyList();
     private Set<String> selectedTopAppInstanceKeys = Collections.emptySet();
@@ -1359,6 +1366,8 @@ public class MainActivity extends Activity {
         requestLauncherAppLoad("initial HOME load", LAUNCHER_APP_LOAD_CACHED);
         // Keeps ball slots that point at icon-less app pages resolvable after a restart.
         loadUnlistedEntryAppsAsync(false);
+        // App-published shortcuts are searchable in the same pickers as installed apps.
+        loadShortcutEntryAppsAsync(false);
         mainHandler.postDelayed(this::releaseDirectBootBridgePrewarmHost,
                 DIRECT_BOOT_BRIDGE_PREWARM_RELEASE_DELAY_MS);
         if (activityLifecycleResumed) {
@@ -2127,6 +2136,7 @@ public class MainActivity extends Activity {
                 // A package was installed, replaced or removed: rescan icon-less pages too.
                 launcherAppRepository.invalidateUnlistedEntryApps();
                 loadUnlistedEntryAppsAsync(true);
+                loadShortcutEntryAppsAsync(true);
             }
         } else if (error != null) {
             Log.w(TAG, "Loading launcher apps failed: reason=" + reason, error);
@@ -10861,9 +10871,12 @@ public class MainActivity extends Activity {
 
                         @Override
                         public List<LauncherApp> pickerApps() {
+                            loadShortcutEntryAppsBlocking();
                             List<LauncherApp> candidates = new ArrayList<>(
-                                    launcherApps.size() + unlistedEntryApps.size());
+                                    launcherApps.size() + unlistedEntryApps.size()
+                                            + shortcutEntryApps.size());
                             candidates.addAll(launcherApps);
+                            candidates.addAll(shortcutEntryApps);
                             candidates.addAll(unlistedEntryApps);
                             candidates.sort((first, second) ->
                                     String.CASE_INSENSITIVE_ORDER.compare(
@@ -11219,7 +11232,7 @@ public class MainActivity extends Activity {
         if (isInstanceInWindowSlot(app)) {
             locations.add("slot");
         }
-        String layoutNote = findLayoutContainingPackage(app.packageName);
+        String layoutNote = findLayoutContainingApp(app);
         if (layoutNote != null) {
             locations.add(TextUtils.isEmpty(layoutNote)
                     ? "高效布局" : "高效布局「" + layoutNote + "」");
@@ -11371,6 +11384,33 @@ public class MainActivity extends Activity {
             if (!running && session.layout != null) {
                 for (EfficientLayout.AppWindow window : session.layout.apps) {
                     if (window != null && packageName.equals(window.packageName)) {
+                        running = true;
+                        break;
+                    }
+                }
+            }
+            if (running) {
+                return session.layout == null ? "" : session.layout.displayNote();
+            }
+        }
+        return null;
+    }
+
+    private String findLayoutContainingApp(LauncherApp app) {
+        if (app == null) {
+            return null;
+        }
+        for (LayoutSlotSession session : layoutSessions.values()) {
+            if (session == null) {
+                continue;
+            }
+            boolean running = session.host != null
+                    ? session.host.containsInstance(app)
+                    : false;
+            if (!running && session.layout != null) {
+                for (EfficientLayout.AppWindow window : session.layout.apps) {
+                    if (window != null && app.packageName.equals(window.packageName)
+                            && app.instanceKey().equals(window.instanceKey)) {
                         running = true;
                         break;
                     }
@@ -13200,16 +13240,35 @@ public class MainActivity extends Activity {
     }
 
     /** Resolves the exact app instance saved in an 高效布局 window (clone aware). */
-    private LauncherApp findLauncherAppForLayoutWindow(EfficientLayout.AppWindow window) {
+    LauncherApp findLauncherAppForLayoutWindow(EfficientLayout.AppWindow window) {
         if (window == null || TextUtils.isEmpty(window.packageName)) {
             return null;
         }
         if (!TextUtils.isEmpty(window.instanceKey)) {
-            for (LauncherApp app : launcherApps) {
-                if (app != null && window.instanceKey.equals(app.instanceKey())) {
-                    return app;
-                }
+            LauncherApp found = findAppByInstanceKey(shortcutEntryApps, window.instanceKey);
+            if (found != null) {
+                return found;
             }
+            found = findAppByInstanceKey(launcherApps, window.instanceKey);
+            if (found != null) {
+                return found;
+            }
+            found = findAppByInstanceKey(unlistedEntryApps, window.instanceKey);
+            if (found != null) {
+                return found;
+            }
+        }
+        boolean shortcutComponent = window.componentKey != null
+                && window.componentKey.contains(LauncherApp.SHORTCUT_ENTRY_CLASS_PREFIX);
+        if (shortcutComponent) {
+            loadShortcutEntryAppsBlocking();
+            LauncherApp found = findAppByInstanceKey(shortcutEntryApps, window.instanceKey);
+            if (found != null) {
+                return found;
+            }
+            // Do not fall back to the host app's launcher activity: a stale shortcut
+            // must not silently open the primary app instead.
+            return null;
         }
         if (launcherAppRepository == null) {
             return null;
@@ -13218,16 +13277,18 @@ public class MainActivity extends Activity {
         if (!TextUtils.isEmpty(window.componentKey)) {
             component = ComponentName.unflattenFromString(window.componentKey);
         }
-        LauncherApp resolved = launcherAppRepository.loadLauncherApp(
+        return launcherAppRepository.loadLauncherApp(
                 window.packageName, window.userId, component);
-        if (resolved != null) {
-            return resolved;
+    }
+
+    private static LauncherApp findAppByInstanceKey(List<LauncherApp> apps,
+                                                    String instanceKey) {
+        if (apps == null || TextUtils.isEmpty(instanceKey)) {
+            return null;
         }
-        if (!TextUtils.isEmpty(window.instanceKey)) {
-            for (LauncherApp app : launcherApps) {
-                if (app != null && window.instanceKey.equals(app.instanceKey())) {
-                    return app;
-                }
+        for (LauncherApp app : apps) {
+            if (app != null && instanceKey.equals(app.instanceKey())) {
+                return app;
             }
         }
         return null;
@@ -13788,7 +13849,7 @@ public class MainActivity extends Activity {
         }
         List<String> savedKeys = settingsStore.loadFloatingBallAppKeys();
         List<String> availableKeys = new ArrayList<>(
-                launcherApps.size() + unlistedEntryApps.size());
+                launcherApps.size() + unlistedEntryApps.size() + shortcutEntryApps.size());
         Map<String, LauncherApp> appsByKey = new HashMap<>();
         for (LauncherApp app : launcherApps) {
             availableKeys.add(app.instanceKey());
@@ -13797,6 +13858,10 @@ public class MainActivity extends Activity {
         // Entries without a launcher icon are selectable from the ball, so their saved keys
         // must survive reconciliation as well.
         for (LauncherApp app : unlistedEntryApps) {
+            availableKeys.add(app.instanceKey());
+            appsByKey.put(app.instanceKey(), app);
+        }
+        for (LauncherApp app : shortcutEntryApps) {
             availableKeys.add(app.instanceKey());
             appsByKey.put(app.instanceKey(), app);
         }
@@ -13826,9 +13891,11 @@ public class MainActivity extends Activity {
 
     private void showFloatingBallAppPicker() {
         loadUnlistedEntryAppsBlocking();
+        loadShortcutEntryAppsBlocking();
         List<LauncherApp> candidates = new ArrayList<>(
-                launcherApps.size() + unlistedEntryApps.size());
+                launcherApps.size() + unlistedEntryApps.size() + shortcutEntryApps.size());
         candidates.addAll(launcherApps);
+        candidates.addAll(shortcutEntryApps);
         candidates.addAll(unlistedEntryApps);
         if (candidates.isEmpty()) {
             OneStepToast.makeText(this, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
@@ -13896,6 +13963,168 @@ public class MainActivity extends Activity {
             unlistedEntryAppsPendingReload = false;
             loadUnlistedEntryAppsAsync(true);
         }
+    }
+
+    /** App-published launcher shortcuts for the app search pickers. */
+    private String shortcutBridgeToken() {
+        try {
+            android.content.pm.PackageInfo packageInfo = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? packageInfo.getLongVersionCode() : packageInfo.versionCode;
+            return versionCode + ":" + packageInfo.lastUpdateTime + ":"
+                    + getApplicationInfo().sourceDir;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            return "unknown";
+        }
+    }
+
+    private void loadShortcutEntryAppsAsync(boolean invalidateCache) {
+        if (activityDestroyed) {
+            return;
+        }
+        if (shortcutEntryAppsLoading) {
+            shortcutEntryAppsPendingReload |= invalidateCache;
+            return;
+        }
+        shortcutEntryAppsLoading = true;
+        final String bridgeToken = shortcutBridgeToken();
+        final List<LauncherApp> launcherSnapshot = new ArrayList<>(launcherApps);
+        try {
+            launcherIconExecutor.execute(() -> {
+                List<LauncherApp> loaded;
+                try {
+                    loaded = queryShortcutEntryApps(bridgeToken, launcherSnapshot);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Loading app shortcuts failed", e);
+                    loaded = Collections.emptyList();
+                }
+                List<LauncherApp> result = loaded;
+                mainHandler.post(() -> finishShortcutEntryAppLoad(result));
+            });
+        } catch (RuntimeException e) {
+            shortcutEntryAppsLoading = false;
+            Log.w(TAG, "Unable to schedule app shortcut load", e);
+        }
+    }
+
+    private void finishShortcutEntryAppLoad(List<LauncherApp> loaded) {
+        shortcutEntryAppsLoading = false;
+        if (activityDestroyed) {
+            return;
+        }
+        shortcutEntryApps = loaded == null ? Collections.emptyList() : loaded;
+        shortcutEntryAppsLoaded = true;
+        reconcileFloatingBallApps();
+        refreshFloatingBallSlot();
+        Log.i(TAG, "Loaded app shortcuts: count=" + shortcutEntryApps.size());
+        if (shortcutEntryAppsPendingReload) {
+            shortcutEntryAppsPendingReload = false;
+            loadShortcutEntryAppsAsync(true);
+        }
+    }
+
+    private void loadShortcutEntryAppsBlocking() {
+        if (shortcutEntryAppsLoaded && !shortcutEntryApps.isEmpty()) {
+            return;
+        }
+        final List<LauncherApp> launcherSnapshot = new ArrayList<>(launcherApps);
+        try {
+            List<LauncherApp> loaded = queryShortcutEntryApps(
+                    shortcutBridgeToken(), launcherSnapshot);
+            if (loaded.isEmpty()) {
+                return;
+            }
+            shortcutEntryApps = loaded;
+            shortcutEntryAppsLoaded = true;
+            reconcileFloatingBallApps();
+            refreshFloatingBallSlot();
+            Log.i(TAG, "Loaded app shortcuts (blocking): count=" + loaded.size());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Loading app shortcuts failed", e);
+        }
+    }
+
+    private List<LauncherApp> queryShortcutEntryApps(String bridgeToken,
+                                                     List<LauncherApp> launcherSnapshot) {
+        android.os.UserManager userManager = getSystemService(android.os.UserManager.class);
+        List<UserHandle> profiles = userManager == null
+                ? Collections.singletonList(android.os.Process.myUserHandle())
+                : userManager.getUserProfiles();
+        int densityDpi = getResources().getDisplayMetrics().densityDpi;
+        int iconSizePx = Math.max(48, Math.round(48f * Math.max(1, densityDpi) / 160f));
+        List<LauncherApp> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (UserHandle profile : profiles) {
+            if (profile == null) {
+                continue;
+            }
+            int userId = profile.hashCode();
+            List<com.sangluo.onestep.system.display.RootVirtualDisplayBridgeClient.ShortcutEntry>
+                    entries;
+            try {
+                entries = shortcutBridgeClient.queryShortcuts(
+                        bridgeToken, userId, iconSizePx, densityDpi);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Querying app shortcuts failed for user " + userId, e);
+                continue;
+            }
+            for (com.sangluo.onestep.system.display.RootVirtualDisplayBridgeClient.ShortcutEntry
+                    entry : entries) {
+                if (entry == null || TextUtils.isEmpty(entry.id)
+                        || TextUtils.isEmpty(entry.packageName)) {
+                    continue;
+                }
+                if (!seen.add(userId + "|" + entry.packageName + "|" + entry.id)) {
+                    continue;
+                }
+                LauncherApp sourceApp = findSnapshotAppForShortcut(
+                        launcherSnapshot, entry.packageName, userId);
+                String sourceLabel = sourceApp == null || TextUtils.isEmpty(sourceApp.label)
+                        ? "" : sourceApp.label;
+                String label = !TextUtils.isEmpty(entry.label)
+                        ? entry.label : sourceLabel;
+                if (TextUtils.isEmpty(label)) {
+                    label = entry.packageName;
+                }
+                Drawable icon;
+                if (entry.icon != null) {
+                    icon = new android.graphics.drawable.BitmapDrawable(
+                            getResources(), entry.icon);
+                } else if (sourceApp != null && sourceApp.icon != null) {
+                    icon = sourceApp.icon;
+                } else {
+                    icon = getPackageManager().getDefaultActivityIcon();
+                }
+                result.add(LauncherApp.createShortcutEntry(label, entry.packageName,
+                        entry.id, sourceLabel, icon, profile, entry.launchIntent));
+            }
+        }
+        result.sort((first, second) -> {
+            int labelCompare = String.CASE_INSENSITIVE_ORDER.compare(
+                    first.label == null ? "" : first.label,
+                    second.label == null ? "" : second.label);
+            if (labelCompare != 0) {
+                return labelCompare;
+            }
+            return first.instanceKey().compareTo(second.instanceKey());
+        });
+        return result;
+    }
+
+    private static LauncherApp findSnapshotAppForShortcut(List<LauncherApp> apps,
+                                                          String packageName, int userId) {
+        if (apps == null || TextUtils.isEmpty(packageName)) {
+            return null;
+        }
+        for (LauncherApp app : apps) {
+            if (app != null && packageName.equals(app.packageName)
+                    && app.userId() == userId
+                    && !app.isUnlistedEntry() && !app.isShortcutEntry()) {
+                return app;
+            }
+        }
+        return null;
     }
 
     /** Last-resort synchronous scan so the picker never silently drops these rows. */

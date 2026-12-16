@@ -1,18 +1,25 @@
 package com.sangluo.onestep;
 
+import android.app.ActivityOptions;
 import android.content.Context;
 import android.content.Intent;
-import android.app.ActivityOptions;
+import android.content.pm.LauncherApps;
+import android.content.pm.ShortcutInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserHandle;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
@@ -25,10 +32,17 @@ import com.sangluo.onestep.feature.drag.ImageDragSourcePolicy;
 import com.sangluo.onestep.feature.drag.ImageShareIntentParser;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Owns virtual displays inside the root app_process bridge. */
@@ -58,6 +72,8 @@ public final class RootVirtualDisplayBridge extends Binder {
             IBinder.FIRST_CALL_TRANSACTION + 7;
     public static final int TRANSACTION_START_ACTIVITY_AS_USER =
             IBinder.FIRST_CALL_TRANSACTION + 8;
+    public static final int TRANSACTION_QUERY_SHORTCUTS =
+            IBinder.FIRST_CALL_TRANSACTION + 10;
     private static final int ROOT_UID = 0;
     private static final long LAUNCH_BYPASS_TIMEOUT_MS = 3000L;
     private static final long ROUTING_INPUT_ARM_TIMEOUT_MS = 5000L;
@@ -65,6 +81,7 @@ public final class RootVirtualDisplayBridge extends Binder {
 
     private final Context context;
     private final DisplayManager displayManager;
+    private volatile String cachedAppApkPath = "";
     private final Map<Integer, DisplayRecord> displays = new HashMap<>();
     private final Object launchRoutingLock = new Object();
     private final Map<String, LaunchBypass> launchBypasses = new HashMap<>();
@@ -161,6 +178,9 @@ public final class RootVirtualDisplayBridge extends Binder {
                     return true;
                 case TRANSACTION_START_ACTIVITY_AS_USER:
                     handleStartActivityAsUser(data, reply);
+                    return true;
+                case TRANSACTION_QUERY_SHORTCUTS:
+                    handleQueryShortcuts(data, reply);
                     return true;
                 default:
                     return super.onTransact(code, data, reply, flags);
@@ -471,18 +491,9 @@ public final class RootVirtualDisplayBridge extends Binder {
                         | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 ActivityOptions options = ActivityOptions.makeBasic();
                 options.setLaunchDisplayId(displayId);
-                Method startActivityAsUser = Context.class.getDeclaredMethod(
-                        "startActivityAsUser", Intent.class, android.os.Bundle.class,
-                        UserHandle.class);
-                startActivityAsUser.setAccessible(true);
-                java.lang.reflect.Constructor<UserHandle> userHandleConstructor =
-                        UserHandle.class.getDeclaredConstructor(int.class);
-                userHandleConstructor.setAccessible(true);
-                startActivityAsUser.invoke(
-                        context, intent, options.toBundle(),
-                        userHandleConstructor.newInstance(targetUserId));
-                launched = true;
-            } catch (ReflectiveOperationException | RuntimeException e) {
+                launched = invokeStartActivityAsUser(
+                        intent, options.toBundle(), targetUserId);
+            } catch (RuntimeException | LinkageError e) {
                 Log.e(TAG, "root cross-user share launch failed user=" + targetUserId
                         + " display=" + displayId, e);
             } finally {
@@ -491,6 +502,207 @@ public final class RootVirtualDisplayBridge extends Binder {
         }
         reply.writeNoException();
         reply.writeInt(launched ? 1 : 0);
+    }
+
+    /**
+     * Starts an activity directly through ActivityTaskManager. Calling
+     * Context.startActivityAsUser from the unattached root app_process has no registered
+     * caller application and fails; the direct binder call behaves like {@code am start}
+     * (calling uid 0 is allowlisted for background starts on the target display).
+     */
+    private boolean invokeStartActivityAsUser(Intent intent, Bundle options, int targetUserId) {
+        try {
+            Object activityTaskManager = RootActivityManagerCompat.getTaskService();
+            Method startActivityAsUser = null;
+            for (Method method : activityTaskManager.getClass().getMethods()) {
+                if ("startActivityAsUser".equals(method.getName())) {
+                    int count = method.getParameterTypes().length;
+                    if (count == 12 || count == 11) {
+                        startActivityAsUser = method;
+                        if (count == 12) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (startActivityAsUser == null) {
+                Log.w(TAG, "IActivityTaskManager.startActivityAsUser unavailable");
+                return false;
+            }
+            startActivityAsUser.setAccessible(true);
+            Class<?>[] types = startActivityAsUser.getParameterTypes();
+            Object[] args = new Object[types.length];
+            int index = 0;
+            args[index++] = null; // IApplicationThread caller
+            args[index++] = "com.android.shell"; // callingPackage
+            if (types.length == 12) {
+                args[index++] = null; // callingFeatureId
+            }
+            args[index++] = intent;
+            args[index++] = null; // resolvedType
+            args[index++] = null; // resultTo
+            args[index++] = null; // resultWho
+            args[index++] = -1;   // requestCode
+            args[index++] = 0;    // flags
+            args[index++] = null; // ProfilerInfo
+            args[index++] = options;
+            args[index++] = targetUserId;
+            Object result = startActivityAsUser.invoke(activityTaskManager, args);
+            int code = result instanceof Integer ? (Integer) result : -1;
+            if (code < 0) {
+                Log.w(TAG, "startActivityAsUser rejected code=" + code
+                        + " user=" + targetUserId + " intent=" + intent);
+            }
+            return code >= 0;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.e(TAG, "startActivityAsUser failed user=" + targetUserId
+                    + " intent=" + intent, e);
+            return false;
+        }
+    }
+
+    private void handleQueryShortcuts(Parcel data, Parcel reply) {
+        int userId = data.readInt();
+        int iconSizePx = data.readInt();
+        int densityDpi = data.readInt();
+        String outFile = "/data/local/tmp/onestep_shortcuts_"
+                + android.os.Process.myPid() + "_" + SystemClock.uptimeMillis() + ".bin";
+        boolean ok = runShortcutHelper("query", String.valueOf(userId),
+                String.valueOf(iconSizePx), String.valueOf(densityDpi), outFile) != null;
+        File file = new File(outFile);
+        ParcelFileDescriptor descriptor = null;
+        if (ok && file.isFile()) {
+            try {
+                descriptor = ParcelFileDescriptor.open(file,
+                        ParcelFileDescriptor.MODE_READ_ONLY);
+            } catch (IOException e) {
+                Log.w(TAG, "open shortcut result failed", e);
+            }
+        }
+        reply.writeNoException();
+        if (descriptor != null) {
+            reply.writeInt(1);
+            descriptor.writeToParcel(reply, 0);
+            try {
+                descriptor.close();
+            } catch (IOException ignored) {
+            }
+        } else {
+            reply.writeInt(0);
+        }
+        if (file.exists()) {
+            file.delete();
+        }
+    }
+
+    private String runShortcutHelper(String... args) {
+        String apkPath = appApkPath();
+        if (TextUtils.isEmpty(apkPath)) {
+            return null;
+        }
+        StringBuilder command = new StringBuilder("CLASSPATH=")
+                .append(shellQuote(apkPath))
+                .append(" exec /system/bin/app_process /system/bin ")
+                .append("com.sangluo.onestep.ShortcutShellHelper");
+        for (String arg : args) {
+            command.append(' ').append(shellQuote(arg));
+        }
+        String su = "su";
+        for (String candidate : new String[] {
+                "/product/bin/su", "/system/bin/su", "/system/xbin/su",
+                "/debug_ramdisk/su", "/data/adb/magisk/su"}) {
+            if (new File(candidate).isFile()) {
+                su = candidate;
+                break;
+            }
+        }
+        Process process = null;
+        try {
+            process = new ProcessBuilder(java.util.Arrays.asList(
+                    su, "2000", "-c", command.toString()))
+                    .redirectErrorStream(true)
+                    .start();
+            boolean finished = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                Log.w(TAG, "shortcut helper timed out: " + args[0]);
+                return null;
+            }
+            int exit = process.exitValue();
+            String output = readProcessOutput(process);
+            if (exit != 0) {
+                Log.w(TAG, "shortcut helper failed exit=" + exit + " op=" + args[0]
+                        + " output=" + output);
+                return null;
+            }
+            return output;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "shortcut helper launch failed: " + args[0], e);
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return null;
+        }
+    }
+
+    private String appApkPath() {
+        String cached = cachedAppApkPath;
+        if (!TextUtils.isEmpty(cached)) {
+            return cached;
+        }
+        try {
+            String path = context.getPackageManager()
+                    .getApplicationInfo(CommonConstant.APP_PACKAGE_NAME, 0).sourceDir;
+            if (!TextUtils.isEmpty(path)) {
+                cachedAppApkPath = path;
+            }
+            return path;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.w(TAG, "cannot resolve app apk path", e);
+            return "";
+        }
+    }
+
+    private static String readProcessOutput(Process process) {
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (output.length() < 4000) {
+                    output.append(line).append('\n');
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return output.toString().trim();
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        try (FileInputStream input = new FileInputStream(file);
+             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) {
+                    output.write(buffer, 0, count);
+                }
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static String shellQuote(String value) {
+        if (value == null) {
+            return "''";
+        }
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     public static void noteVirtualInput(int displayId) {

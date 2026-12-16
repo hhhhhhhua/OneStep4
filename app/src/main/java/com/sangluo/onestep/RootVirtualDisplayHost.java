@@ -933,6 +933,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         syncLaunchRoutingSource();
         rootVirtualDisplayBridgeClient.allowNextLaunch(getRootInputBridgeToken(), app.packageName);
 
+        if (app.isShortcutEntry()) {
+            return launchAppShortcutInHost(app, startEpoch);
+        }
+
         boolean directImageShare = routedLaunchIntent != null
                 && routedLaunchIntent.getBooleanExtra(
                 MainActivity.EXTRA_IMAGE_SHARE_ROUTE, false)
@@ -1010,6 +1014,38 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         launchRequestedUserId = -1;
         launchRequestedDisplayId = -1;
         return false;
+    }
+
+    private boolean launchAppShortcutInHost(LauncherApp app, int startEpoch) {
+        if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]
+                || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
+            unavailableReason = "启动已取消";
+            return false;
+        }
+        Intent shortcutIntent = app.createLaunchIntent();
+        boolean launched = false;
+        if (shortcutIntent != null && !skipActivityOptionsLaunch) {
+            // Reuse the normal ActivityOptions path with the shortcut's own explicit
+            // intent. LauncherApps.startShortcut would be blocked as a background
+            // activity launch when invoked from the shell-UID helper.
+            launched = startWithActivityOptions(shortcutIntent, app, startEpoch, false);
+        }
+        if (!launched) {
+            unavailableReason = "快捷方式启动失败";
+            launchRequestedPackage = "";
+            launchRequestedUserId = -1;
+            launchRequestedDisplayId = -1;
+            return false;
+        }
+        launchRequestedPackage = app.packageName;
+        launchRequestedUserId = app.userId();
+        launchRequestedDisplayId = displayId;
+        scheduleHostedTaskResolution("shortcut " + app.packageName);
+        unavailableReason = "";
+        Log.i(TAG, "Start shortcut in host: slot=" + slot + ", package=" + app.packageName
+                + ", shortcut=" + app.shortcutId() + ", user=" + app.userId()
+                + ", display=" + displayId);
+        return true;
     }
 
     private String buildDisplayStartCommand(Intent launchIntent,
@@ -4470,7 +4506,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     && !oemCloneDirectLaunch) {
                 launcherApps.startMainActivity(
                         app.componentName, app.userHandle, null, options.toBundle());
-            } else if (app.isCurrentUser() || oemCloneDirectLaunch) {
+            } else if (!app.isShortcutEntry()
+                    && (app.isCurrentUser() || oemCloneDirectLaunch)) {
                 // XSpace consumes EXTRA_XSPACE_TARGET_USER while the outbound Binder
                 // caller remains OneStep. This both selects the exact app instance and
                 // lets Android validate/grant the source URI against OneStep's UID.
