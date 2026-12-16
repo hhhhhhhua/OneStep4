@@ -11035,9 +11035,10 @@ public class MainActivity extends Activity {
                             if (floatingBallController != null) {
                                 floatingBallController.setSuppressed(true);
                             }
+                            final List<LauncherApp> pickerCandidates = new ArrayList<>(candidates);
                             final List<LauncherApp> picked = new ArrayList<>();
                             AppSearchPickerDialog.show(MainActivity.this,
-                                    "添加应用到布局（可多选）", candidates,
+                                    "添加应用到布局（可多选）", pickerCandidates,
                                     Collections.emptyList(), Math.max(1, maxCount),
                                     keys -> {
                                         picked.clear();
@@ -11045,7 +11046,7 @@ public class MainActivity extends Activity {
                                             return;
                                         }
                                         for (String key : keys) {
-                                            for (LauncherApp app : candidates) {
+                                            for (LauncherApp app : pickerCandidates) {
                                                 if (app.instanceKey().equals(key)) {
                                                     picked.add(app);
                                                     break;
@@ -11053,6 +11054,11 @@ public class MainActivity extends Activity {
                                             }
                                         }
                                     },
+                                    refreshCallback -> refreshAppPickerCatalogsAsync(fresh -> {
+                                        pickerCandidates.clear();
+                                        pickerCandidates.addAll(fresh);
+                                        refreshCallback.onRefreshed(fresh);
+                                    }),
                                     () -> {
                                         // Resume only after the dialog is really gone:
                                         // the layout page is an overlay above it.
@@ -14099,11 +14105,108 @@ public class MainActivity extends Activity {
                 "悬浮球应用（最多 " + OneStepSettings.MAX_FLOATING_BALL_APPS + " 个）",
                 candidates, floatingBallAppKeys, OneStepSettings.MAX_FLOATING_BALL_APPS,
                 this::saveFloatingBallAppKeys,
+                refreshCallback -> refreshAppPickerCatalogsAsync(fresh -> {
+                    candidates.clear();
+                    candidates.addAll(fresh);
+                    refreshCallback.onRefreshed(fresh);
+                }),
                 () -> {
                     if (floatingBallController != null) {
                         floatingBallController.setSuppressed(false);
                     }
                 });
+    }
+
+    private List<LauncherApp> buildPickerCandidates() {
+        List<LauncherApp> candidates = new ArrayList<>(
+                launcherApps.size() + unlistedEntryApps.size() + shortcutEntryApps.size());
+        candidates.addAll(launcherApps);
+        candidates.addAll(shortcutEntryApps);
+        candidates.addAll(unlistedEntryApps);
+        candidates.sort((first, second) -> String.CASE_INSENSITIVE_ORDER.compare(
+                first.label == null ? "" : first.label,
+                second.label == null ? "" : second.label));
+        return candidates;
+    }
+
+    /**
+     * Refreshes the installed app, hidden-entry and shortcut catalogs in the background
+     * and delivers the merged picker rows on the main thread. Pickers call this when
+     * opened and from their 刷新 action so newly installed apps and new shortcuts show up
+     * without restarting OneStep.
+     */
+    private void refreshAppPickerCatalogsAsync(
+            java.util.function.Consumer<List<LauncherApp>> callback) {
+        if (activityDestroyed) {
+            if (callback != null) {
+                callback.accept(buildPickerCandidates());
+            }
+            return;
+        }
+        final LauncherAppRepository repository = launcherAppRepository;
+        final List<LauncherApp> fallbackLauncher = new ArrayList<>(launcherApps);
+        final String bridgeToken = shortcutBridgeToken();
+        try {
+            launcherIconExecutor.execute(() -> {
+                List<LauncherApp> freshLauncher = null;
+                List<LauncherApp> freshUnlisted = null;
+                List<LauncherApp> freshShortcuts = null;
+                if (repository != null) {
+                    try {
+                        freshLauncher = repository.reloadLauncherAppsReusingIcons();
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "Refreshing launcher apps for picker failed", e);
+                    }
+                    try {
+                        freshUnlisted = repository.loadUnlistedEntryApps(true);
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "Refreshing unlisted apps for picker failed", e);
+                    }
+                }
+                try {
+                    freshShortcuts = queryShortcutEntryApps(bridgeToken,
+                            freshLauncher != null ? freshLauncher : fallbackLauncher);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Refreshing shortcuts for picker failed", e);
+                }
+                final List<LauncherApp> resultLauncher = freshLauncher;
+                final List<LauncherApp> resultUnlisted = freshUnlisted;
+                final List<LauncherApp> resultShortcuts = freshShortcuts;
+                mainHandler.post(() -> finishAppPickerRefresh(resultLauncher,
+                        resultUnlisted, resultShortcuts, callback));
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to schedule picker catalog refresh", e);
+            if (callback != null) {
+                callback.accept(buildPickerCandidates());
+            }
+        }
+    }
+
+    private void finishAppPickerRefresh(List<LauncherApp> freshLauncher,
+                                        List<LauncherApp> freshUnlisted,
+                                        List<LauncherApp> freshShortcuts,
+                                        java.util.function.Consumer<List<LauncherApp>> callback) {
+        if (activityDestroyed) {
+            return;
+        }
+        if (freshLauncher != null) {
+            applyRefreshedLauncherApps(freshLauncher);
+        }
+        if (freshUnlisted != null) {
+            unlistedEntryApps = freshUnlisted;
+        }
+        if (freshShortcuts != null) {
+            shortcutEntryApps = freshShortcuts;
+            shortcutEntryAppsLoaded = true;
+        }
+        if (freshUnlisted != null || freshShortcuts != null) {
+            reconcileFloatingBallApps();
+            refreshFloatingBallSlot();
+        }
+        if (callback != null) {
+            callback.accept(buildPickerCandidates());
+        }
     }
 
     /**

@@ -22,6 +22,7 @@ import com.sangluo.onestep.model.LauncherApp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -246,6 +247,50 @@ public final class LauncherAppRepository {
     /** Reloads the installed app catalog without clearing OEM theme caches. */
     public List<LauncherApp> reloadLauncherApps() {
         return loadLauncherApps(false, false);
+    }
+
+    /**
+     * Reloads the launcher catalog for pickers while reusing already loaded entries.
+     * Newly installed packages are added immediately; existing rows keep their icons
+     * instead of rebuilding the whole icon catalog on the picker path.
+     */
+    public List<LauncherApp> reloadLauncherAppsReusingIcons() {
+        synchronized (APP_LOAD_LOCK) {
+            long startedAt = SystemClock.elapsedRealtime();
+            List<LauncherActivityEntry> entries = queryLauncherActivities(null);
+            entries.sort(Comparator
+                    .comparing(LauncherActivityEntry::label, String.CASE_INSENSITIVE_ORDER)
+                    .thenComparingInt(entry -> entry.userHandle.hashCode()));
+            Map<String, LauncherApp> cachedByInstance = new HashMap<>();
+            if (cachedLauncherApps != null) {
+                for (LauncherApp app : cachedLauncherApps) {
+                    cachedByInstance.put(app.instanceKey(), app);
+                }
+            }
+            List<LauncherApp> apps = new ArrayList<>();
+            int loadedCount = 0;
+            for (LauncherActivityEntry entry : entries) {
+                String packageName = entry.componentName().getPackageName();
+                if (TextUtils.equals(packageName, context.getPackageName())) {
+                    continue;
+                }
+                String label = entry.label();
+                String key = entry.componentName().flattenToString() + "@"
+                        + entry.userHandle.hashCode();
+                LauncherApp cached = cachedByInstance.get(key);
+                if (cached != null && TextUtils.equals(cached.label, label)) {
+                    apps.add(cached);
+                } else {
+                    apps.add(createLauncherApp(entry));
+                    loadedCount++;
+                }
+            }
+            cachedLauncherApps = Collections.unmodifiableList(new ArrayList<>(apps));
+            Log.i(TAG, "Reloaded launcher apps for picker: count=" + apps.size()
+                    + ", reloadedIcons=" + loadedCount
+                    + ", elapsedMs=" + (SystemClock.elapsedRealtime() - startedAt));
+            return apps;
+        }
     }
 
     public List<LauncherApp> refreshLauncherApps() {

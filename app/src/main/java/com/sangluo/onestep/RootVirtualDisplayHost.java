@@ -129,6 +129,7 @@ import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -3664,7 +3665,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      * child starts made from a service/application context to the process's newest
      * top task, which collapses both shortcut flows onto one display.
      */
-    void waitForLayoutShortcutAdvance(LauncherApp app, Runnable onSettled) {
+    void waitForLayoutShortcutAdvance(LauncherApp app, long advanceTimeoutMs,
+                                      Runnable onSettled) {
         if (onSettled == null) {
             return;
         }
@@ -3679,9 +3681,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             onSettled.run();
             return;
         }
-        final String initial = initialComponent.flattenToString();
+        final String initial = HostedTaskParser.normalizeComponent(
+                initialComponent.flattenToString());
         waitForLayoutShortcutLaunchIssued(app, initial,
-                SystemClock.uptimeMillis() + 3500L, onSettled);
+                SystemClock.uptimeMillis() + 5000L, advanceTimeoutMs, onSettled);
     }
 
     /**
@@ -3690,7 +3693,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
      * this host has really launched its shortcut on its own display.
      */
     private void waitForLayoutShortcutLaunchIssued(LauncherApp app, String initialComponent,
-                                                   long launchDeadline, Runnable onSettled) {
+                                                   long launchDeadline, long advanceTimeoutMs,
+                                                   Runnable onSettled) {
         mainHandler.postDelayed(() -> {
             if (embeddedSlotClosing[stateSlot]) {
                 onSettled.run();
@@ -3700,9 +3704,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     && launchRequestedDisplayId == displayId
                     && TextUtils.equals(launchRequestedPackage, app.packageName)) {
                 final int targetDisplayId = displayId;
-                final long advanceDeadline = SystemClock.uptimeMillis() + 2200L;
+                final long advanceDeadline = SystemClock.uptimeMillis() + advanceTimeoutMs;
                 scheduleLayoutShortcutAdvancePoll(targetDisplayId, app.packageName,
-                        initialComponent, advanceDeadline, onSettled);
+                        initialComponent, new HashSet<>(), new boolean[] {false},
+                        advanceDeadline, onSettled);
                 return;
             }
             if (SystemClock.uptimeMillis() >= launchDeadline) {
@@ -3710,13 +3715,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 return;
             }
             waitForLayoutShortcutLaunchIssued(app, initialComponent,
-                    launchDeadline, onSettled);
+                    launchDeadline, advanceTimeoutMs, onSettled);
         }, 70L);
     }
 
     private void scheduleLayoutShortcutAdvancePoll(int targetDisplayId,
                                                    String targetPackage,
                                                    String initialComponent,
+                                                   Set<Integer> knownTaskIds,
+                                                   boolean[] baselineReady,
                                                    long deadline, Runnable onSettled) {
         mainHandler.postDelayed(() -> {
             if (displayId != targetDisplayId || embeddedSlotClosing[stateSlot]) {
@@ -3730,11 +3737,52 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                         ShellCommandResult stackList = runPrivilegedCommand(
                                 TASK_STACK_LIST_COMMAND,
                                 "check layout shortcut launch advance", false);
-                        advanced = stackList.exitCode == 0
-                                && !TextUtils.isEmpty(stackList.output)
-                                && HostedTaskParser.hasTaskBeyondComponent(
-                                stackList.output, targetDisplayId, targetPackage,
-                                initialComponent);
+                        if (stackList.exitCode == 0 && !TextUtils.isEmpty(stackList.output)) {
+                            List<HostedTaskParser.PackageTask> tasks =
+                                    HostedTaskParser.findPackageTasks(
+                                            stackList.output, targetPackage);
+                            // The target display is dedicated to this layout entry; once a
+                            // task beyond the launcher shell shows there, the chain is in
+                            // place on this host.
+                            for (HostedTaskParser.PackageTask task : tasks) {
+                                if (task.displayId == targetDisplayId
+                                        && !initialComponent.equals(task.topActivity)) {
+                                    advanced = true;
+                                    break;
+                                }
+                            }
+                            if (!baselineReady[0]) {
+                                for (HostedTaskParser.PackageTask task : tasks) {
+                                    knownTaskIds.add(task.taskId);
+                                }
+                                baselineReady[0] = true;
+                            } else if (!advanced) {
+                                // Child activities started from an app service/application
+                                // context have no source Activity; Android may attribute
+                                // them to whichever task of the process was most recently
+                                // focused on another display. Move the new task to the
+                                // layout entry that launched this shortcut.
+                                for (HostedTaskParser.PackageTask task : tasks) {
+                                    if (knownTaskIds.contains(task.taskId)
+                                            || task.displayId == targetDisplayId) {
+                                        continue;
+                                    }
+                                    boolean moved = rootInputBridgeClient
+                                            .moveTaskToDisplayQuiet(
+                                                    getRootInputBridgeToken(),
+                                                    task.taskId, targetDisplayId);
+                                    Log.i(TAG, "Rehome layout shortcut task: slot=" + slot
+                                            + ", task=" + task.taskId
+                                            + ", fromDisplay=" + task.displayId
+                                            + ", toDisplay=" + targetDisplayId
+                                            + ", top=" + task.topActivity
+                                            + ", moved=" + moved);
+                                    if (moved) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                     final boolean done = advanced
                             || SystemClock.uptimeMillis() >= deadline
@@ -3745,7 +3793,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                             onSettled.run();
                         } else {
                             scheduleLayoutShortcutAdvancePoll(targetDisplayId,
-                                    targetPackage, initialComponent, deadline, onSettled);
+                                    targetPackage, initialComponent, knownTaskIds,
+                                    baselineReady, deadline, onSettled);
                         }
                     });
                 });

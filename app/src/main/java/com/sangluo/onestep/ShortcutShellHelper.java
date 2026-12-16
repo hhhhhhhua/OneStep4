@@ -18,11 +18,14 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +39,7 @@ import java.util.Map;
 public final class ShortcutShellHelper {
     private static final String TAG = "OneStepShortcutHelper";
     private static final int MAGIC = 0x4F535343;
+    private static final String ICON_CACHE_DIR = "/data/local/tmp/onestep_shortcut_icon_cache_v1";
 
     private ShortcutShellHelper() {
     }
@@ -56,7 +60,7 @@ public final class ShortcutShellHelper {
                 return;
             }
             if ("query".equals(args[0]) && args.length >= 5) {
-                queryShortcuts(launcherApps, Integer.parseInt(args[1]),
+                queryShortcuts(context, launcherApps, Integer.parseInt(args[1]),
                         Integer.parseInt(args[2]), Integer.parseInt(args[3]), args[4]);
                 System.exit(0);
                 return;
@@ -102,7 +106,7 @@ public final class ShortcutShellHelper {
         }
     }
 
-    private static void queryShortcuts(LauncherApps launcherApps, int userId,
+    private static void queryShortcuts(Context context, LauncherApps launcherApps, int userId,
                                        int iconSizePx, int densityDpi, String outPath)
             throws Exception {
         List<ShortcutInfo> shortcuts;
@@ -130,20 +134,21 @@ public final class ShortcutShellHelper {
         }
         int size = Math.max(16, Math.min(iconSizePx <= 0 ? 96 : iconSizePx, 256));
         int density = densityDpi <= 0 ? 160 : densityDpi;
+        File iconCacheDir = new File(ICON_CACHE_DIR);
+        if (!iconCacheDir.isDirectory()) {
+            iconCacheDir.mkdirs();
+        }
+        Map<String, Long> packageUpdateTimes = new HashMap<>();
         List<Record> records = new ArrayList<>();
         for (ShortcutInfo shortcut : unique.values()) {
             String label = shortcutLabel(shortcut);
             if (TextUtils.isEmpty(label)) {
                 continue;
             }
-            Drawable iconDrawable = null;
-            try {
-                iconDrawable = launcherApps.getShortcutIconDrawable(shortcut, density);
-            } catch (RuntimeException | LinkageError e) {
-                Log.w(TAG, "shortcut icon unavailable id=" + shortcut.getId(), e);
-            }
+            byte[] iconPng = loadShortcutIconPng(context, launcherApps, shortcut, userId,
+                    size, density, packageUpdateTimes, iconCacheDir);
             records.add(new Record(shortcut.getId(), shortcut.getPackage(), label,
-                    drawableToPng(iconDrawable, size),
+                    iconPng,
                     serializeIntent(shortcutLaunchIntent(launcherApps, shortcut, userId))));
         }
         File parent = new File(outPath).getParentFile();
@@ -173,6 +178,114 @@ public final class ShortcutShellHelper {
             }
         }
         Log.i(TAG, "queried shortcuts user=" + userId + " count=" + records.size());
+    }
+
+    private static byte[] loadShortcutIconPng(Context context, LauncherApps launcherApps,
+                                               ShortcutInfo shortcut, int userId,
+                                               int size, int density,
+                                               Map<String, Long> packageUpdateTimes,
+                                               File cacheDir) {
+        long packageUpdateTime = packageUpdateTime(context, shortcut.getPackage(),
+                packageUpdateTimes);
+        String cacheName = iconCacheName(shortcut.getPackage(), shortcut.getId(), userId,
+                shortcut.getLastChangedTimestamp(), packageUpdateTime, size, density);
+        File cacheFile = cacheDir.isDirectory() ? new File(cacheDir, cacheName) : null;
+        if (cacheFile != null && cacheFile.isFile()
+                && cacheFile.length() > 0 && cacheFile.length() <= 2 * 1024 * 1024) {
+            try {
+                byte[] cached = readFileBytes(cacheFile);
+                if (cached != null) {
+                    return cached;
+                }
+            } catch (java.io.IOException | RuntimeException ignored) {
+                // Fall through and rebuild the cached icon.
+            }
+        }
+        Drawable iconDrawable = null;
+        try {
+            iconDrawable = launcherApps.getShortcutIconDrawable(shortcut, density);
+        } catch (RuntimeException | LinkageError e) {
+            Log.w(TAG, "shortcut icon unavailable id=" + shortcut.getId(), e);
+        }
+        byte[] iconPng = drawableToPng(iconDrawable, size);
+        if (cacheFile != null && iconPng != null) {
+            try {
+                if (!cacheDir.isDirectory() && !cacheDir.mkdirs()) {
+                    return iconPng;
+                }
+                File temp = new File(cacheDir,
+                        cacheName + ".tmp-" + android.os.Process.myPid());
+                try (FileOutputStream output = new FileOutputStream(temp)) {
+                    output.write(iconPng);
+                }
+                if (!temp.renameTo(cacheFile)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
+                }
+            } catch (java.io.IOException | RuntimeException ignored) {
+                // Caching is best effort; the caller still receives the rendered icon.
+            }
+        }
+        return iconPng;
+    }
+
+    private static long packageUpdateTime(Context context, String packageName,
+                                          Map<String, Long> cache) {
+        Long cached = cache.get(packageName);
+        if (cached != null) {
+            return cached;
+        }
+        long updateTime = 0L;
+        try {
+            updateTime = context.getPackageManager()
+                    .getPackageInfo(packageName, 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException
+                | RuntimeException ignored) {
+        }
+        cache.put(packageName, updateTime);
+        return updateTime;
+    }
+
+    private static String iconCacheName(String packageName, String shortcutId, int userId,
+                                        long lastChangedTimestamp, long packageUpdateTime,
+                                        int size, int density) {
+        String key = packageName + "|" + shortcutId + "|" + userId + "|"
+                + lastChangedTimestamp + "|" + packageUpdateTime + "|" + size + "|" + density;
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            byte[] hash = digest.digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder(hash.length * 2 + 4);
+            for (byte value : hash) {
+                builder.append(Character.forDigit((value >>> 4) & 0xf, 16));
+                builder.append(Character.forDigit(value & 0xf, 16));
+            }
+            builder.append(".png");
+            return builder.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Integer.toHexString(key.hashCode()) + ".png";
+        }
+    }
+
+    private static byte[] readFileBytes(File file) throws java.io.IOException {
+        long length = file.length();
+        if (length <= 0 || length > 2 * 1024 * 1024) {
+            return null;
+        }
+        byte[] bytes = new byte[(int) length];
+        try (FileInputStream input = new FileInputStream(file)) {
+            int offset = 0;
+            while (offset < bytes.length) {
+                int read = input.read(bytes, offset, bytes.length - offset);
+                if (read < 0) {
+                    break;
+                }
+                offset += read;
+            }
+            if (offset != bytes.length) {
+                return null;
+            }
+        }
+        return bytes;
     }
 
     private static Intent shortcutLaunchIntent(LauncherApps launcherApps,

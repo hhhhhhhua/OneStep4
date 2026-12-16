@@ -399,6 +399,20 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         return false;
     }
 
+    private int countSamePackageEntries(Entry entry) {
+        if (entry == null || entry.app == null) {
+            return 0;
+        }
+        String key = launchOwnerKey(entry.app);
+        int count = 0;
+        for (Entry existing : entries) {
+            if (existing != null && key.equals(launchOwnerKey(existing.app))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private void pumpPendingStarts() {
         if (closing) {
             pendingStarts.clear();
@@ -423,14 +437,32 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
                 progressed = true;
                 boolean waitForAdvance = entry.app.isShortcutEntry()
                         && hasPendingSamePackage(entry.app);
+                int samePackageEntries = countSamePackageEntries(entry);
+                boolean monitorLaunch = entry.app.isShortcutEntry()
+                        && (waitForAdvance || samePackageEntries > 1);
                 boolean started = entry.host.start(entry.app);
                 Log.i(TAG, "Layout app start: " + entry.app.packageName
-                        + " started=" + started + " waitForAdvance=" + waitForAdvance);
-                if (started && waitForAdvance) {
-                    activeLaunchOwners.add(key);
-                    entry.host.waitForLayoutShortcutAdvance(entry.app, () -> {
-                        activeLaunchOwners.remove(key);
-                        pumpPendingStarts();
+                        + " started=" + started + " waitForAdvance=" + waitForAdvance
+                        + " monitor=" + monitorLaunch);
+                if (started && monitorLaunch) {
+                    if (waitForAdvance) {
+                        activeLaunchOwners.add(key);
+                    }
+                    final long staggerMs = waitForAdvance && samePackageEntries >= 3
+                            ? 3000L : 0L;
+                    long advanceTimeoutMs = waitForAdvance ? 12000L : 30000L;
+                    entry.host.waitForLayoutShortcutAdvance(entry.app, advanceTimeoutMs, () -> {
+                        if (staggerMs > 0L) {
+                            // Several instances of the same app booting at once can saturate
+                            // the device and trigger focus-dispatch ANRs; space their startup.
+                            container.postDelayed(() -> {
+                                activeLaunchOwners.remove(key);
+                                pumpPendingStarts();
+                            }, staggerMs);
+                        } else {
+                            activeLaunchOwners.remove(key);
+                            pumpPendingStarts();
+                        }
                     });
                 }
             }

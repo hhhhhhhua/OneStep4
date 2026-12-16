@@ -1,5 +1,8 @@
 package com.sangluo.onestep.feature.embedding;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Parses `am stack list` output to locate an app task hosted on a display. */
 public final class HostedTaskParser {
     private HostedTaskParser() {
@@ -175,7 +178,56 @@ public final class HostedTaskParser {
         return false;
     }
 
-    private static String normalizeComponent(String component) {
+    /** One task of a package as reported by {@code am stack list}. */
+    public static final class PackageTask {
+        public final int taskId;
+        public final int displayId;
+        /** Fully-qualified normalized top component, e.g. {@code pkg/pkg.Activity}. */
+        public final String topActivity;
+
+        PackageTask(int taskId, int displayId, String topActivity) {
+            this.taskId = taskId;
+            this.displayId = displayId;
+            this.topActivity = topActivity;
+        }
+    }
+
+    /** Lists every task belonging to {@code packageName} with its current display. */
+    public static List<PackageTask> findPackageTasks(String stackList, String packageName) {
+        List<PackageTask> result = new ArrayList<>();
+        if (stackList == null || packageName == null || packageName.isEmpty()) {
+            return result;
+        }
+        int rootDisplayId = -1;
+        String[] lines = stackList.split("\n");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (isDisplayContainerLine(line)) {
+                rootDisplayId = parseIntAfter(line, "displayId=");
+                continue;
+            }
+            if (rootDisplayId < 0 || !line.startsWith("taskId=")
+                    || !hasDisplayableTopActivity(line)) {
+                continue;
+            }
+            int colon = line.indexOf(':', "taskId=".length());
+            if (colon <= "taskId=".length()) {
+                continue;
+            }
+            String baseComponent = line.substring(colon + 1).trim();
+            if (!baseComponent.startsWith(packageName + "/")) {
+                continue;
+            }
+            int taskId = parseIntAfter(line, "taskId=");
+            String top = normalizeComponent(parseTopActivity(line));
+            if (taskId > 0 && !top.isEmpty()) {
+                result.add(new PackageTask(taskId, rootDisplayId, top));
+            }
+        }
+        return result;
+    }
+
+    public static String normalizeComponent(String component) {
         if (component == null) {
             return "";
         }

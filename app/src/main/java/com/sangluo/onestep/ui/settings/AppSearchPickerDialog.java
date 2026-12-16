@@ -63,6 +63,15 @@ public final class AppSearchPickerDialog {
         void onAppsSelected(List<String> orderedKeys);
     }
 
+    /** Optional refresh hook used by the "刷新" action and automatic opening refresh. */
+    public interface RefreshListener {
+        void onRefreshRequested(RefreshCallback callback);
+    }
+
+    public interface RefreshCallback {
+        void onRefreshed(List<LauncherApp> candidates);
+    }
+
     private static final Typeface BOLD_TYPEFACE =
             Typeface.create("sans-serif-medium", Typeface.BOLD);
 
@@ -74,20 +83,25 @@ public final class AppSearchPickerDialog {
     private final RowAdapter adapter = new RowAdapter();
     private final int maxCount;
     private final Listener listener;
+    private final RefreshListener refreshListener;
     private final Runnable onDismissed;
 
     private String query = "";
     private TextView counterView;
     private TextView hintView;
     private TextView emptyView;
+    private TextView refreshView;
     private AlertDialog dialog;
+    private boolean refreshing;
 
     private AppSearchPickerDialog(Context context, List<LauncherApp> candidates,
                                   List<String> selectedKeys, int maxCount,
-                                  Listener listener, Runnable onDismissed) {
+                                  Listener listener, RefreshListener refreshListener,
+                                  Runnable onDismissed) {
         this.context = context;
         this.maxCount = Math.max(1, maxCount);
         this.listener = listener;
+        this.refreshListener = refreshListener;
         this.onDismissed = onDismissed;
         if (selectedKeys != null) {
             for (String key : selectedKeys) {
@@ -113,6 +127,13 @@ public final class AppSearchPickerDialog {
     public static void show(Context context, String title, List<LauncherApp> candidates,
                             List<String> selectedKeys, int maxCount,
                             Listener listener, Runnable onDismissed) {
+        show(context, title, candidates, selectedKeys, maxCount, listener, null, onDismissed);
+    }
+
+    public static void show(Context context, String title, List<LauncherApp> candidates,
+                            List<String> selectedKeys, int maxCount,
+                            Listener listener, RefreshListener refreshListener,
+                            Runnable onDismissed) {
         if (context == null || candidates == null || candidates.isEmpty()) {
             OneStepToast.makeText(context, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
             if (onDismissed != null) {
@@ -121,7 +142,7 @@ public final class AppSearchPickerDialog {
             return;
         }
         new AppSearchPickerDialog(context, candidates, selectedKeys, maxCount, listener,
-                onDismissed).show(title);
+                refreshListener, onDismissed).show(title);
     }
 
     private void show(String title) {
@@ -145,6 +166,7 @@ public final class AppSearchPickerDialog {
         dialog.show();
         applyWindowLayout();
         updateCounter();
+        triggerRefresh();
     }
 
     /**
@@ -247,6 +269,14 @@ public final class AppSearchPickerDialog {
         counterView.setTypeface(BOLD_TYPEFACE);
         header.addView(counterView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        refreshView = new TextView(context);
+        refreshView.setText("刷新");
+        refreshView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        refreshView.setTextColor(ACTION_COLOR);
+        refreshView.setTypeface(BOLD_TYPEFACE);
+        refreshView.setPadding(dp(8), dp(4), dp(8), dp(4));
+        refreshView.setOnClickListener(view -> triggerRefresh());
+        header.addView(refreshView);
         TextView clearSelection = new TextView(context);
         clearSelection.setText("清空");
         clearSelection.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -295,6 +325,53 @@ public final class AppSearchPickerDialog {
         listParams.topMargin = dp(4);
         root.addView(list, listParams);
         return root;
+    }
+
+    private void triggerRefresh() {
+        if (refreshing || refreshListener == null) {
+            return;
+        }
+        refreshing = true;
+        if (refreshView != null) {
+            refreshView.setText("刷新中…");
+            refreshView.setEnabled(false);
+            refreshView.setAlpha(0.6f);
+        }
+        try {
+            refreshListener.onRefreshRequested(this::applyRefreshedCandidates);
+        } catch (RuntimeException e) {
+            finishRefresh();
+        }
+    }
+
+    private void applyRefreshedCandidates(List<LauncherApp> candidates) {
+        finishRefresh();
+        if (dialog == null || !dialog.isShowing() || candidates == null) {
+            return;
+        }
+        rows.clear();
+        rowsByKey.clear();
+        for (LauncherApp app : candidates) {
+            if (app == null) {
+                continue;
+            }
+            Row row = new Row(app);
+            row.checked = selectedKeys.contains(app.instanceKey());
+            rows.add(row);
+            rowsByKey.put(app.instanceKey(), row);
+        }
+        selectedKeys.retainAll(rowsByKey.keySet());
+        rebuildVisibleRows();
+        updateCounter();
+    }
+
+    private void finishRefresh() {
+        refreshing = false;
+        if (refreshView != null) {
+            refreshView.setText("刷新");
+            refreshView.setEnabled(true);
+            refreshView.setAlpha(1f);
+        }
     }
 
     private void applyQuery(String query) {
