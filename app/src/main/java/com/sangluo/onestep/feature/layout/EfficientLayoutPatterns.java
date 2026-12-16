@@ -91,8 +91,10 @@ public final class EfficientLayoutPatterns {
     }
 
     /**
-     * Cell rectangles for a pattern in design pixels, with an even gap around and
-     * between every cell. Cells are ordered left-to-right, top-to-bottom.
+     * Cell rectangles for a pattern in design pixels. Cells tile the whole canvas
+     * edge-to-edge with no outer margin or gaps between them; any indivisible pixel
+     * remainder is distributed across the cell boundaries. Cells are ordered
+     * left-to-right, top-to-bottom.
      */
     public static List<EfficientLayoutGeometry.Rect> cells(Pattern pattern,
                                                            int designWidth,
@@ -103,17 +105,64 @@ public final class EfficientLayoutPatterns {
         }
         int width = Math.max(1, designWidth);
         int height = Math.max(1, designHeight);
-        int gap = Math.max(8, Math.round(Math.min(width, height) * 0.012f));
-        int cellWidth = Math.max(1, (width - gap * (pattern.cols + 1)) / pattern.cols);
-        int cellHeight = Math.max(1, (height - gap * (pattern.rows + 1)) / pattern.rows);
         for (int row = 0; row < pattern.rows; row++) {
+            int top = (int) ((long) height * row / pattern.rows);
+            int bottom = (int) ((long) height * (row + 1) / pattern.rows);
+            if (bottom <= top) {
+                bottom = Math.min(height, top + 1);
+            }
             for (int col = 0; col < pattern.cols; col++) {
-                int left = gap + col * (cellWidth + gap);
-                int top = gap + row * (cellHeight + gap);
-                result.add(new EfficientLayoutGeometry.Rect(
-                        left, top, left + cellWidth, top + cellHeight));
+                int left = (int) ((long) width * col / pattern.cols);
+                int right = (int) ((long) width * (col + 1) / pattern.cols);
+                if (right <= left) {
+                    right = Math.min(width, left + 1);
+                }
+                result.add(new EfficientLayoutGeometry.Rect(left, top, right, bottom));
             }
         }
         return result;
+    }
+
+    /**
+     * Refreshes a saved preset layout's window rectangles from its pattern cells.
+     * Returns false when the layout is free-form or its slot indexes are invalid.
+     */
+    public static boolean applyCellsToLayout(EfficientLayout layout) {
+        if (layout == null) {
+            return false;
+        }
+        Pattern pattern = byId(layout.patternId);
+        if (pattern == null) {
+            return false;
+        }
+        boolean[] used = new boolean[pattern.count];
+        for (EfficientLayout.AppWindow window : layout.apps) {
+            if (window == null) {
+                continue;
+            }
+            int slot = window.slotIndex;
+            if (slot < 0 || slot >= pattern.count || used[slot]) {
+                return false;
+            }
+            used[slot] = true;
+        }
+        List<EfficientLayoutGeometry.Rect> cells = cells(pattern,
+                layout.resolutionWidth, layout.resolutionHeight);
+        if (cells.size() != pattern.count) {
+            return false;
+        }
+        for (EfficientLayout.AppWindow window : layout.apps) {
+            if (window == null) {
+                continue;
+            }
+            EfficientLayoutGeometry.Rect cell = cells.get(window.slotIndex);
+            window.x = cell.left;
+            window.y = cell.top;
+            window.width = cell.width();
+            window.height = cell.height();
+            window.landscape = cell.width() >= cell.height();
+        }
+        layout.emptySlots.clear();
+        return true;
     }
 }

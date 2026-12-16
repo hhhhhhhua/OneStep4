@@ -84,6 +84,58 @@ public class EfficientLayoutPatternsTest {
     }
 
     @Test
+    public void gridCellsTileCanvasEdgeToEdgeWithoutGaps() {
+        EfficientLayoutPatterns.Pattern pattern =
+                EfficientLayoutPatterns.byId("grid_6_2x3");
+        List<EfficientLayoutGeometry.Rect> cells =
+                EfficientLayoutPatterns.cells(pattern, 3840, 1440);
+        assertEquals(6, cells.size());
+        int[] lefts = {0, 1280, 2560, 0, 1280, 2560};
+        int[] tops = {0, 0, 0, 720, 720, 720};
+        for (int index = 0; index < cells.size(); index++) {
+            EfficientLayoutGeometry.Rect cell = cells.get(index);
+            assertEquals(lefts[index], cell.left);
+            assertEquals(tops[index], cell.top);
+            assertEquals(1280, cell.width());
+            assertEquals(720, cell.height());
+        }
+        assertEquals(0, cells.get(0).left);
+        assertEquals(0, cells.get(0).top);
+        assertEquals(3840, cells.get(2).right);
+        assertEquals(1440, cells.get(5).bottom);
+        assertEquals(cells.get(0).right, cells.get(1).left);
+        assertEquals(cells.get(1).right, cells.get(2).left);
+        assertEquals(cells.get(0).bottom, cells.get(3).top);
+    }
+
+    @Test
+    public void applyingPresetCellsRefreshesSavedOldInsets() {
+        EfficientLayout layout = EfficientLayout.create(3840, 1440);
+        layout.patternId = "grid_6_2x3";
+        for (int index = 0; index < 5; index++) {
+            EfficientLayout.AppWindow window = new EfficientLayout.AppWindow();
+            window.packageName = "pkg" + index;
+            window.componentKey = "pkg" + index + "/.Main";
+            window.x = 17;
+            window.y = 17;
+            window.width = 1257;
+            window.height = 694;
+            window.slotIndex = index;
+            layout.apps.add(window);
+        }
+        assertTrue(EfficientLayoutPatterns.applyCellsToLayout(layout));
+        assertEquals(0, layout.apps.get(0).x);
+        assertEquals(0, layout.apps.get(0).y);
+        assertEquals(1280, layout.apps.get(0).width);
+        assertEquals(720, layout.apps.get(0).height);
+        assertEquals(2560, layout.apps.get(2).x);
+        assertEquals(0, layout.apps.get(3).x);
+        assertEquals(720, layout.apps.get(3).y);
+        assertEquals(1280, layout.apps.get(4).x);
+        assertEquals(720, layout.apps.get(4).y);
+    }
+
+    @Test
     public void singleRowAndSingleColumnSplitEvenly() {
         List<EfficientLayoutGeometry.Rect> row =
                 EfficientLayoutPatterns.cells(

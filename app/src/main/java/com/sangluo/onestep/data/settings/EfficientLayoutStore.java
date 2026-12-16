@@ -264,6 +264,10 @@ public final class EfficientLayoutStore {
                 }
             }
         }
+        // Presets always tile their cells edge-to-edge; refresh older saved
+        // coordinates that were created with the previous inset cell geometry.
+        com.sangluo.onestep.feature.layout.EfficientLayoutPatterns
+                .applyCellsToLayout(layout);
         return layout;
     }
 

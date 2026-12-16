@@ -1191,22 +1191,19 @@ public final class EfficientLayoutOverlayView extends View {
                 strokePaint.setStrokeWidth(dp(1));
                 strokePaint.setColor(CANVAS_BORDER);
                 canvas.drawRoundRect(box, dp(6), dp(6), strokePaint);
-                float cellGap = dp(3);
-                float innerPad = dp(4);
-                float cellWidth = (box.width() - innerPad * 2
-                        - cellGap * (pattern.cols - 1)) / pattern.cols;
-                float cellHeight = (box.height() - innerPad * 2
-                        - cellGap * (pattern.rows - 1)) / pattern.rows;
                 paint.setColor(0xff2f7df6);
                 for (int cellRow = 0; cellRow < pattern.rows; cellRow++) {
+                    float cellTop = box.top
+                            + box.height() * cellRow / pattern.rows;
+                    float cellBottom = box.top
+                            + box.height() * (cellRow + 1) / pattern.rows;
                     for (int cellCol = 0; cellCol < pattern.cols; cellCol++) {
-                        float cellLeft = box.left + innerPad
-                                + cellCol * (cellWidth + cellGap);
-                        float cellTop = box.top + innerPad
-                                + cellRow * (cellHeight + cellGap);
-                        tempRect.set(cellLeft, cellTop,
-                                cellLeft + cellWidth, cellTop + cellHeight);
-                        canvas.drawRoundRect(tempRect, dp(3), dp(3), paint);
+                        float cellLeft = box.left
+                                + box.width() * cellCol / pattern.cols;
+                        float cellRight = box.left
+                                + box.width() * (cellCol + 1) / pattern.cols;
+                        tempRect.set(cellLeft, cellTop, cellRight, cellBottom);
+                        canvas.drawRect(tempRect, paint);
                     }
                 }
             }
