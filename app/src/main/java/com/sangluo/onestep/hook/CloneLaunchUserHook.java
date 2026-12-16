@@ -25,6 +25,8 @@ public final class CloneLaunchUserHook {
     private static final String TAG = "OneStepCloneLaunch";
     private static final ThreadLocal<ArrayDeque<Integer>> PENDING_USERS =
             ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<String>> PENDING_CALLERS =
+            ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<Intent> STAMPED_INTENT = new ThreadLocal<>();
     private static boolean installed;
 
@@ -88,17 +90,30 @@ public final class CloneLaunchUserHook {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             int userId = currentTargetUserId();
-                            if (userId < 0 || !(param.args[0] instanceof Intent)) {
+                            String callerPackage = currentCallerPackage();
+                            if ((userId < 0 && callerPackage == null)
+                                    || !(param.args[0] instanceof Intent)) {
                                 return;
                             }
                             Intent intent = (Intent) param.args[0];
-                            if (intent.hasExtra(
+                            boolean stamped = false;
+                            if (userId >= 0 && !intent.hasExtra(
                                     CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER)) {
-                                return;
+                                intent.putExtra(
+                                        CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER,
+                                        userId);
+                                stamped = true;
                             }
-                            intent.putExtra(CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER,
-                                    userId);
-                            STAMPED_INTENT.set(intent);
+                            if (callerPackage != null && !intent.hasExtra(
+                                    CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE)) {
+                                intent.putExtra(
+                                        CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE,
+                                        callerPackage);
+                                stamped = true;
+                            }
+                            if (stamped) {
+                                STAMPED_INTENT.set(intent);
+                            }
                         }
 
                         @Override
@@ -107,6 +122,8 @@ public final class CloneLaunchUserHook {
                             if (stamped != null) {
                                 stamped.removeExtra(
                                         CrossAppLaunchRoutingPolicy.EXTRA_TARGET_USER);
+                                stamped.removeExtra(
+                                        CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE);
                                 STAMPED_INTENT.remove();
                             }
                         }
@@ -121,6 +138,10 @@ public final class CloneLaunchUserHook {
         return userId == null ? -1 : userId;
     }
 
+    private static String currentCallerPackage() {
+        return PENDING_CALLERS.get().peek();
+    }
+
     private static void pushTargetUser(int userId) {
         PENDING_USERS.get().push(userId);
     }
@@ -133,6 +154,28 @@ public final class CloneLaunchUserHook {
         if (users.isEmpty()) {
             PENDING_USERS.remove();
         }
+    }
+
+    private static void pushCallerPackage(String callerPackage) {
+        PENDING_CALLERS.get().push(callerPackage == null ? "" : callerPackage);
+    }
+
+    private static void popCallerPackage() {
+        ArrayDeque<String> callers = PENDING_CALLERS.get();
+        if (!callers.isEmpty()) {
+            callers.pop();
+        }
+        if (callers.isEmpty()) {
+            PENDING_CALLERS.remove();
+        }
+    }
+
+    private static String callerPackageArg(Object[] args, int index) {
+        if (args == null || args.length <= index || !(args[index] instanceof String)) {
+            return "";
+        }
+        String packageName = (String) args[index];
+        return packageName == null ? "" : packageName;
     }
 
     private static int validUserId(int userId) {
@@ -150,11 +193,13 @@ public final class CloneLaunchUserHook {
         protected void beforeHookedMethod(MethodHookParam param) {
             pushTargetUser(param.args.length > argIndex && param.args[argIndex] instanceof Integer
                     ? validUserId((Integer) param.args[argIndex]) : -1);
+            pushCallerPackage(callerPackageArg(param.args, 1));
         }
 
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
             popTargetUser();
+            popCallerPackage();
         }
     }
 
@@ -170,11 +215,13 @@ public final class CloneLaunchUserHook {
             Object arg = param.args.length > argIndex ? param.args[argIndex] : null;
             pushTargetUser(arg instanceof UserHandle
                     ? validUserId(((UserHandle) arg).hashCode()) : -1);
+            pushCallerPackage(callerPackageArg(param.args, 2));
         }
 
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
             popTargetUser();
+            popCallerPackage();
         }
     }
 }

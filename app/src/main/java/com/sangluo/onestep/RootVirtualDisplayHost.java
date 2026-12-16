@@ -994,21 +994,39 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (componentName != null) {
             String command = buildDisplayStartCommand(
                     requestedLaunchIntent, componentName, app);
-            if (floatingMode && floatingRestartOnLaunch) {
-                // A running task stays on its old display when am start targets another
-                // one ("delivered to currently running top-most instance"), leaving the
-                // window black. Restart the app so it really launches here. Target only
-                // the app's own Android user: ColorOS force-stops every profile of the
-                // package when --user is omitted, which would kill the other clone
-                // instance (e.g. the main app in the same 高效布局).
-                command = "am force-stop --user " + app.userId() + " "
-                        + shellQuote(app.packageName) + "; " + command;
-            }
+            // Also applies to slot launches: an app task left on the default display
+            // after OneStep restarted can otherwise capture the launch and appear on the
+            // physical screen instead of inside this slot's virtual display.
+            boolean removeStaleTasks = true;
             launchRequestedPackage = app.packageName;
             launchRequestedUserId = app.userId();
             launchRequestedDisplayId = displayId;
-            runStartCommandAsync(command, startEpoch,
-                    "start " + app.packageName + " on display " + displayId);
+            if (removeStaleTasks) {
+                // A running task stays on its old display when am start targets another
+                // one ("delivered to currently running top-most instance"), leaving the
+                // window black. Removing tasks whose base component belongs to this
+                // package clears stale host tasks (including WebAPK tasks whose top
+                // activity belongs to Chrome) before the replacement launches here.
+                final String packageName = app.packageName;
+                final int userId = app.userId();
+                final String startCommand = command;
+                final String description = "start " + packageName
+                        + " on display " + displayId;
+                rootExecutor.execute(() -> {
+                    if (!shouldRunEmbeddedStart(startEpoch)) {
+                        return;
+                    }
+                    rootInputBridgeClient.removeTasksForPackage(
+                            getRootInputBridgeToken(), packageName, userId);
+                    if (!shouldRunEmbeddedStart(startEpoch)) {
+                        return;
+                    }
+                    runStartCommandAsync(startCommand, startEpoch, description);
+                });
+            } else {
+                runStartCommandAsync(command, startEpoch,
+                        "start " + app.packageName + " on display " + displayId);
+            }
             scheduleHostedTaskResolution("launch " + app.packageName);
             unavailableReason = "";
             return true;
@@ -1027,6 +1045,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             unavailableReason = "启动已取消";
             return false;
         }
+        // Shortcut entries can launch a WebAPK shell whose task still exists on the
+        // default display (for example after OneStep restarted). Remove stale tasks for
+        // this package before starting the shortcut so its singleTask activities stay on
+        // this host's display instead of pulling an old task to another display.
+        rootInputBridgeClient.removeTasksForPackage(
+                getRootInputBridgeToken(), app.packageName, app.userId());
         Intent shortcutIntent = app.createLaunchIntent();
         boolean launched = false;
         if (shortcutIntent != null && !skipActivityOptionsLaunch) {
@@ -1223,7 +1247,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private boolean isCurrentRoutedLaunch(
             int generation, LauncherApp app,
             int startEpoch, int targetDisplayId) {
-        LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
+        LauncherApp currentApp = slot >= 0 && slot < windowApps.length
                 ? windowApps[stateSlot] : null;
         return generation == routedLaunchGeneration
                 && targetDisplayId == displayId
@@ -4761,12 +4785,14 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     }
 
     void syncLaunchRoutingSource() {
-        if (floatingMode) {
-            return;
-        }
-        boolean active = slot == callbacks.activeMainSlot()
+        boolean floatingRoutingSource = floatingMode && !layoutHostMode
+                && slot >= MainActivity.FLOATING_SLOT
+                && slot < MainActivity.FLOATING_SLOT + MAX_FLOATING_WINDOWS;
+        boolean active = (floatingRoutingSource
+                || (!floatingMode && slot == callbacks.activeMainSlot()
+                        && slot >= 0 && slot < MAX_WINDOWS))
                 && displayId > DEFAULT_DISPLAY_ID
-                && slot >= 0 && slot < MAX_WINDOWS
+                && slot >= 0 && slot < windowApps.length
                 && windowApps[stateSlot] != null;
         String packageName = active ? windowApps[stateSlot].packageName : "";
         sensorPolicyExecutor.execute(() -> rootVirtualDisplayBridgeClient.updateLaunchSource(

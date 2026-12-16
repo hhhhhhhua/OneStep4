@@ -6,6 +6,14 @@ import android.content.Intent;
 public final class CrossAppLaunchRoutingPolicy {
     /** Ephemeral launch-extra carrying the target profile id into the controller callback. */
     public static final String EXTRA_TARGET_USER = "onestep.cross_app.target_user";
+    /**
+     * Ephemeral launch-extra stamped by the system_server hook with the package that called
+     * startActivityAsUser. The controller callback itself only receives the target package,
+     * so without this an unrelated system-driven launch can be mistaken for a cross-app
+     * launch from the active slot after any recent input.
+     */
+    public static final String EXTRA_CALLER_PACKAGE =
+            "onestep.cross_app.caller_package";
     private CrossAppLaunchRoutingPolicy() {
     }
 

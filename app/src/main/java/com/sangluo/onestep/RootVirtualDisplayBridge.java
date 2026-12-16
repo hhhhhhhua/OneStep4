@@ -85,11 +85,15 @@ public final class RootVirtualDisplayBridge extends Binder {
     private final Map<Integer, DisplayRecord> displays = new HashMap<>();
     private final Object launchRoutingLock = new Object();
     private final Map<String, LaunchBypass> launchBypasses = new HashMap<>();
+    private final Map<Integer, String> displayTopPackages = new HashMap<>();
     private LaunchCallbackRecord launchCallback;
     private int routingSourceDisplayId = Display.DEFAULT_DISPLAY;
     private String routingSourcePackage = "";
     private int lastInputDisplayId = Display.DEFAULT_DISPLAY;
     private long lastInputUptime;
+    private volatile long lastNonPointerKeyInputUptime;
+    private long lastHostedLaunchUptime;
+    private static final long HARDWARE_KEY_ROUTE_BLOCK_MS = 800L;
     @SuppressWarnings("FieldCanBeLocal")
     private RootCrossAppLaunchController launchController;
     @SuppressWarnings("FieldCanBeLocal")
@@ -440,6 +444,10 @@ public final class RootVirtualDisplayBridge extends Binder {
                 }
                 bypass.remaining++;
                 bypass.expiresAt = SystemClock.uptimeMillis() + LAUNCH_BYPASS_TIMEOUT_MS;
+                // Starting a new hosted app invalidates any older virtual input:
+                // startup redirects (for example WebAPK -> Chrome) must not be mistaken
+                // for a slot cross-app launch until the user interacts with the new window.
+                lastHostedLaunchUptime = SystemClock.uptimeMillis();
             }
         }
         reply.writeNoException();
@@ -717,6 +725,31 @@ public final class RootVirtualDisplayBridge extends Binder {
         }
     }
 
+    /**
+     * Records a hardware key event coming from a non-pointer input device (for example the
+     * volume keys). A launch triggered by that key must not be mistaken for the slot app's
+     * own cross-app launch merely because the slot was touched shortly before.
+     */
+    public static void noteNonPointerKeyInput() {
+        RootVirtualDisplayBridge bridge = publishedBridge;
+        if (bridge == null) {
+            return;
+        }
+        bridge.lastNonPointerKeyInputUptime = SystemClock.uptimeMillis();
+    }
+
+    boolean shouldIgnoreLaunchAfterHardwareKey() {
+        synchronized (launchRoutingLock) {
+            long keyUptime = lastNonPointerKeyInputUptime;
+            long inputUptime = lastInputUptime;
+            if (keyUptime <= 0L || inputUptime <= 0L || keyUptime < inputUptime) {
+                return false;
+            }
+            long age = SystemClock.uptimeMillis() - keyUptime;
+            return age >= 0L && age <= HARDWARE_KEY_ROUTE_BLOCK_MS;
+        }
+    }
+
     String getRoutingSourcePackage(){
         return routingSourcePackage;
     }
@@ -724,18 +757,33 @@ public final class RootVirtualDisplayBridge extends Binder {
     RoutingSource getArmedRoutingSource(String targetPackage) {
         synchronized (launchRoutingLock) {
             long inputAge = SystemClock.uptimeMillis() - lastInputUptime;
-            Log.d(TAG, "getArmedRoutingSource - "+ "routingSourceDisplayId:"+routingSourceDisplayId+", routingSourcePackage:"+routingSourcePackage+", targetPackage:"+targetPackage
-                    +", lastInputDisplayId:"+lastInputDisplayId+", routingSourceDisplayId:"+routingSourceDisplayId
-            );
-            if (routingSourceDisplayId <= Display.DEFAULT_DISPLAY
-                    || routingSourcePackage.isEmpty()
-                    || routingSourcePackage.equals(targetPackage)
-                    || lastInputDisplayId != routingSourceDisplayId
-                    || lastInputUptime <= 0L
-                    || inputAge < 0L || inputAge > ROUTING_INPUT_ARM_TIMEOUT_MS) {
+            int sourceDisplayId = lastInputDisplayId;
+            String sourcePackage = null;
+            if (sourceDisplayId > Display.DEFAULT_DISPLAY
+                    && lastInputUptime > 0L
+                    && lastInputUptime > lastHostedLaunchUptime
+                    && inputAge >= 0L && inputAge <= ROUTING_INPUT_ARM_TIMEOUT_MS) {
+                // Follow whichever OneStep window (slot, side slot or floating window)
+                // received the most recent virtual input. The top package per display
+                // keeps chained launches A -> B -> C working after B replaces A.
+                sourcePackage = displayTopPackages.get(sourceDisplayId);
+                if ((sourcePackage == null || sourcePackage.isEmpty())
+                        && routingSourceDisplayId == sourceDisplayId
+                        && !routingSourcePackage.isEmpty()) {
+                    sourcePackage = routingSourcePackage;
+                }
+            }
+            Log.d(TAG, "getArmedRoutingSource - routingSourceDisplayId:"
+                    + routingSourceDisplayId + ", routingSourcePackage:"
+                    + routingSourcePackage + ", targetPackage:" + targetPackage
+                    + ", lastInputDisplayId:" + lastInputDisplayId
+                    + ", sourcePackage:" + sourcePackage);
+            if (sourceDisplayId <= Display.DEFAULT_DISPLAY
+                    || sourcePackage == null || sourcePackage.isEmpty()
+                    || sourcePackage.equals(targetPackage)) {
                 return null;
             }
-            return new RoutingSource(routingSourceDisplayId, routingSourcePackage);
+            return new RoutingSource(sourceDisplayId, sourcePackage);
         }
     }
 
@@ -868,6 +916,13 @@ public final class RootVirtualDisplayBridge extends Binder {
         if (displayId > Display.DEFAULT_DISPLAY && !ownsDisplay(displayId)) {
             return;
         }
+        if (displayId > Display.DEFAULT_DISPLAY
+                && event == TASK_EVENT_MOVED_TO_FRONT
+                && packageName != null && !packageName.isEmpty()) {
+            synchronized (launchRoutingLock) {
+                displayTopPackages.put(displayId, packageName);
+            }
+        }
         LaunchCallbackRecord callback;
         synchronized (launchRoutingLock) {
             callback = launchCallback;
@@ -901,7 +956,17 @@ public final class RootVirtualDisplayBridge extends Binder {
         if (record == null) {
             return false;
         }
+        int displayId = record.getDisplayId();
         record.release();
+        if (displayId > Display.DEFAULT_DISPLAY) {
+            synchronized (launchRoutingLock) {
+                displayTopPackages.remove(displayId);
+                if (lastInputDisplayId == displayId) {
+                    lastInputDisplayId = Display.DEFAULT_DISPLAY;
+                    lastInputUptime = 0L;
+                }
+            }
+        }
         Log.i(TAG, "released slot=" + slot);
         return true;
     }
@@ -1027,6 +1092,11 @@ public final class RootVirtualDisplayBridge extends Binder {
             this.slot = slot;
             this.display = display;
             this.surface = surface;
+        }
+
+        int getDisplayId() {
+            Display displayInfo = display.getDisplay();
+            return displayInfo == null ? Display.INVALID_DISPLAY : displayInfo.getDisplayId();
         }
 
 

@@ -49,6 +49,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
@@ -117,6 +118,7 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private static String currentEventDevId = null;
     private static String phoneTouchDevId = null;
+    private static HashSet<String> pointerEventDevIds = new HashSet<>();
     private static HashSet<String> APP_LAUNCH_WHITE_LIST = new HashSet<>(){{
 
     }};
@@ -129,7 +131,21 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         Log.i(TAG, "input injection start");
         ShellCommandResult runRes = run("for d in /sys/class/input/event*; do [ -s \"$d/device/capabilities/abs\" ] && [ \"$(cat \"$d/device/capabilities/abs\")\" != \"0\" ] && name=$(cat \"$d/device/name\" 2>/dev/null) && echo \"$name\" | grep -qi \"touch\" && basename \"$d\"; done", 10);
         phoneTouchDevId = runRes.output.strip();
+        ShellCommandResult pointerRes = run("for d in /sys/class/input/event*; do [ -d \"$d\" ] || continue; ab=$(cat \"$d/device/capabilities/abs\" 2>/dev/null); rl=$(cat \"$d/device/capabilities/rel\" 2>/dev/null); if { [ -n \"$ab\" ] && [ \"$ab\" != \"0\" ]; } || { [ -n \"$rl\" ] && [ \"$rl\" != \"0\" ]; }; then basename \"$d\"; fi; done", 10);
+        HashSet<String> pointers = new HashSet<>();
+        if (phoneTouchDevId != null && !phoneTouchDevId.isEmpty()) {
+            pointers.add(phoneTouchDevId);
+        }
+        if (pointerRes.output != null) {
+            for (String token : pointerRes.output.trim().split("\\s+")) {
+                if (token.startsWith("event")) {
+                    pointers.add(token);
+                }
+            }
+        }
+        pointerEventDevIds = pointers;
         currentEventDevId = phoneTouchDevId;
+        Log.i(TAG, "pointerEventDevIds=" + pointerEventDevIds);
         startGetEventMonitor();
         Context systemContext = createSystemContext();
         activityManager = (ActivityManager) systemContext.getSystemService(
@@ -240,12 +256,16 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                     }
 
                     String event = line.substring(start, end);
+                    String eventDevId = event.replace("/dev/input/", "");
 
                     // 只有设备变化时才处理
                     if (!event.equals(lastEvent)) {
                         Log.i(TAG, "lastEvent change: " + event);
                         lastEvent = event;
-                        currentEventDevId = event.replace("/dev/input/", "");
+                        currentEventDevId = eventDevId;
+                    }
+                    if (line.contains("EV_KEY") && !pointerEventDevIds.contains(eventDevId)) {
+                        RootVirtualDisplayBridge.noteNonPointerKeyInput();
                     }
                 }
             } catch (Throwable e) {
@@ -363,6 +383,8 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 return focusHostedDisplay(parts);
             } else if ("removeTask".equals(parts[0]) && parts.length == 2) {
                 return removeTask(parts);
+            } else if ("removeTasksForPackage".equals(parts[0]) && parts.length == 3) {
+                return removeTasksForPackage(parts[1], Integer.parseInt(parts[2]));
             } else if ("moveTaskToDisplay".equals(parts[0]) && parts.length == 4) {
                 return moveTaskToDisplay(parts);
             } else if ("key".equals(parts[0]) && parts.length == 3) {
@@ -985,6 +1007,74 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         return "moveTaskToDisplay " + taskId + " " + displayId + " " + success;
     }
 
+    private String removeTasksForPackage(String packageName, int userId) {
+        int removed = 0;
+        if (packageName != null && !packageName.isEmpty()) {
+            try {
+                ShellCommandResult stackList = run("am stack list", 5);
+                if (stackList.exitCode == 0 && stackList.output != null) {
+                    LinkedHashSet<Integer> taskIds = new LinkedHashSet<>();
+                    for (String rawLine : stackList.output.split("\n")) {
+                        String line = rawLine.trim();
+                        if (!line.startsWith("taskId=")) {
+                            continue;
+                        }
+                        int colon = line.indexOf(':', "taskId=".length());
+                        if (colon <= "taskId=".length()) {
+                            continue;
+                        }
+                        String component = line.substring(colon + 1).trim();
+                        if (!component.startsWith(packageName + "/")) {
+                            continue;
+                        }
+                        if (userId >= 0 && !line.contains(" userId=" + userId + " ")) {
+                            // Listing may place userId at the end of the line.
+                            if (!line.endsWith(" userId=" + userId)) {
+                                continue;
+                            }
+                        }
+                        try {
+                            int taskId = Integer.parseInt(
+                                    line.substring("taskId=".length(), colon).trim());
+                            if (taskId > 0) {
+                                taskIds.add(taskId);
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    Method removeMethod = getRemoveTaskMethod();
+                    Object service = getActivityTaskManagerService();
+                    for (int taskId : taskIds) {
+                        try {
+                            if (Boolean.TRUE.equals(removeMethod.invoke(service, taskId))) {
+                                removed++;
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException e) {
+                            throwIfSystemServiceDead(e);
+                            Log.w(TAG, "Remove stale task failed task=" + taskId
+                                    + " package=" + packageName + ": " + describeThrowable(e));
+                        }
+                    }
+                    if (removed > 0) {
+                        // Give WindowManager a moment to finish tearing down the removed task
+                        // before the replacement launches on the new display.
+                        try {
+                            Thread.sleep(60L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "removeTasksForPackage failed package=" + packageName
+                        + ": " + describeThrowable(e));
+            }
+        }
+        Log.i(TAG, "Removed stale tasks package=" + packageName + " userId=" + userId
+                + " count=" + removed);
+        return "removeTasksForPackage " + removed;
+    }
+
     private String removeTask(String[] parts) {
         int taskId = Integer.parseInt(parts[1]);
         boolean success = false;
@@ -1326,7 +1416,9 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         long startWallTime = System.currentTimeMillis();
         boolean accepted = false;
         try {
-            RootVirtualDisplayBridge.noteVirtualInput(displayId);
+            if (!isHoverOrScrollAction(actionMasked)) {
+                RootVirtualDisplayBridge.noteVirtualInput(displayId);
+            }
             Object result = injectInputEventMethod.invoke(inputManager, event, injectMode);
             accepted = !Boolean.FALSE.equals(result);
             if (!accepted) {
@@ -1338,6 +1430,13 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
             logVirtualDispatchFinished(traceId, displayId, actionName, startWallTime,
                     accepted, injectMode, deviceId, pressure);
         }
+    }
+
+    private static boolean isHoverOrScrollAction(int actionMasked) {
+        return actionMasked == MotionEvent.ACTION_HOVER_ENTER
+                || actionMasked == MotionEvent.ACTION_HOVER_MOVE
+                || actionMasked == MotionEvent.ACTION_HOVER_EXIT
+                || actionMasked == MotionEvent.ACTION_SCROLL;
     }
 
     private void injectMotionEvent(String[] parts) throws ReflectiveOperationException {
@@ -1361,7 +1460,9 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         try {
             getSetDisplayIdMethod().invoke(event, displayId);
 //            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            RootVirtualDisplayBridge.noteVirtualInput(displayId);
+            if (!isHoverOrScrollAction(actionMasked)) {
+                RootVirtualDisplayBridge.noteVirtualInput(displayId);
+            }
             Object result = injectInputEventMethod.invoke(inputManager, event, injectMode);
             accepted = !Boolean.FALSE.equals(result);
             if (!accepted) {

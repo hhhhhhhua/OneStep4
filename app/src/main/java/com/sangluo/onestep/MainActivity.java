@@ -7583,8 +7583,9 @@ public class MainActivity extends Activity {
             return false;
         }
         int sourceSlot = sourceHost.getSlot();
-        LauncherApp sourceApp = sourceSlot >= 0 && sourceSlot < MAX_WINDOWS
-                ? windowApps[sourceSlot] : null;
+        boolean sourceSlotHosted = sourceSlot >= 0 && sourceSlot < windowApps.length
+                && (sourceSlot < MAX_WINDOWS || isFloatingWindowSlot(sourceSlot));
+        LauncherApp sourceApp = sourceSlotHosted ? windowApps[sourceSlot] : null;
         if (sourceApp == null || !TextUtils.equals(sourceApp.packageName, sourcePackage)) {
             return false;
         }
@@ -7862,7 +7863,7 @@ public class MainActivity extends Activity {
     }
 
     private Intent consumeRoutedLaunchIntent(int slot, String packageName) {
-        if (slot < 0 || slot >= MAX_WINDOWS || TextUtils.isEmpty(packageName)) {
+        if (slot < 0 || slot >= windowApps.length || TextUtils.isEmpty(packageName)) {
             return null;
         }
         LauncherApp app = windowApps[slot];
@@ -12199,6 +12200,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void onWindowFocused() {
                             focusedFloatingSlot = slot;
+                            syncLaunchRoutingSource(slot);
                         }
 
                         @Override
@@ -12217,6 +12219,7 @@ public class MainActivity extends Activity {
                         public void onWindowRaised() {
                             topFloatingSlot = slot;
                             focusedFloatingSlot = slot;
+                            syncLaunchRoutingSource(slot);
                             scheduleLayoutLayerRestack();
                             raiseMinimizedWindowDock();
                             LauncherApp raised = windowApps[slot];

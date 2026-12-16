@@ -130,14 +130,14 @@ final class RootCrossAppLaunchController extends Binder {
                 mType = (int)ReflectUtil.invokeMethodVal(Display.class, "getType", displayObj);
             }
             Log.i(TAG, "activityStartingTransaction hdmiDisplayId: " + hdmiDisplayId + ", b: " + b + ", mType: " + mType);
-            if (hdmiDisplayId != null && b && mType != TYPE_VIRTUAL){
+            if (hdmiDisplayId != null && b && mType != TYPE_VIRTUAL) {
                 allow = true;
-            }else{
-                if(RootInputBridgeService.getAppLaunchWhiteSet().contains(displayBridge.getRoutingSourcePackage())){
-                    allow = shouldAllowStart(intent, targetPackage);
-                }else{
-                    allow = true;
-                }
+            } else {
+                // Route launches from any OneStep-hosted app (desktop, slot app or
+                // floating window), not only from the configured built-in desktop.
+                // shouldAllowStart verifies recent virtual input, the source app on
+                // that display and the real caller package before intercepting.
+                allow = shouldAllowStart(intent, targetPackage);
             }
 
             reply.writeNoException();
@@ -180,7 +180,19 @@ final class RootCrossAppLaunchController extends Binder {
     }
 
     private boolean shouldAllowStart(Intent intent, String targetPackage) {
-        if (intent == null || targetPackage == null || targetPackage.isEmpty()
+        if (intent == null) {
+            return true;
+        }
+        boolean callerCaptured = intent.hasExtra(
+                CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE);
+        String callerPackage = callerCaptured
+                ? intent.getStringExtra(
+                CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE)
+                : null;
+        if (callerCaptured) {
+            intent.removeExtra(CrossAppLaunchRoutingPolicy.EXTRA_CALLER_PACKAGE);
+        }
+        if (targetPackage == null || targetPackage.isEmpty()
                 || displayBridge.consumeLaunchBypass(targetPackage)) {
             return true;
         }
@@ -190,6 +202,21 @@ final class RootCrossAppLaunchController extends Binder {
             RootVirtualDisplayBridge.RoutingSource source =
                     displayBridge.getArmedRoutingSource(targetPackage);
             if (source == null) {
+                return true;
+            }
+            if (callerCaptured
+                    && !source.packageName.equals(callerPackage)) {
+                Log.i(TAG, "ignore unrelated launch: target=" + targetPackage
+                        + ", caller=" + callerPackage
+                        + ", source=" + source.packageName
+                        + ", display=" + source.displayId);
+                return true;
+            }
+            if (displayBridge.shouldIgnoreLaunchAfterHardwareKey()) {
+                Log.i(TAG, "ignore hardware-key launch: target=" + targetPackage
+                        + ", caller=" + callerPackage
+                        + ", source=" + source.packageName
+                        + ", currentInput=" + RootInputBridgeService.getCurrentEventDevId());
                 return true;
             }
             if (CrossAppLaunchRoutingPolicy.shouldBypassHomeLaunch(
