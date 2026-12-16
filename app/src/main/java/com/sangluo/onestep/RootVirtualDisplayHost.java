@@ -387,6 +387,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private boolean touchMoved;
     private boolean touchStartedOnMain;
     private boolean touchSequenceSuppressed;
+    /** A primary mouse click/drag sequence is converted to touch for the hosted app. */
+    private boolean mouseTouchSequence;
     private int touchFocusRequestGeneration;
     private boolean skipActivityOptionsLaunch;
     private String launchRequestedPackage = "";
@@ -517,6 +519,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if ((event.getSource() & InputDevice.SOURCE_MOUSE)
                 != InputDevice.SOURCE_MOUSE) {
             return false;
+        }
+        if (shouldSuppressMouseGenericForTouch(event)) {
+            return true;
         }
 
         final int targetDisplayId = displayId;
@@ -2192,6 +2197,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private void clearTouchState() {
         touchStartedOnMain = false;
         touchSequenceSuppressed = false;
+        mouseTouchSequence = false;
         touchFocusRequestGeneration = 0;
         activeTouchTraceId = 0L;
         touchTargetDisplayId = -1;
@@ -2355,7 +2361,20 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         final int actionMasked = event.getActionMasked();
         final long downTime = event.getDownTime();
         final long eventTime = event.getEventTime();
+        if (actionMasked == MotionEvent.ACTION_DOWN) {
+            mouseTouchSequence = isPrimaryMouseButtonEvent(event);
+        }
         MotionEvent transformedEvent = obtainTransformedMotionEvent(event);
+        if (mouseTouchSequence) {
+            // Games/apps listening for touch input ignore mouse-sourced clicks. Convert the
+            // primary mouse gesture to a single-finger touchscreen sequence; mouse
+            // hover/scroll and right/middle clicks keep their original mouse semantics.
+            MotionEvent touchEvent = convertMouseEventToTouch(transformedEvent);
+            if (touchEvent != null) {
+                transformedEvent.recycle();
+                transformedEvent = touchEvent;
+            }
+        }
         float x = transformedEvent.getX();
         float y = transformedEvent.getY();
         final long traceId = activeTouchTraceId;
@@ -2370,6 +2389,89 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 touchSequenceSuppressed = true;
             }
             logMotionUnavailable(targetDisplayId);
+        }
+    }
+
+    /**
+     * Generic mouse button events for the primary button (and hover events carrying the
+     * primary button state) must not reach the hosted app: the same physical gesture is
+     * already sent as a touchscreen down/up/move sequence, and forwarding both would
+     * leave apps/games that track mouse button state stuck in the pressed state.
+     */
+    private static boolean shouldSuppressMouseGenericForTouch(MotionEvent event) {
+        if (event == null || !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return false;
+        }
+        int actionButton = event.getActionButton();
+        int buttonState = event.getButtonState();
+        int nonPrimaryButtons = MotionEvent.BUTTON_SECONDARY
+                | MotionEvent.BUTTON_TERTIARY;
+        if (actionButton == MotionEvent.BUTTON_SECONDARY
+                || actionButton == MotionEvent.BUTTON_TERTIARY
+                || (buttonState & nonPrimaryButtons) != 0) {
+            return false;
+        }
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_BUTTON_PRESS
+                || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            return actionButton == MotionEvent.BUTTON_PRIMARY || actionButton == 0
+                    || (buttonState & MotionEvent.BUTTON_PRIMARY) != 0;
+        }
+        return (buttonState & MotionEvent.BUTTON_PRIMARY) != 0;
+    }
+
+    private static boolean isPrimaryMouseButtonEvent(MotionEvent event) {
+        if (event == null || !event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
+            return false;
+        }
+        int buttonState = event.getButtonState();
+        if (buttonState != 0) {
+            return (buttonState & MotionEvent.BUTTON_PRIMARY) != 0
+                    || event.getActionButton() == MotionEvent.BUTTON_PRIMARY;
+        }
+        // Some input paths report ACTION_DOWN without buttonState; treat that as the
+        // primary button, while a real right/middle click carries its button bit.
+        return event.getActionButton() == MotionEvent.BUTTON_PRIMARY
+                || event.getActionButton() == 0;
+    }
+
+    private static MotionEvent convertMouseEventToTouch(MotionEvent source) {
+        if (source == null) {
+            return null;
+        }
+        int pointerCount = source.getPointerCount();
+        if (pointerCount <= 0) {
+            return null;
+        }
+        try {
+            MotionEvent.PointerProperties[] properties =
+                    new MotionEvent.PointerProperties[pointerCount];
+            MotionEvent.PointerCoords[] coords =
+                    new MotionEvent.PointerCoords[pointerCount];
+            int actionMasked = source.getActionMasked();
+            float pressure = actionMasked == MotionEvent.ACTION_UP
+                    || actionMasked == MotionEvent.ACTION_CANCEL ? 0f : 1f;
+            for (int index = 0; index < pointerCount; index++) {
+                properties[index] = new MotionEvent.PointerProperties();
+                source.getPointerProperties(index, properties[index]);
+                properties[index].toolType = MotionEvent.TOOL_TYPE_FINGER;
+                coords[index] = new MotionEvent.PointerCoords();
+                source.getPointerCoords(index, coords[index]);
+                coords[index].pressure = pressure;
+                coords[index].size = 1f;
+            }
+            MotionEvent converted = MotionEvent.obtain(source.getDownTime(),
+                    source.getEventTime(), source.getAction(), pointerCount,
+                    properties, coords, source.getMetaState(), 0,
+                    source.getXPrecision(), source.getYPrecision(),
+                    source.getDeviceId(), source.getEdgeFlags(),
+                    InputDevice.SOURCE_TOUCHSCREEN, source.getFlags());
+            return converted;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Mouse-to-touch conversion failed: "
+                    + e.getClass().getSimpleName());
+            return null;
         }
     }
 
