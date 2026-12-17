@@ -5444,6 +5444,14 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return displayId;
     }
 
+    int getDisplayWidth() {
+        return displayWidth;
+    }
+
+    int getDisplayHeight() {
+        return displayHeight;
+    }
+
     int getSlot() {
         return slot;
     }

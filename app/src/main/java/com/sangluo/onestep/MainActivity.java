@@ -64,6 +64,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
@@ -1059,6 +1060,8 @@ public class MainActivity extends Activity {
     private int topFloatingSlot = -1;
     /** Floating-window slot whose hosted app is currently rotated to landscape. */
     private int hostedFloatingFullscreenSlot = -1;
+    /** Content rotation to restore for portrait slot displays rotated by app request. */
+    private final Map<Integer, Integer> hostedSlotContentRotationRestore = new HashMap<>();
     private boolean hostedOrientationReceiverRegistered;
     /** True while floating windows are detached for the ColorOS screen-OCR page. */
     private boolean floatingWindowsLoweredForOcr;
@@ -9889,16 +9892,65 @@ public class MainActivity extends Activity {
             return;
         }
         int slot = findFloatingSlotForDisplayId(displayId);
-        if (slot < 0) {
+        if (slot >= 0) {
+            if (kind == HostedOrientationRequest.KIND_LANDSCAPE) {
+                enterHostedFloatingLandscape(slot, displayId, requestedOrientation);
+            } else if ((kind == HostedOrientationRequest.KIND_PORTRAIT
+                    || kind == HostedOrientationRequest.KIND_EXIT_FULLSCREEN)
+                    && hostedFloatingFullscreenSlot == slot) {
+                exitHostedFloatingFullscreen("hosted app requested portrait");
+            }
+            return;
+        }
+        handleHostedSlotContentOrientation(displayId, requestedOrientation, kind);
+    }
+
+    /**
+     * Handles an in-slot app (main/side slot virtual display) requesting landscape or
+     * exiting fullscreen. Only portrait virtual displays (height > width) need content
+     * rotation; landscape-addressed displays are left to their natural orientation.
+     */
+    private void handleHostedSlotContentOrientation(int displayId,
+                                                    int requestedOrientation,
+                                                    int kind) {
+        RootVirtualDisplayHost host = findRootVirtualDisplayHost(displayId);
+        if (host == null) {
+            return;
+        }
+        if (host.getDisplayHeight() <= host.getDisplayWidth()) {
             return;
         }
         if (kind == HostedOrientationRequest.KIND_LANDSCAPE) {
-            enterHostedFloatingLandscape(slot, displayId, requestedOrientation);
-        } else if ((kind == HostedOrientationRequest.KIND_PORTRAIT
-                || kind == HostedOrientationRequest.KIND_EXIT_FULLSCREEN)
-                && hostedFloatingFullscreenSlot == slot) {
-            exitHostedFloatingFullscreen("hosted app requested portrait");
+            int previous = host.getContentRotation();
+            if (!hostedSlotContentRotationRestore.containsKey(displayId)) {
+                hostedSlotContentRotationRestore.put(displayId, previous);
+            }
+            int targetRotation = resolveSlotLandscapeContentRotation(requestedOrientation);
+            host.setContentRotation(targetRotation);
+            Log.i(TAG, "Hosted slot app requested landscape content: display=" + displayId
+                    + ", rotation=" + targetRotation + ", requested=" + requestedOrientation);
+        } else if (kind == HostedOrientationRequest.KIND_PORTRAIT
+                || kind == HostedOrientationRequest.KIND_EXIT_FULLSCREEN) {
+            Integer restore = hostedSlotContentRotationRestore.remove(displayId);
+            int targetRotation = restore != null ? restore : Surface.ROTATION_0;
+            host.setContentRotation(targetRotation);
+            Log.i(TAG, "Hosted slot app exited landscape content: display=" + displayId
+                    + ", rotation=" + targetRotation + ", requested=" + requestedOrientation);
         }
+    }
+
+    private int resolveSlotLandscapeContentRotation(int requestedOrientation) {
+        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
+            return Surface.ROTATION_270;
+        }
+        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE) {
+            int sensorRotation = getLatestPhysicalLandscapeRotation();
+            if (sensorRotation == Surface.ROTATION_90 || sensorRotation == Surface.ROTATION_270) {
+                return sensorRotation;
+            }
+        }
+        return Surface.ROTATION_90;
     }
 
     private void enterHostedFloatingLandscape(int slot, int displayId,
