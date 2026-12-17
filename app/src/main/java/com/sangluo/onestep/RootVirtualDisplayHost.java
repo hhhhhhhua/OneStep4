@@ -324,12 +324,24 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private SurfaceControl windowAnimationLeash;
     private SurfaceControl windowAnimationSurface;
     private float hostedSurfaceAlpha = 1f;
+    /** Display-only 2D transform for 高效布局 slot rotation (never changes display size). */
+    private boolean layoutDisplayTransformActive;
+    private float layoutTransformDsdx = 1f;
+    private float layoutTransformDtdx;
+    private float layoutTransformDtdy;
+    private float layoutTransformDsdy = 1f;
+    private float layoutTransformTx;
+    private float layoutTransformTy;
+    private static java.lang.reflect.Method surfaceSetMatrixMethod;
+    private static boolean surfaceSetMatrixResolved;
     private final ExecutorService rootExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService inputDispatchExecutor =
             Executors.newSingleThreadExecutor();
     private final Object inputDispatchLock = new Object();
     private final ArrayDeque<PendingMotionEvent> pendingMotionEvents = new ArrayDeque<>();
     private final Matrix touchCoordinateTransform = new Matrix();
+    /** Quarter turns the 高效布局 slot display is rotated (touch mapping only). */
+    private int layoutTouchQuarterTurns;
     private final RootInputBridgeClient rootInputBridgeClient =
             new RootInputBridgeClient();
     private final RootVirtualDisplayBridgeClient rootVirtualDisplayBridgeClient =
@@ -526,6 +538,15 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
 
         final int targetDisplayId = displayId;
+        if (layoutTouchQuarterTurns != 0) {
+            touchTargetDisplayId = displayId;
+            touchTargetDisplayWidth = displayWidth;
+            touchTargetDisplayHeight = displayHeight;
+            touchTargetViewWidth = Math.max(1, surfaceView.getWidth());
+            touchTargetViewHeight = Math.max(1, surfaceView.getHeight());
+            touchTargetDisplayRotation = getTargetDisplayRotation();
+            configureTouchCoordinateTransform();
+        }
 
         // 不要修改原始 event，复制一份给异步队列
         MotionEvent transformedEvent =
@@ -625,6 +646,105 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
     }
 
+    /**
+     * Applies a display-only 2D transform (rotation + scale + translation) to this child
+     * host's composited surface. Used by 高效布局 to rotate all small windows together
+     * without changing any hosted virtual-display resolution.
+     */
+    public void setLayoutDisplayTransform(float dsdx, float dtdx, float dtdy, float dsdy,
+                                          float tx, float ty) {
+        boolean active = Math.abs(dsdx - 1f) > 1e-4f || Math.abs(dsdy - 1f) > 1e-4f
+                || Math.abs(dtdx) > 1e-4f || Math.abs(dtdy) > 1e-4f
+                || Math.abs(tx) > 1e-3f || Math.abs(ty) > 1e-3f;
+        if (active == layoutDisplayTransformActive
+                && Math.abs(dsdx - layoutTransformDsdx) < 1e-4f
+                && Math.abs(dtdx - layoutTransformDtdx) < 1e-4f
+                && Math.abs(dtdy - layoutTransformDtdy) < 1e-4f
+                && Math.abs(dsdy - layoutTransformDsdy) < 1e-4f
+                && Math.abs(tx - layoutTransformTx) < 1e-3f
+                && Math.abs(ty - layoutTransformTy) < 1e-3f) {
+            return;
+        }
+        layoutDisplayTransformActive = active;
+        layoutTransformDsdx = dsdx;
+        layoutTransformDtdx = dtdx;
+        layoutTransformDtdy = dtdy;
+        layoutTransformDsdy = dsdy;
+        layoutTransformTx = tx;
+        layoutTransformTy = ty;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        try {
+            if (!ensureWindowAnimationLeash()) {
+                return;
+            }
+            SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
+            applyLayoutDisplayTransform(transaction);
+            transaction.apply();
+            transaction.close();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Apply layout display transform failed: slot=" + slot
+                    + ", error=" + e.getClass().getSimpleName());
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private void applyLayoutDisplayTransform(SurfaceControl.Transaction transaction) {
+        if (windowAnimationLeash == null || !windowAnimationLeash.isValid()) {
+            return;
+        }
+        if (!layoutDisplayTransformActive) {
+            if (setSurfaceMatrix(transaction, windowAnimationLeash, 1f, 0f, 0f, 1f)) {
+                transaction.setPosition(windowAnimationLeash, 0f, 0f);
+            } else {
+                transaction.setPosition(windowAnimationLeash, 0f, 0f)
+                        .setScale(windowAnimationLeash, 1f, 1f);
+            }
+            return;
+        }
+        if (setSurfaceMatrix(transaction, windowAnimationLeash,
+                layoutTransformDsdx, layoutTransformDtdx,
+                layoutTransformDtdy, layoutTransformDsdy)) {
+            transaction.setPosition(windowAnimationLeash,
+                    layoutTransformTx, layoutTransformTy);
+        }
+    }
+
+    private static boolean setSurfaceMatrix(SurfaceControl.Transaction transaction,
+                                            SurfaceControl surface,
+                                            float dsdx, float dtdx, float dtdy, float dsdy) {
+        java.lang.reflect.Method method = resolveSurfaceSetMatrixMethod();
+        if (method == null) {
+            return false;
+        }
+        try {
+            method.invoke(transaction, surface, dsdx, dtdx, dtdy, dsdy);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "SurfaceControl setMatrix unavailable: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static synchronized java.lang.reflect.Method resolveSurfaceSetMatrixMethod() {
+        if (surfaceSetMatrixResolved) {
+            return surfaceSetMatrixMethod;
+        }
+        surfaceSetMatrixResolved = true;
+        try {
+            java.lang.reflect.Method method = SurfaceControl.Transaction.class
+                    .getDeclaredMethod("setMatrix", SurfaceControl.class,
+                            float.class, float.class, float.class, float.class);
+            method.setAccessible(true);
+            surfaceSetMatrixMethod = method;
+        } catch (Throwable t) {
+            Log.w(TAG, "Resolve SurfaceControl.Transaction#setMatrix failed: "
+                    + t.getClass().getSimpleName());
+        }
+        return surfaceSetMatrixMethod;
+    }
+
     public boolean ensureWindowAnimationLeash() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || !surfaceView.isAttachedToWindow()) {
@@ -658,11 +778,12 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     .setLayer(surfaceControl, 0)
                     .setLayer(leash, WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot())
                     .setAlpha(leash, hostedSurfaceAlpha)
-                    .setVisibility(leash, true)
-                    .apply();
-            transaction.close();
+                    .setVisibility(leash, true);
             windowAnimationLeash = leash;
             windowAnimationSurface = surfaceControl;
+            applyLayoutDisplayTransform(transaction);
+            transaction.apply();
+            transaction.close();
             return true;
         } catch (RuntimeException e) {
             if (leash != null) {
@@ -676,9 +797,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void prepareWindowSurfaceAnimation(SurfaceControl.Transaction transaction, int layer) {
-        transaction.setPosition(windowAnimationLeash, 0f, 0f)
-                .setScale(windowAnimationLeash, 1f, 1f)
-                .setAlpha(windowAnimationLeash, hostedSurfaceAlpha)
+        applyLayoutDisplayTransform(transaction);
+        transaction.setAlpha(windowAnimationLeash, hostedSurfaceAlpha)
                 .setLayer(windowAnimationLeash, layer)
                 .setLayer(windowAnimationSurface, 0)
                 .setVisibility(windowAnimationLeash, true);
@@ -688,8 +808,20 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     public void applyWindowSurfaceAnimation(SurfaceControl.Transaction transaction,
                                      float translationX, float translationY,
                                      float scaleX, float scaleY) {
-        transaction.setPosition(windowAnimationLeash, translationX, translationY)
-                .setScale(windowAnimationLeash, scaleX, scaleY);
+        if (!layoutDisplayTransformActive) {
+            transaction.setPosition(windowAnimationLeash, translationX, translationY)
+                    .setScale(windowAnimationLeash, scaleX, scaleY);
+            return;
+        }
+        // Compose the host-slot window animation on top of the layout display transform.
+        float dsdx = scaleX * layoutTransformDsdx;
+        float dtdx = scaleY * layoutTransformDtdx;
+        float dtdy = scaleX * layoutTransformDtdy;
+        float dsdy = scaleY * layoutTransformDsdy;
+        float tx = scaleX * layoutTransformTx + translationX;
+        float ty = scaleY * layoutTransformTy + translationY;
+        setSurfaceMatrix(transaction, windowAnimationLeash, dsdx, dtdx, dtdy, dsdy);
+        transaction.setPosition(windowAnimationLeash, tx, ty);
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -697,9 +829,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (windowAnimationLeash == null || !windowAnimationLeash.isValid()) {
             return;
         }
-        transaction.setPosition(windowAnimationLeash, 0f, 0f)
-                .setScale(windowAnimationLeash, 1f, 1f)
-                .setAlpha(windowAnimationLeash, hostedSurfaceAlpha)
+        applyLayoutDisplayTransform(transaction);
+        transaction.setAlpha(windowAnimationLeash, hostedSurfaceAlpha)
                 .setLayer(windowAnimationLeash, WINDOW_SURFACE_RESTING_LAYER_BASE - restingLayerSlot());
     }
 
@@ -717,8 +848,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             surfaceView.setAlpha(1f);
             SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
             if (forceRestingTransform) {
-                transaction.setPosition(windowAnimationLeash, 0f, 0f)
-                        .setScale(windowAnimationLeash, 1f, 1f);
+                applyLayoutDisplayTransform(transaction);
             }
             transaction.setAlpha(windowAnimationLeash, hostedSurfaceAlpha);
             transaction.apply();
@@ -2698,30 +2828,24 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return transformedEvent;
     }
 
-    private void configureTouchCoordinateTransform() {
-        float scaleX = touchTargetDisplayWidth / Math.max(1f, touchTargetViewWidth);
-        float scaleY = touchTargetDisplayHeight / Math.max(1f, touchTargetViewHeight);
-        if (touchTargetDisplayRotation == Surface.ROTATION_90) {
-            touchCoordinateTransform.setValues(new float[] {
-                    0f, scaleY, 0f,
-                    -scaleX, 0f, Math.max(0f, touchTargetDisplayWidth - 0.001f),
-                    0f, 0f, 1f
-            });
-        } else if (touchTargetDisplayRotation == Surface.ROTATION_180) {
-            touchCoordinateTransform.setValues(new float[] {
-                    -scaleX, 0f, Math.max(0f, touchTargetDisplayWidth - 0.001f),
-                    0f, -scaleY, Math.max(0f, touchTargetDisplayHeight - 0.001f),
-                    0f, 0f, 1f
-            });
-        } else if (touchTargetDisplayRotation == Surface.ROTATION_270) {
-            touchCoordinateTransform.setValues(new float[] {
-                    0f, -scaleY, Math.max(0f, touchTargetDisplayHeight - 0.001f),
-                    scaleX, 0f, 0f,
-                    0f, 0f, 1f
-            });
-        } else {
-            touchCoordinateTransform.setScale(scaleX, scaleY);
+    /** Tells touch mapping that the layout slot view is rotated (0..3 quarter turns). */
+    public void setLayoutTouchQuarterTurns(int quarterTurns) {
+        int normalized = ((quarterTurns % 4) + 4) % 4;
+        if (layoutTouchQuarterTurns == normalized) {
+            return;
         }
+        layoutTouchQuarterTurns = normalized;
+        if (touchTargetViewWidth > 0 && touchTargetDisplayWidth > 0) {
+            configureTouchCoordinateTransform();
+        }
+    }
+
+    private void configureTouchCoordinateTransform() {
+        float[] matrix = com.sangluo.onestep.feature.layout.EfficientLayoutDisplayPolicy
+                .touchMatrix(layoutTouchQuarterTurns, touchTargetDisplayRotation,
+                        touchTargetDisplayWidth, touchTargetDisplayHeight,
+                        touchTargetViewWidth, touchTargetViewHeight);
+        touchCoordinateTransform.setValues(matrix);
     }
 
     private boolean startsInHiddenVirtualNavigationRegion(MotionEvent sourceEvent) {

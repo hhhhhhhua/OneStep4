@@ -17,6 +17,7 @@ import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.feature.embedding.EmbeddedAppHost;
 import com.sangluo.onestep.feature.layout.EfficientLayout;
 import com.sangluo.onestep.feature.layout.EfficientLayoutGeometry;
+import com.sangluo.onestep.feature.layout.EfficientLayoutDisplayPolicy;
 import com.sangluo.onestep.model.LauncherApp;
 import com.sangluo.onestep.ui.virtualwindow.MinimizedWindowDock;
 import com.sangluo.onestep.ui.virtualwindow.VirtualWindowState;
@@ -102,6 +103,11 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
     private boolean slotMinimizedHidden;
     private boolean minimizedDockAttached;
     private MinimizedWindowDock minimizedDock;
+    /** Small white rotate bar above the slot hosting this layout. */
+    private LayoutSlotChromeOverlay slotChrome;
+    private boolean slotChromeAttached;
+    /** Display-only whole-layout rotation: 0..3 quarter turns clockwise. */
+    private int displayRotation;
 
     private static final class Entry {
         EfficientLayout.AppWindow window;
@@ -155,6 +161,7 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         overlayPreDrawListener = new ViewTreeObserver.OnPreDrawListener() {
             @Override
             public boolean onPreDraw() {
+                updateDisplayTransforms();
                 updateOverlays();
                 return true;
             }
@@ -287,6 +294,10 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
                 entry.chromeAttached = false;
             }
         }
+        if (slotChrome != null) {
+            slotChrome.update(false, null);
+        }
+        slotChromeAttached = false;
         minimizedDockAttached = false;
         if (minimizedDock != null) {
             minimizedDock.suspend();
@@ -752,6 +763,80 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         updateOverlays();
     }
 
+    private void ensureSlotChrome() {
+        if (slotChrome != null) {
+            return;
+        }
+        slotChrome = new LayoutSlotChromeOverlay(new LayoutSlotChromeOverlay.Host() {
+            @Override
+            public Context context() {
+                return callbacks.context();
+            }
+
+            @Override
+            public WindowManager windowManager() {
+                return owner.getWindowManager();
+            }
+
+            @Override
+            public IBinder windowToken() {
+                View decor = owner.getWindow().getDecorView();
+                return decor == null ? null : decor.getWindowToken();
+            }
+
+            @Override
+            public int dp(float value) {
+                return callbacks.dp(value);
+            }
+
+            @Override
+            public void onRotateContent() {
+                rotateLayoutDisplay();
+            }
+        });
+    }
+
+    /**
+     * Rotates every small window of this layout together by 90 degrees and rescales the
+     * composition to fit the slot. This is a display-only transform: no hosted virtual
+     * display is resized or recreated.
+     */
+    private void rotateLayoutDisplay() {
+        if (closing || layout == null) {
+            return;
+        }
+        displayRotation = (displayRotation + 1) & 3;
+        refreshContainerSize(false);
+        container.invalidate();
+        Log.i(TAG, "Layout display rotated: id=" + layout.id
+                + ", rotation=" + (displayRotation * 90));
+    }
+
+    /**
+     * Re-lays out the child views at their rotated rectangles and applies the matching
+     * SurfaceControl rotation to each child's composited surface. Child buffers (virtual
+     * displays) keep their original resolution; only the display transform changes.
+     */
+    private void updateDisplayTransforms() {
+        for (Entry entry : entries) {
+            if (entry.host == null || entry.view == null) {
+                continue;
+            }
+            entry.host.setLayoutTouchQuarterTurns(displayRotation);
+            if (entry.minimized || entry.view.getWidth() <= 0
+                    || entry.view.getHeight() <= 0) {
+                continue;
+            }
+            int[] location = new int[2];
+            entry.view.getLocationInWindow(location);
+            float[] transform = EfficientLayoutDisplayPolicy.surfaceTransform(
+                    displayRotation, entry.view.getWidth(), entry.view.getHeight(),
+                    location[0], location[1]);
+            entry.host.setLayoutDisplayTransform(transform[0], transform[1],
+                    transform[2], transform[3], transform[4], transform[5]);
+        }
+    }
+
     private Rect slotScreenRect() {
         int[] location = new int[2];
         container.getLocationOnScreen(location);
@@ -892,6 +977,8 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         }
         boolean containerReady = container.isAttachedToWindow() && container.isShown()
                 && container.getWidth() > 0 && container.getHeight() > 0;
+        int[] containerLocation = new int[2];
+        container.getLocationOnScreen(containerLocation);
         Rect[] rects = new Rect[entries.size()];
         for (int index = 0; index < entries.size(); index++) {
             Entry entry = entries.get(index);
@@ -922,6 +1009,20 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             }
             entry.chromeAttached = chromeNow;
         }
+        ensureSlotChrome();
+        int containerW = container.getWidth();
+        int containerH = container.getHeight();
+        Rect slotRect = containerReady
+                ? new Rect(containerLocation[0], containerLocation[1],
+                        containerLocation[0] + containerW,
+                        containerLocation[1] + containerH)
+                : null;
+        slotChrome.update(slotRect != null, slotRect);
+        boolean slotChromeNow = slotChrome.isAttached();
+        if (slotChromeNow && !slotChromeAttached) {
+            overlayWindowAppeared = true;
+        }
+        slotChromeAttached = slotChromeNow;
         if (minimizedDock != null) {
             minimizedDock.refreshBounds();
             boolean dockNow = minimizedDock.isAttached();
@@ -946,6 +1047,9 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             if (entry.chrome != null) {
                 entry.chrome.raise();
             }
+        }
+        if (slotChrome != null) {
+            slotChrome.raise();
         }
         if (minimizedDock != null) {
             minimizedDock.raise(true);
@@ -1016,23 +1120,19 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
         if (width <= 0 || height <= 0) {
             return;
         }
-        float scale = Math.min(width / (float) Math.max(1, targetWidth),
-                height / (float) Math.max(1, targetHeight));
-        if (!(scale > 0f) || Float.isInfinite(scale) || Float.isNaN(scale)) {
-            scale = 1f;
-        }
-        int canvasWidth = Math.max(1, Math.round(targetWidth * scale));
-        int canvasHeight = Math.max(1, Math.round(targetHeight * scale));
-        int offsetX = (width - canvasWidth) / 2;
-        int offsetY = (height - canvasHeight) / 2;
         for (Entry entry : entries) {
             if (entry.view == null || entry.bounds == null) {
                 continue;
             }
-            int left = offsetX + Math.round(entry.bounds.left * scale);
-            int top = offsetY + Math.round(entry.bounds.top * scale);
-            int windowWidth = Math.max(1, Math.round(entry.bounds.width() * scale));
-            int windowHeight = Math.max(1, Math.round(entry.bounds.height() * scale));
+            int[] rect = EfficientLayoutDisplayPolicy.displayRect(
+                    Math.max(1, targetWidth), Math.max(1, targetHeight),
+                    entry.bounds.left, entry.bounds.top,
+                    entry.bounds.width(), entry.bounds.height(),
+                    displayRotation, width, height);
+            int left = rect[0];
+            int top = rect[1];
+            int windowWidth = rect[2];
+            int windowHeight = rect[3];
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams)
                     entry.view.getLayoutParams();
             if (params == null) {
@@ -1139,6 +1239,11 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             minimizedDock.release();
             minimizedDock = null;
         }
+        if (slotChrome != null) {
+            slotChrome.release();
+            slotChrome = null;
+        }
+        slotChromeAttached = false;
         minimizedDockKeys.clear();
         slotMinimizedHidden = false;
         if (closingEntries.isEmpty()) {
@@ -1261,6 +1366,11 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
             minimizedDock.release();
             minimizedDock = null;
         }
+        if (slotChrome != null) {
+            slotChrome.release();
+            slotChrome = null;
+        }
+        slotChromeAttached = false;
         minimizedDockKeys.clear();
         layout = null;
     }
