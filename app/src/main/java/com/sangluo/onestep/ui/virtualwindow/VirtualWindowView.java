@@ -154,6 +154,14 @@ public final class VirtualWindowView extends FrameLayout {
     private static final int TOOLBAR_VERTICAL_PADDING_DP = 4;
     /** Rounded-corner radius of the window; the resize arc wraps it from outside. */
     public static final float CARD_RADIUS_DP = 14f;
+    /**
+     * Thickness of the edge resize grips, in dp. They sit on top of the hosted app
+     * content, so they must stay narrow enough that taps just inside the frame still
+     * reach the app instead of starting a resize.
+     */
+    private static final float EDGE_HIT_DP = 10f;
+    /** Side length of the corner resize grips, in dp. */
+    private static final float CORNER_HIT_DP = 16f;
 
     private final Callbacks callbacks;
 
@@ -189,7 +197,8 @@ public final class VirtualWindowView extends FrameLayout {
     private View layoutResizeGrip;
     private int handleDotColor = HANDLE_DOT_COLOR;
 
-    private final int handleHitPx;
+    private final int edgeHitPx;
+    private final int cornerHitPx;
     private final int touchSlopPx;
 
     private boolean minimized;
@@ -215,7 +224,8 @@ public final class VirtualWindowView extends FrameLayout {
     public VirtualWindowView(Context context, Callbacks callbacks) {
         super(context);
         this.callbacks = callbacks;
-        handleHitPx = dp(22);
+        edgeHitPx = dp(EDGE_HIT_DP);
+        cornerHitPx = dp(CORNER_HIT_DP);
         touchSlopPx = ViewConfiguration.get(context).getScaledTouchSlop();
 
         setClipChildren(false);
@@ -380,7 +390,7 @@ public final class VirtualWindowView extends FrameLayout {
         // --- editor resize grip (高效布局 minimal chrome) ---------------------
         layoutResizeGrip = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM_RIGHT);
         layoutResizeGrip.setVisibility(GONE);
-        LayoutParams editorGripLp = new LayoutParams(dp(46), dp(46),
+        LayoutParams editorGripLp = new LayoutParams(dp(28), dp(28),
                 Gravity.BOTTOM | Gravity.END);
         addView(layoutResizeGrip, editorGripLp);
 
@@ -397,15 +407,18 @@ public final class VirtualWindowView extends FrameLayout {
         addView(gripView, gripLp);
 
         rightHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_RIGHT);
-        LayoutParams rightLp = new LayoutParams(handleHitPx, ViewGroup.LayoutParams.MATCH_PARENT,
+        LayoutParams rightLp = new LayoutParams(edgeHitPx, ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.END | Gravity.TOP);
-        rightLp.topMargin = 0;
-        rightLp.bottomMargin = handleHitPx;
+        rightLp.topMargin = cornerHitPx;
+        rightLp.bottomMargin = cornerHitPx;
         addView(rightHandle, rightLp);
 
         bottomHandle = createHandle(VirtualWindowGeometryPolicy.HANDLE_BOTTOM);
-        addView(bottomHandle, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                handleHitPx, Gravity.BOTTOM));
+        LayoutParams bottomLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                edgeHitPx, Gravity.BOTTOM);
+        bottomLp.leftMargin = cornerHitPx;
+        bottomLp.rightMargin = cornerHitPx;
+        addView(bottomHandle, bottomLp);
 
         int[] cornerKinds = {
                 VirtualWindowGeometryPolicy.HANDLE_TOP_LEFT,
@@ -417,7 +430,7 @@ public final class VirtualWindowView extends FrameLayout {
                 Gravity.BOTTOM | Gravity.START, Gravity.BOTTOM | Gravity.END};
         for (int i = 0; i < cornerKinds.length; i++) {
             cornerHandles[i] = createHandle(cornerKinds[i]);
-            addView(cornerHandles[i], new LayoutParams(handleHitPx, handleHitPx,
+            addView(cornerHandles[i], new LayoutParams(cornerHitPx, cornerHitPx,
                     cornerGravities[i]));
         }
 
