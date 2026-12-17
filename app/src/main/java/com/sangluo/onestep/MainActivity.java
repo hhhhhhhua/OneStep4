@@ -97,6 +97,7 @@ import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.data.settings.TopAppListPolicy;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.feature.embedding.EmbeddedAppHost;
+import com.sangluo.onestep.feature.embedding.HostedOrientationRequest;
 import com.sangluo.onestep.feature.audio.AudioOutputController;
 import com.sangluo.onestep.feature.embedding.DismissedAppClosePolicy;
 import com.sangluo.onestep.feature.embedding.DefaultHomeRoutingPolicy;
@@ -733,6 +734,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private final BroadcastReceiver hostedOrientationRequestReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null
+                    || !HostedOrientationRequest.ACTION.equals(intent.getAction())) {
+                return;
+            }
+            int displayId = intent.getIntExtra(
+                    HostedOrientationRequest.EXTRA_DISPLAY_ID, -1);
+            int requestedOrientation = intent.getIntExtra(
+                    HostedOrientationRequest.EXTRA_REQUESTED_ORIENTATION,
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            handleHostedFloatingOrientationRequest(displayId, requestedOrientation);
+        }
+    };
+
     private final BroadcastReceiver launcherIconChangeReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -1040,6 +1057,9 @@ public class MainActivity extends Activity {
     private int focusedFloatingSlot = -1;
     /** Floating-window slot currently stacked above the other floating windows. */
     private int topFloatingSlot = -1;
+    /** Floating-window slot whose hosted app is currently rotated to landscape. */
+    private int hostedFloatingFullscreenSlot = -1;
+    private boolean hostedOrientationReceiverRegistered;
     /** True while floating windows are detached for the ColorOS screen-OCR page. */
     private boolean floatingWindowsLoweredForOcr;
     /** True between requesting OCR and its page closing, before windows are lowered. */
@@ -1347,6 +1367,7 @@ public class MainActivity extends Activity {
             cleanupStaleImageDragFiles();
         }
         registerLauncherIconChangeReceiver();
+        registerHostedOrientationRequestReceiver();
         sideInputShieldController = new SideWindowInputShieldController(
                 this, MAX_WINDOWS, new SideWindowInputShieldController.Callbacks() {
             @Override
@@ -2329,6 +2350,9 @@ public class MainActivity extends Activity {
             super.onStop();
             return;
         }
+        if (hostedFloatingFullscreenSlot >= 0) {
+            exitHostedFloatingFullscreen("OneStep stopped");
+        }
         hostedDisplayRotationController.disable();
         stopAllHostedSensorLandscapeRotations("OneStep stopped");
         hostedDisplayRotationController.clearLatestRotation();
@@ -3012,6 +3036,9 @@ public class MainActivity extends Activity {
             minimizedWindowDock = null;
         }
         minimizedWindowDockControllers.clear();
+        if (hostedFloatingFullscreenSlot >= 0) {
+            exitHostedFloatingFullscreen("OneStep destroyed");
+        }
         for (int i = 0; i < floatingWindowControllers.length; i++) {
             VirtualWindowController controller = floatingWindowControllers[i];
             if (controller != null) {
@@ -3058,6 +3085,7 @@ public class MainActivity extends Activity {
         }
         cancelScheduledHostedDisplayFocus();
         unregisterLauncherIconChangeReceiver();
+        unregisterHostedOrientationRequestReceiver();
         cancelWindowSurfaceAnimation();
         if (hostedDisplayRotationController != null) {
             hostedDisplayRotationController.close();
@@ -9803,6 +9831,116 @@ public class MainActivity extends Activity {
                         configuration.screenHeightDp);
     }
 
+    private void registerHostedOrientationRequestReceiver() {
+        if (hostedOrientationReceiverRegistered) {
+            return;
+        }
+        IntentFilter filter = new IntentFilter(HostedOrientationRequest.ACTION);
+        try {
+            ContextCompat.registerReceiver(this, hostedOrientationRequestReceiver, filter,
+                    ContextCompat.RECEIVER_EXPORTED);
+            hostedOrientationReceiverRegistered = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to register hosted orientation receiver", e);
+        }
+    }
+
+    private void unregisterHostedOrientationRequestReceiver() {
+        if (!hostedOrientationReceiverRegistered) {
+            return;
+        }
+        try {
+            unregisterReceiver(hostedOrientationRequestReceiver);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to unregister hosted orientation receiver", e);
+        }
+        hostedOrientationReceiverRegistered = false;
+    }
+
+    /** Resolves the floating window that hosts the given virtual display. */
+    private int findFloatingSlotForDisplayId(int displayId) {
+        for (int i = 0; i < floatingWindowControllers.length; i++) {
+            int slot = floatingSlotAt(i);
+            if (slot < 0 || slot >= embeddedHosts.length) {
+                continue;
+            }
+            EmbeddedAppHost embeddedHost = embeddedHosts[slot];
+            if (embeddedHost instanceof RootVirtualDisplayHost
+                    && ((RootVirtualDisplayHost) embeddedHost).getDisplayId() == displayId) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Reacts to an orientation request from an app hosted in a floating window: entering
+     * landscape rotates the floating window (and therefore its virtual display) to
+     * landscape; exiting restores the window's previous shape. The host screen is never
+     * rotated.
+     */
+    private void handleHostedFloatingOrientationRequest(int displayId,
+                                                        int requestedOrientation) {
+        if (activityDestroyed || !fullHomeInitialized || displayId <= 0) {
+            return;
+        }
+        int kind = HostedOrientationRequest.classify(requestedOrientation);
+        if (kind == HostedOrientationRequest.KIND_NONE) {
+            return;
+        }
+        int slot = findFloatingSlotForDisplayId(displayId);
+        if (slot < 0) {
+            return;
+        }
+        if (kind == HostedOrientationRequest.KIND_LANDSCAPE) {
+            enterHostedFloatingLandscape(slot, displayId, requestedOrientation);
+        } else if ((kind == HostedOrientationRequest.KIND_PORTRAIT
+                || kind == HostedOrientationRequest.KIND_EXIT_FULLSCREEN)
+                && hostedFloatingFullscreenSlot == slot) {
+            exitHostedFloatingFullscreen("hosted app requested portrait");
+        }
+    }
+
+    private void enterHostedFloatingLandscape(int slot, int displayId,
+                                              int requestedOrientation) {
+        if (slot < FLOATING_SLOT) {
+            return;
+        }
+        int index = slot - FLOATING_SLOT;
+        if (index < 0 || index >= floatingWindowControllers.length) {
+            return;
+        }
+        VirtualWindowController controller = floatingWindowControllers[index];
+        if (controller == null || !controller.isShowing() || controller.isMinimized()) {
+            return;
+        }
+        if (hostedFloatingFullscreenSlot >= 0 && hostedFloatingFullscreenSlot != slot) {
+            exitHostedFloatingFullscreen("another floating window requested landscape");
+        }
+        if (!controller.enterHostedLandscapeFullscreen()) {
+            return;
+        }
+        hostedFloatingFullscreenSlot = slot;
+        Log.i(TAG, "Hosted app requested landscape: display=" + displayId
+                + ", slot=" + slot + ", orientation=" + requestedOrientation);
+    }
+
+    private void exitHostedFloatingFullscreen(String reason) {
+        int slot = hostedFloatingFullscreenSlot;
+        hostedFloatingFullscreenSlot = -1;
+        if (slot >= FLOATING_SLOT) {
+            int index = slot - FLOATING_SLOT;
+            if (index >= 0 && index < floatingWindowControllers.length) {
+                VirtualWindowController controller = floatingWindowControllers[index];
+                if (controller != null) {
+                    controller.exitHostedLandscapeFullscreen();
+                }
+            }
+        }
+        Log.i(TAG, "Exited hosted landscape rotation: slot=" + slot
+                + ", reason=" + reason);
+    }
+
     private void applyOneStepRotationPolicy(Configuration configuration) {
         boolean largeScreen = configuration != null
                 && WindowLayoutModePolicy.isLargeScreen(
@@ -12313,6 +12451,13 @@ public class MainActivity extends Activity {
                             // A restore can start from the dock's own tap: update it after
                             // the touch dispatch instead of detaching it mid-gesture.
                             mainHandler.post(MainActivity.this::refreshMinimizedWindowDock);
+                        }
+
+                        @Override
+                        public void onHostedLandscapeFullscreenEnded() {
+                            if (hostedFloatingFullscreenSlot == slot) {
+                                hostedFloatingFullscreenSlot = -1;
+                            }
                         }
 
                         @Override

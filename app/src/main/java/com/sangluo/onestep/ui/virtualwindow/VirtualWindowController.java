@@ -143,6 +143,13 @@ public final class VirtualWindowController {
 
         /** Title-bar action: move this app into an empty side slot. */
         void onMoveToSideSlot(LauncherApp app);
+
+        /**
+         * A transient app-driven landscape fullscreen ended because the window was closed
+         * or minimised without the hosted app requesting portrait again.
+         */
+        default void onHostedLandscapeFullscreenEnded() {
+        }
     }
 
     public interface ContentFactory {
@@ -189,6 +196,9 @@ public final class VirtualWindowController {
     private int layoutDesignAreaHeight;
     private VirtualWindowState layoutWindowState;
     private Runnable layoutSaveCallback;
+    /** Transient landscape fullscreen requested by the hosted app's own orientation request. */
+    private boolean hostedLandscapeFullscreen;
+    private VirtualWindowState hostedLandscapeRestoreState;
 
     public VirtualWindowController(Host host, ContentFactory contentFactory) {
         this.host = host;
@@ -614,9 +624,10 @@ public final class VirtualWindowController {
      *                is force-stopped instead of just releasing the virtual display.
      */
     public void closeWindow(boolean persist, boolean killApp) {
-        if (persist) {
+        if (persist && !hostedLandscapeFullscreen) {
             saveState();
         }
+        discardHostedLandscapeFullscreen();
         VirtualWindowView view = windowView;
         VirtualWindowContent backend = content;
         LauncherApp closingApp = app;
@@ -658,7 +669,10 @@ public final class VirtualWindowController {
             }
             return false;
         }
-        saveState();
+        if (!hostedLandscapeFullscreen) {
+            saveState();
+        }
+        discardHostedLandscapeFullscreen();
         VirtualWindowView view = windowView;
         VirtualWindowContent backend = content;
         LauncherApp movedApp = app;
@@ -1537,6 +1551,10 @@ public final class VirtualWindowController {
     }
 
     private void saveState() {
+        if (hostedLandscapeFullscreen) {
+            // Keep the transient fullscreen shape out of the persisted window layout.
+            return;
+        }
         if (state == null || TextUtils.isEmpty(packageName)) {
             return;
         }
@@ -1791,6 +1809,10 @@ public final class VirtualWindowController {
         if (state == null || windowView == null || state.minimized) {
             return;
         }
+        if (hostedLandscapeFullscreen) {
+            exitHostedLandscapeFullscreen();
+            host.onHostedLandscapeFullscreenEnded();
+        }
         int areaW = areaWidth();
         int areaH = areaHeight();
         if (areaW > 0 && areaH > 0) {
@@ -1810,6 +1832,78 @@ public final class VirtualWindowController {
         }
         saveState();
         host.onWindowStateChanged();
+    }
+
+    /**
+     * Rotates this floating window to landscape because its hosted app asked for a
+     * landscape orientation (an in-app fullscreen / rotate button). Only the window and
+     * its virtual display change shape; the host screen stays as it is. The window state
+     * before rotating is restored when the app exits fullscreen.
+     */
+    public boolean enterHostedLandscapeFullscreen() {
+        if (state == null || windowView == null || state.minimized) {
+            return false;
+        }
+        if (hostedLandscapeFullscreen) {
+            return true;
+        }
+        hostedLandscapeRestoreState = state.copy();
+        hostedLandscapeFullscreen = true;
+        if (state.landscape) {
+            return true;
+        }
+        if (state.maximized && state.aspectIndex == VirtualWindowState.ASPECT_FREE) {
+            // A free-aspect maximised window fills the whole portrait area; drop the
+            // maximise temporarily so the rotation below turns it into landscape.
+            state.maximized = false;
+            windowView.setMaximized(false);
+        }
+        state.landscape = true;
+        windowView.setAspectLabel(state.aspectLabel());
+        if (!state.maximized) {
+            int areaW = areaWidth();
+            int areaH = areaHeight();
+            if (areaW > 0 && areaH > 0) {
+                VirtualWindowBounds rotated = VirtualWindowGeometryPolicy.rotate(
+                        currentBounds(), areaW, areaH);
+                writeRatios(rotated, areaW, areaH);
+            }
+        }
+        applyBounds();
+        return true;
+    }
+
+    /** Leaves app-driven landscape rotation and restores the previous window shape. */
+    public boolean exitHostedLandscapeFullscreen() {
+        if (!hostedLandscapeFullscreen) {
+            return false;
+        }
+        hostedLandscapeFullscreen = false;
+        VirtualWindowState restore = hostedLandscapeRestoreState;
+        hostedLandscapeRestoreState = null;
+        if (state == null || windowView == null || restore == null) {
+            return true;
+        }
+        state.copyFrom(restore);
+        windowView.setAspectLabel(state.aspectLabel());
+        windowView.setMaximized(state.maximized);
+        applyBounds();
+        host.onWindowStateChanged();
+        return true;
+    }
+
+    public boolean isHostedLandscapeFullscreen() {
+        return hostedLandscapeFullscreen;
+    }
+
+    /** Drops transient fullscreen state when the window closes or is rebuilt. */
+    private void discardHostedLandscapeFullscreen() {
+        if (!hostedLandscapeFullscreen) {
+            return;
+        }
+        hostedLandscapeFullscreen = false;
+        hostedLandscapeRestoreState = null;
+        host.onHostedLandscapeFullscreenEnded();
     }
 
     private void toggleMaximize() {

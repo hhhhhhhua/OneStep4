@@ -88,6 +88,31 @@ public final class VirtualWindowState {
     }
 
     /** Label shown on the title-bar aspect button. */
+    /** Copies every field of {@code other} into this state (restores a snapshot). */
+    public void copyFrom(VirtualWindowState other) {
+        if (other == null) {
+            return;
+        }
+        xRatio = other.xRatio;
+        yRatio = other.yRatio;
+        widthRatio = other.widthRatio;
+        heightRatio = other.heightRatio;
+        aspectIndex = other.aspectIndex;
+        landscape = other.landscape;
+        contentRotation = other.contentRotation;
+        maximized = other.maximized;
+        minimized = other.minimized;
+        densityDpi = other.densityDpi;
+        dockedEdge = other.dockedEdge;
+        dockedYRatio = other.dockedYRatio;
+        dockedXRatio = other.dockedXRatio;
+        restoreXRatio = other.restoreXRatio;
+        restoreYRatio = other.restoreYRatio;
+        restoreWidthRatio = other.restoreWidthRatio;
+        restoreHeightRatio = other.restoreHeightRatio;
+        restoreMaximized = other.restoreMaximized;
+    }
+
     public String aspectLabel() {
         switch (aspectIndex) {
             case ASPECT_16_9:

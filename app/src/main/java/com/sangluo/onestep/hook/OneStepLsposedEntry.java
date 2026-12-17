@@ -88,6 +88,11 @@ public final class OneStepLsposedEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             Log.e(TAG, "SpeechAssistSystemHook failed", t);
         }
+        try {
+            HostedOrientationRequestHook.hook(loadPackageParam.classLoader);
+        } catch (Throwable t) {
+            Log.e(TAG, "HostedOrientationRequestHook failed", t);
+        }
 
     }
 
