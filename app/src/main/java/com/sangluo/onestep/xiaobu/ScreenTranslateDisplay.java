@@ -95,6 +95,7 @@ public final class ScreenTranslateDisplay {
         hookCapture(loader);
         hookMetrics(loader);
         hookFullParams(loader);
+        hookSupportCheck(loader);
         registerRefreshReceiver(app);
     }
 
@@ -414,6 +415,41 @@ public final class ScreenTranslateDisplay {
      * {@code d3.a.c} 内部固定用 {@code Builder(0)} 截默认屏幕。会话存在时改为构造
      * 指向 OneStep 屏幕的截图请求，其余参数(裁剪区、尺寸、旋转)保持原样。
      */
+    /**
+     * 全屏翻译启动前会检查「当前顶层应用是否支持」：黑名单应用
+     * ({@code utils.j.b()}，含 com.android.launcher)、zoom 小窗 ({@code d0.h()})、
+     * 权限框/通话等界面 ({@code ScreenTranslationService.m()}) 都会判定为不支持。
+     * 这些查询固定看默认/聚焦屏幕，OneStep 在 HDMI 或虚拟屏上时读到的是手机桌面的
+     * 顶层应用，于是误报「当前应用暂不支持全屏翻译」。会话已经重定向到 OneStep 屏幕
+     * 时按支持处理。
+     */
+    private static void hookSupportCheck(ClassLoader loader) {
+        hookFalseWhenSession(loader,
+                "com.coloros.translate.screen.utils.d0", "h", "d0.h");
+        hookFalseWhenSession(loader,
+                "com.coloros.translate.utils.j", "b", "j.b");
+        hookFalseWhenSession(loader,
+                "com.coloros.translate.screen.ScreenTranslationService", "m", "m");
+    }
+
+    private static void hookFalseWhenSession(ClassLoader loader, String className,
+                                             String methodName, String label) {
+        try {
+            Class<?> clazz = XposedHelpers.findClass(className, loader);
+            XposedBridge.hookAllMethods(clazz, methodName, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sessionDisplayId > Display.DEFAULT_DISPLAY) {
+                        param.setResult(false);
+                    }
+                }
+            });
+            log("support check hook installed: " + label);
+        } catch (Throwable error) {
+            log("support check hook " + label + " failed: " + error);
+        }
+    }
+
     private static void hookCapture(ClassLoader loader) {
         try {
             Class<?> capture = XposedHelpers.findClass(CAPTURE_CLASS, loader);

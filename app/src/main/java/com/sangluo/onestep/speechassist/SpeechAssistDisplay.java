@@ -673,6 +673,23 @@ public final class SpeechAssistDisplay {
         if (manager == null) {
             return Display.DEFAULT_DISPLAY;
         }
+        try {
+            // 1) OneStep MainActivity 自己发布的实际屏幕 id：外接虚拟屏场景下，其他进程的
+            //    DisplayManager/窗口查询可能把「录制镜像屏」之类误判成宿主屏幕。
+            int published = SpeechAssistSwitch.readHostDisplayId(context);
+            if (published > Display.DEFAULT_DISPLAY) {
+                Display display = manager.getDisplay(published);
+                if (display != null && display.getState() == Display.STATE_ON) {
+                    remember(display);
+                    diag("resolved display via published id=" + published
+                            + " name=" + display.getName());
+                    return published;
+                }
+                diag("published display unavailable id=" + published);
+            }
+        } catch (Throwable error) {
+            diag("published display lookup failed " + error);
+        }
         if (cached > Display.DEFAULT_DISPLAY && now - cachedAt < DISPLAY_CACHE_TTL_MS) {
             Display display = manager.getDisplay(cached);
             if (display != null && (cachedDisplayName.isEmpty()
@@ -714,6 +731,11 @@ public final class SpeechAssistDisplay {
             Display anyWindow = null;
             for (Display display : manager.getDisplays()) {
                 if (display == null || display.getDisplayId() == Display.DEFAULT_DISPLAY) {
+                    continue;
+                }
+                // 关闭中的虚拟屏(例如 StarCore 的镜像录制屏)不是宿主屏幕，它上面的窗口查询
+                // 还可能串到别的显示内容。
+                if (display.getState() != Display.STATE_ON) {
                     continue;
                 }
                 int match = matchOneStepWindow(display.getDisplayId());
