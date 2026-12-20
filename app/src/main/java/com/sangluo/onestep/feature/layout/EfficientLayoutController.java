@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
@@ -22,7 +23,9 @@ import android.view.WindowManager;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.data.settings.EfficientLayoutStore;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
+import com.sangluo.onestep.data.settings.SlotLayoutStore;
 import com.sangluo.onestep.model.LauncherApp;
+import com.sangluo.onestep.ui.virtualwindow.MinimizedWindowDock;
 import com.sangluo.onestep.ui.virtualwindow.VirtualDisplayContent;
 import com.sangluo.onestep.ui.virtualwindow.VirtualWindowController;
 import com.sangluo.onestep.ui.virtualwindow.VirtualWindowState;
@@ -107,8 +110,18 @@ public final class EfficientLayoutController {
         void showToast(String message);
 
         /** Runs a system dialog above the page: the page detaches while it is visible. */
-        void showAppPicker(List<LauncherApp> candidates, int maxCount,
+        void showAppPicker(String title, List<LauncherApp> candidates, int maxCount,
                            AppPickerCallback callback);
+
+        /** Chooses whether a slot should hold an app or a saved 高效布局. */
+        void showSlotSourceDialog(boolean hasLayouts, SlotSourceCallback callback);
+
+        /** Lets the user pick one saved 高效布局 for a slot. */
+        void showEfficientLayoutPicker(List<EfficientLayout> layouts,
+                                       LayoutPickCallback callback);
+
+        /** Asks the user to confirm opening a slot layout over occupied slots. */
+        void showSlotLayoutOpenConfirm(String message, Runnable onConfirm, Runnable onCancel);
 
         void showNoteDialog(String currentNote, NoteCallback callback);
 
@@ -120,11 +133,32 @@ public final class EfficientLayoutController {
         void showDeleteLayoutConfirm(String layoutNote, Runnable onConfirm, Runnable onCancel);
 
         void forceStopPackages(Collection<String> packages, Runnable onFinished);
+
+        /** The user pressed 打开 on a slot-layout row. */
+        void onOpenSlotLayout(String layoutId);
+
+        /** A slot layout was saved from the editor. */
+        void onSlotLayoutSaved(SlotLayout layout);
+
+        /** Describes apps currently occupying slots (empty when none), for the open prompt. */
+        String describeSlotOccupants();
     }
 
     public interface AppPickerCallback {
         /** The apps the user selected, in selection order. */
         void onPicked(List<LauncherApp> apps);
+    }
+
+    public interface SlotSourceCallback {
+        void onApp();
+
+        void onLayout();
+
+        void onCancel();
+    }
+
+    public interface LayoutPickCallback {
+        void onPicked(EfficientLayout layout);
     }
 
     public interface NoteCallback {
@@ -138,6 +172,7 @@ public final class EfficientLayoutController {
 
     private final Host host;
     private final EfficientLayoutStore store;
+    private final SlotLayoutStore slotLayoutStore;
     private final Handler handler = new Handler();
 
     private EfficientLayoutOverlayView page;
@@ -154,6 +189,16 @@ public final class EfficientLayoutController {
     private RectF editorCanvas = new RectF();
     private boolean editorSuspended;
 
+    private boolean slotHomeMode;
+    private List<SlotLayout> slotLayouts = new ArrayList<>();
+    private SlotLayout editingSlotLayout;
+    private final Map<String, Drawable> slotLayoutIcons = new HashMap<>();
+    private final List<SlotFloatingEntry> slotFloatingEntries = new ArrayList<>();
+    private final Set<String> slotFloatingOpenedPackages = new LinkedHashSet<>();
+    private MinimizedWindowDock slotFloatingDock;
+    private final List<VirtualWindowController> slotFloatingDockControllers =
+            new ArrayList<>();
+
     private final List<EditorWindow> editorWindows = new ArrayList<>();
     /** Live editor windows in current bottom-to-top stacking order. */
     private final List<EditorWindow> editorWindowOrder = new ArrayList<>();
@@ -167,10 +212,20 @@ public final class EfficientLayoutController {
         LayoutWindowHost windowHost;
     }
 
+    private static final class SlotFloatingEntry {
+        SlotLayout.FloatingWindow window;
+        LauncherApp app;
+        VirtualWindowController controller;
+        SlotFloatHost host;
+        boolean ignoreClose;
+    }
+
     public EfficientLayoutController(Host host) {
         this.host = host;
         this.store = new EfficientLayoutStore(host.context());
+        this.slotLayoutStore = new SlotLayoutStore(host.context());
         this.layouts = store.loadLayouts();
+        this.slotLayouts = slotLayoutStore.loadLayouts();
         thumbnailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         thumbnailPaint.setFilterBitmap(true);
     }
@@ -181,12 +236,19 @@ public final class EfficientLayoutController {
 
     public boolean isEditing() {
         return pageAttached && page != null
-                && page.mode() == EfficientLayoutOverlayView.Mode.EDITOR;
+                && (page.mode() == EfficientLayoutOverlayView.Mode.EDITOR
+                || page.mode() == EfficientLayoutOverlayView.Mode.SLOT_EDITOR);
     }
 
     public boolean isHomeShowing() {
         return pageAttached && page != null
-                && page.mode() == EfficientLayoutOverlayView.Mode.HOME;
+                && (page.mode() == EfficientLayoutOverlayView.Mode.HOME
+                || page.mode() == EfficientLayoutOverlayView.Mode.SLOT_HOME);
+    }
+
+    public boolean isSlotEditing() {
+        return pageAttached && page != null && editingSlotLayout != null
+                && page.mode() == EfficientLayoutOverlayView.Mode.SLOT_EDITOR;
     }
 
     public EfficientLayout editingLayout() {
@@ -207,19 +269,25 @@ public final class EfficientLayoutController {
             background = oneStepBackdrop;
         }
         leaveEditor(false);
+        leaveSlotEditor(false);
+        slotHomeMode = false;
         layouts = store.loadLayouts();
+        slotLayouts = slotLayoutStore.loadLayouts();
         editingLayout = null;
+        editingSlotLayout = null;
         focusedEditorInstance = "";
         ensurePageAttached();
         recycleHomeThumbnails();
-        page.setHome(buildHomeRows());
+        page.setHome(buildHomeRows(), false);
         Log.i(TAG, "Layout home shown, layouts=" + layouts.size());
     }
 
     public void dismissPage() {
         final Set<String> killPackages = new HashSet<>(openedPackages);
-        boolean wasEditing = editingLayout != null;
+        killPackages.addAll(slotFloatingOpenedPackages);
+        boolean wasEditing = editingLayout != null || editingSlotLayout != null;
         leaveEditor(false);
+        leaveSlotEditor(false);
         detachPage();
         recycleHomeThumbnails();
         host.onPageDismissed();
@@ -240,6 +308,10 @@ public final class EfficientLayoutController {
             return false;
         }
         if (page != null && page.dismissChooser()) {
+            return true;
+        }
+        if (isSlotEditing()) {
+            closeSlotEditor();
             return true;
         }
         if (isEditing()) {
@@ -616,7 +688,7 @@ public final class EfficientLayoutController {
         }
         int remaining = Math.max(1, MAX_EDITOR_APPS - editingLayout.apps.size());
         suspendPageForDialog();
-        host.showAppPicker(host.pickerApps(), remaining, apps -> {
+        host.showAppPicker("添加应用到布局（可多选）", host.pickerApps(), remaining, apps -> {
             resumePageAfterDialog();
             if (apps != null) {
                 int slot = preferredSlot;
@@ -938,6 +1010,14 @@ public final class EfficientLayoutController {
                 window.controller.hideForHostedPage();
             }
         }
+        for (SlotFloatingEntry entry : slotFloatingEntries) {
+            if (entry.controller != null) {
+                entry.controller.hideForHostedPage();
+            }
+        }
+        if (slotFloatingDock != null) {
+            slotFloatingDock.suspend();
+        }
         detachPage();
     }
 
@@ -946,11 +1026,25 @@ public final class EfficientLayoutController {
             return;
         }
         editorSuspended = false;
-        if (editingLayout == null) {
+        if (editingLayout == null && editingSlotLayout == null) {
             ensurePageAttached();
             if (page != null) {
                 recycleHomeThumbnails();
-                page.setHome(buildHomeRows());
+                page.setHome(slotHomeMode ? buildSlotHomeRows() : buildHomeRows(),
+                        slotHomeMode);
+            }
+            return;
+        }
+        if (editingSlotLayout != null) {
+            ensurePageAttached();
+            renderSlotEditor(false);
+            for (SlotFloatingEntry entry : slotFloatingEntries) {
+                if (entry.controller != null) {
+                    entry.controller.showAfterHostedPage();
+                }
+            }
+            if (slotFloatingDock != null) {
+                slotFloatingDock.resume();
             }
             return;
         }
@@ -979,7 +1073,7 @@ public final class EfficientLayoutController {
         host.forceStopPackages(killPackages, () -> handler.post(() -> {
             layouts = store.loadLayouts();
             ensurePageAttached();
-            page.setHome(buildHomeRows());
+            page.setHome(buildHomeRows(), false);
             host.onLayoutSaved(saved);
             Log.i(TAG, "Layout saved: " + saved.id + " killed=" + killPackages.size());
         }));
@@ -996,7 +1090,7 @@ public final class EfficientLayoutController {
             layouts = store.loadLayouts();
             ensurePageAttached();
             if (page != null) {
-                page.setHome(buildHomeRows());
+                page.setHome(buildHomeRows(), false);
             }
         }));
     }
@@ -1013,6 +1107,12 @@ public final class EfficientLayoutController {
         if (!keepPage) {
             editorCanvas.setEmpty();
         }
+    }
+
+    /** Releases the slot-layout editor's floating windows without touching processes. */
+    private void leaveSlotEditor(boolean keepPage) {
+        releaseSlotFloatingWindows();
+        editingSlotLayout = null;
     }
 
     // -------------------------------------------------------------- page
@@ -1093,6 +1193,15 @@ public final class EfficientLayoutController {
                 entry.controller.bringToFront();
             }
         }
+        for (SlotFloatingEntry entry : new ArrayList<>(slotFloatingEntries)) {
+            if (entry != null && slotFloatingEntries.contains(entry)
+                    && entry.controller != null) {
+                entry.controller.bringToFront();
+            }
+        }
+        if (slotFloatingDock != null && slotFloatingDock.isAttached()) {
+            slotFloatingDock.raise();
+        }
     }
 
     public void hideForHostedPage() {
@@ -1104,10 +1213,18 @@ public final class EfficientLayoutController {
                 window.controller.hideForHostedPage();
             }
         }
+        for (SlotFloatingEntry entry : slotFloatingEntries) {
+            if (entry.controller != null) {
+                entry.controller.hideForHostedPage();
+            }
+        }
+        if (slotFloatingDock != null) {
+            slotFloatingDock.suspend();
+        }
     }
 
     public void showAfterHostedPage() {
-        if (editingLayout != null) {
+        if (editingLayout != null || editingSlotLayout != null) {
             return;
         }
         if (!pageAttached && page != null) {
@@ -1142,6 +1259,7 @@ public final class EfficientLayoutController {
     // ------------------------------------------------------------ home data
 
     private List<EfficientLayoutOverlayView.HomeRow> homeRows = new ArrayList<>();
+    private List<EfficientLayoutOverlayView.HomeRow> slotHomeRows = new ArrayList<>();
 
     private List<EfficientLayoutOverlayView.HomeRow> buildHomeRows() {
         List<EfficientLayoutOverlayView.HomeRow> rows = new ArrayList<>();
@@ -1157,6 +1275,20 @@ public final class EfficientLayoutController {
         return rows;
     }
 
+    private List<EfficientLayoutOverlayView.HomeRow> buildSlotHomeRows() {
+        List<EfficientLayoutOverlayView.HomeRow> rows = new ArrayList<>();
+        for (SlotLayout layout : slotLayouts) {
+            rows.add(new EfficientLayoutOverlayView.HomeRow(
+                    layout.id,
+                    layout.displayNote(),
+                    "",
+                    renderSlotLayoutThumbnail(layout),
+                    layout.contentCount() + layout.floatingWindowCount()));
+        }
+        slotHomeRows = rows;
+        return rows;
+    }
+
     private void recycleHomeThumbnails() {
         for (EfficientLayoutOverlayView.HomeRow row : homeRows) {
             if (row != null && row.thumbnail != null && !row.thumbnail.isRecycled()) {
@@ -1164,6 +1296,110 @@ public final class EfficientLayoutController {
             }
         }
         homeRows.clear();
+        for (EfficientLayoutOverlayView.HomeRow row : slotHomeRows) {
+            if (row != null && row.thumbnail != null && !row.thumbnail.isRecycled()) {
+                row.thumbnail.recycle();
+            }
+        }
+        slotHomeRows.clear();
+    }
+
+    /** Small preview of a slot layout: side slots on the left, the main slot on the right. */
+    private Bitmap renderSlotLayoutThumbnail(SlotLayout layout) {
+        Bitmap bitmap = Bitmap.createBitmap(HOME_THUMB_WIDTH, HOME_THUMB_HEIGHT,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(0xff05070a);
+        thumbnailPaint.setColor(0xff0b0f14);
+        canvas.drawRect(4, 4, HOME_THUMB_WIDTH - 4, HOME_THUMB_HEIGHT - 4,
+                thumbnailPaint);
+        float mainLeft = HOME_THUMB_WIDTH * 0.66f;
+        float mainW = HOME_THUMB_WIDTH - mainLeft - 10;
+        float mainH = HOME_THUMB_HEIGHT - 16;
+        if (mainH > mainW * 16f / 9f) {
+            mainH = mainW * 16f / 9f;
+        }
+        float mainTop = 8 + (HOME_THUMB_HEIGHT - 16 - mainH) / 2f;
+        thumbnailPaint.setColor(0xff23303c);
+        canvas.drawRect(mainLeft, mainTop, mainLeft + mainW, mainTop + mainH,
+                thumbnailPaint);
+        drawSlotThumbIcon(canvas, layout.mainSlot, mainLeft, mainTop, mainW, mainH);
+        int sideCount = Math.min(6, layout.sideSlotCount());
+        float pad = 6;
+        float gap = 3;
+        float tileW = (mainLeft - pad - gap - 4) / 2f;
+        float tileH = Math.min(28, (HOME_THUMB_HEIGHT - pad * 2 - gap * 2) / 3f);
+        for (int index = 0; index < sideCount; index++) {
+            int row = index / 2;
+            int col = index % 2;
+            float left = pad + col * (tileW + gap);
+            float top = pad + row * (tileH + gap);
+            thumbnailPaint.setColor(0xff1b2630);
+            canvas.drawRect(left, top, left + tileW, top + tileH, thumbnailPaint);
+            drawSlotThumbIcon(canvas, layout.contentAt(index), left, top, tileW, tileH);
+        }
+        return bitmap;
+    }
+
+    private void drawSlotThumbIcon(Canvas canvas, SlotLayout.SlotContent content,
+                                   float left, float top, float width, float height) {
+        if (content == null || !content.isValid() || width <= 1 || height <= 1) {
+            return;
+        }
+        Drawable icon = slotContentIcon(content);
+        if (icon == null) {
+            return;
+        }
+        int iconSize = Math.max(3, Math.round(Math.min(width, height) * 0.62f));
+        int iconLeft = Math.round(left + (width - iconSize) / 2f);
+        int iconTop = Math.round(top + (height - iconSize) / 2f);
+        icon.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
+        icon.draw(canvas);
+    }
+
+    private Drawable slotContentIcon(SlotLayout.SlotContent content) {
+        if (content == null || !content.isValid()) {
+            return null;
+        }
+        if (content.isLayout()) {
+            return layoutThumbDrawable(content.layoutId);
+        }
+        LauncherApp app = resolveSlotContentApp(content);
+        return app == null ? null : app.icon;
+    }
+
+    private LauncherApp resolveSlotContentApp(SlotLayout.SlotContent content) {
+        if (content == null || !content.isApp()) {
+            return null;
+        }
+        EfficientLayout.AppWindow temp = new EfficientLayout.AppWindow();
+        temp.instanceKey = content.instanceKey;
+        temp.componentKey = content.componentKey;
+        temp.packageName = content.packageName;
+        temp.label = content.label;
+        temp.userId = content.userId;
+        return host.resolveApp(temp);
+    }
+
+    private Drawable layoutThumbDrawable(String layoutId) {
+        if (TextUtils.isEmpty(layoutId)) {
+            return null;
+        }
+        Drawable cached = slotLayoutIcons.get(layoutId);
+        if (cached != null) {
+            return cached;
+        }
+        EfficientLayout layout = store.loadLayout(layoutId);
+        if (layout == null) {
+            return null;
+        }
+        Bitmap bitmap = renderThumbnail(layout);
+        if (bitmap == null) {
+            return null;
+        }
+        Drawable drawable = new BitmapDrawable(host.context().getResources(), bitmap);
+        slotLayoutIcons.put(layoutId, drawable);
+        return drawable;
     }
 
     private Bitmap renderThumbnail(EfficientLayout layout) {
@@ -1204,6 +1440,767 @@ public final class EfficientLayoutController {
             }
         }
         return bitmap;
+    }
+
+    // ----------------------------------------------------------- slot layout
+
+    /** Switches the home page to the 高效布局 tab. */
+    public void showEfficientHomeTab() {
+        if (!pageAttached) {
+            return;
+        }
+        leaveEditor(false);
+        leaveSlotEditor(false);
+        slotHomeMode = false;
+        layouts = store.loadLayouts();
+        editingLayout = null;
+        editingSlotLayout = null;
+        ensurePageAttached();
+        recycleHomeThumbnails();
+        page.setHome(buildHomeRows(), false);
+    }
+
+    /** Switches the home page to the slot布局 tab on the right of 高效布局. */
+    public void showSlotHomeTab() {
+        if (!pageAttached) {
+            return;
+        }
+        leaveEditor(false);
+        leaveSlotEditor(false);
+        slotHomeMode = true;
+        slotLayouts = slotLayoutStore.loadLayouts();
+        editingLayout = null;
+        editingSlotLayout = null;
+        ensurePageAttached();
+        recycleHomeThumbnails();
+        page.setHome(buildSlotHomeRows(), true);
+    }
+
+    /** Opens the slot-layout editor directly; no resolution dialog is involved. */
+    public void openSlotEditor(String layoutId, Bitmap oneStepBackdrop) {
+        leaveEditor(false);
+        leaveSlotEditor(false);
+        SlotLayout layout;
+        if (TextUtils.isEmpty(layoutId)) {
+            slotLayouts = slotLayoutStore.loadLayouts();
+            layout = SlotLayout.create();
+            layout.note = "slot布局 " + (slotLayouts.size() + 1);
+        } else {
+            layout = slotLayoutStore.loadLayout(layoutId);
+            if (layout == null) {
+                host.showToast("布局不存在");
+                return;
+            }
+            layout.ensureSideSlotCount(Math.max(1, layout.sideSlotCount()));
+        }
+        editingSlotLayout = layout;
+        editorBackground = oneStepBackdrop != null ? oneStepBackdrop : background;
+        ensurePageAttached();
+        renderSlotEditor(true);
+        Log.i(TAG, "Slot layout editor opened: id=" + layout.id
+                + " sides=" + layout.sideSlotCount()
+                + " contents=" + layout.contentCount()
+                + " floats=" + layout.floatingWindowCount());
+    }
+
+    private String slotEditorTitle() {
+        if (editingSlotLayout == null) {
+            return "新建slot布局";
+        }
+        boolean saved = !TextUtils.isEmpty(editingSlotLayout.id)
+                && slotLayoutStore.loadLayout(editingSlotLayout.id) != null;
+        return saved ? "编辑slot布局" : "新建slot布局";
+    }
+
+    private void renderSlotEditor(boolean rebuildWindows) {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        ensurePageAttached();
+        if (page == null) {
+            return;
+        }
+        if (rebuildWindows) {
+            releaseSlotFloatingWindows();
+            for (SlotLayout.FloatingWindow window
+                    : new ArrayList<>(editingSlotLayout.floatingWindows)) {
+                openSlotFloatingWindow(window);
+            }
+        }
+        page.setSlotEditor(slotEditorTitle(), editingSlotLayout, editorBackground,
+                buildSlotTiles(), buildSlotMainTile());
+        for (SlotFloatingEntry entry : slotFloatingEntries) {
+            if (entry != null && entry.controller != null) {
+                entry.controller.bringToFront();
+            }
+        }
+        host.onLayoutLayersChanged();
+    }
+
+    private List<EfficientLayoutOverlayView.SlotTile> buildSlotTiles() {
+        List<EfficientLayoutOverlayView.SlotTile> tiles = new ArrayList<>();
+        if (editingSlotLayout == null) {
+            return tiles;
+        }
+        for (int index = 0; index < editingSlotLayout.sideSlotCount(); index++) {
+            tiles.add(buildSlotTile("side:" + index,
+                    editingSlotLayout.contentAt(index)));
+        }
+        return tiles;
+    }
+
+    private EfficientLayoutOverlayView.SlotTile buildSlotMainTile() {
+        return buildSlotTile("main",
+                editingSlotLayout == null ? null : editingSlotLayout.mainSlot);
+    }
+
+    private EfficientLayoutOverlayView.SlotTile buildSlotTile(String key,
+                                                              SlotLayout.SlotContent content) {
+        if (content == null || !content.isValid()) {
+            return new EfficientLayoutOverlayView.SlotTile(key, "", "", null, true);
+        }
+        if (content.isLayout()) {
+            EfficientLayout layout = store.loadLayout(content.layoutId);
+            String label = layout != null ? layout.displayNote()
+                    : (!TextUtils.isEmpty(content.label) ? content.label : "布局已删除");
+            return new EfficientLayoutOverlayView.SlotTile(key, label, "高效布局",
+                    layout == null ? null : layoutThumbDrawable(content.layoutId), false);
+        }
+        LauncherApp app = resolveSlotContentApp(content);
+        String label = !TextUtils.isEmpty(content.label) ? content.label
+                : app != null && !TextUtils.isEmpty(app.label) ? app.label
+                : content.packageName;
+        return new EfficientLayoutOverlayView.SlotTile(key, label, "",
+                app == null ? null : app.icon, false);
+    }
+
+    /** Slot tile tapped: choose an app or a saved 高效布局 for that slot. */
+    public void pickSlotContent(String key) {
+        if (editingSlotLayout == null || editingSlotLayout.contentAt(key) == null) {
+            return;
+        }
+        boolean hasLayouts = !store.loadLayouts().isEmpty();
+        suspendPageForDialog();
+        host.showSlotSourceDialog(hasLayouts, new SlotSourceCallback() {
+            @Override
+            public void onApp() {
+                host.showAppPicker("选择应用", host.pickerApps(), 1, apps -> {
+                    if (editingSlotLayout != null && apps != null && !apps.isEmpty()) {
+                        assignSlotApp(key, apps.get(0));
+                    }
+                    resumePageAfterDialog();
+                });
+            }
+
+            @Override
+            public void onLayout() {
+                List<EfficientLayout> available = store.loadLayouts();
+                host.showEfficientLayoutPicker(available, layout -> {
+                    if (editingSlotLayout != null && layout != null) {
+                        assignSlotLayout(key, layout);
+                    }
+                    resumePageAfterDialog();
+                });
+            }
+
+            @Override
+            public void onCancel() {
+                resumePageAfterDialog();
+            }
+        });
+    }
+
+    public void assignSlotApp(String key, LauncherApp app) {
+        if (editingSlotLayout == null || app == null) {
+            return;
+        }
+        SlotLayout.SlotContent target = editingSlotLayout.contentAt(key);
+        if (target == null) {
+            return;
+        }
+        setSlotAppContent(target, app);
+        renderSlotEditor(false);
+    }
+
+    private static void setSlotAppContent(SlotLayout.SlotContent target,
+                                          LauncherApp app) {
+        resetSlotContent(target);
+        target.kind = SlotLayout.KIND_APP;
+        target.instanceKey = app.instanceKey();
+        target.componentKey = app.componentName == null ? ""
+                : app.componentName.flattenToString();
+        target.packageName = app.packageName == null ? "" : app.packageName;
+        target.label = app.label == null ? target.packageName : app.label;
+        target.userId = app.userId();
+    }
+
+    public void assignSlotLayout(String key, EfficientLayout layout) {
+        if (editingSlotLayout == null || layout == null) {
+            return;
+        }
+        SlotLayout.SlotContent target = editingSlotLayout.contentAt(key);
+        if (target == null) {
+            return;
+        }
+        resetSlotContent(target);
+        target.kind = SlotLayout.KIND_LAYOUT;
+        target.layoutId = layout.id;
+        target.label = layout.displayNote();
+        renderSlotEditor(false);
+    }
+
+    public void clearSlotContent(String key) {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        SlotLayout.SlotContent target = editingSlotLayout.contentAt(key);
+        if (target == null) {
+            return;
+        }
+        resetSlotContent(target);
+        renderSlotEditor(false);
+    }
+
+    private static void resetSlotContent(SlotLayout.SlotContent content) {
+        content.kind = SlotLayout.KIND_EMPTY;
+        content.instanceKey = "";
+        content.componentKey = "";
+        content.packageName = "";
+        content.label = "";
+        content.userId = 0;
+        content.layoutId = "";
+    }
+
+    private static void copySlotContent(SlotLayout.SlotContent target,
+                                        SlotLayout.SlotContent source) {
+        target.kind = source.kind;
+        target.instanceKey = source.instanceKey;
+        target.componentKey = source.componentKey;
+        target.packageName = source.packageName;
+        target.label = source.label;
+        target.userId = source.userId;
+        target.layoutId = source.layoutId;
+    }
+
+    public void swapSlotContents(String firstKey, String secondKey) {
+        if (editingSlotLayout == null || TextUtils.isEmpty(firstKey)
+                || TextUtils.isEmpty(secondKey) || firstKey.equals(secondKey)) {
+            return;
+        }
+        SlotLayout.SlotContent first = editingSlotLayout.contentAt(firstKey);
+        SlotLayout.SlotContent second = editingSlotLayout.contentAt(secondKey);
+        if (first == null || second == null) {
+            return;
+        }
+        SlotLayout.SlotContent temp = first.copy();
+        copySlotContent(first, second);
+        copySlotContent(second, temp);
+        renderSlotEditor(false);
+        Log.i(TAG, "Slot layout contents swapped: " + firstKey + " <-> " + secondKey);
+    }
+
+    public void addSlotLayoutSideSlot() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        if (editingSlotLayout.sideSlotCount() >= SlotLayout.MAX_SIDE_SLOTS) {
+            host.showToast("最多添加 " + SlotLayout.MAX_SIDE_SLOTS + " 个侧边slot");
+            return;
+        }
+        editingSlotLayout.sideSlots.add(new SlotLayout.SlotContent());
+        renderSlotEditor(false);
+    }
+
+    public void editSlotNote() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        suspendPageForDialog();
+        host.showNoteDialog(editingSlotLayout.note, note -> {
+            resumePageAfterDialog();
+            if (editingSlotLayout != null) {
+                editingSlotLayout.note = note == null ? "" : note.trim();
+                renderSlotEditor(false);
+            }
+        });
+    }
+
+    public void saveSlotEditor() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        captureSlotFloatingStates();
+        editingSlotLayout.updatedAt = System.currentTimeMillis();
+        slotLayoutStore.saveLayout(editingSlotLayout);
+        final SlotLayout saved = editingSlotLayout.copy();
+        final Set<String> killPackages = new HashSet<>(slotFloatingOpenedPackages);
+        leaveSlotEditor(false);
+        host.forceStopPackages(killPackages, () -> handler.post(() -> {
+            slotLayouts = slotLayoutStore.loadLayouts();
+            ensurePageAttached();
+            if (page != null) {
+                page.setHome(buildSlotHomeRows(), true);
+            }
+            host.onSlotLayoutSaved(saved);
+            Log.i(TAG, "Slot layout saved: " + saved.id + " killed=" + killPackages.size());
+        }));
+    }
+
+    /** Discards unsaved slot-layout edits and ends its floating-window apps. */
+    public void closeSlotEditor() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        final Set<String> killPackages = new HashSet<>(slotFloatingOpenedPackages);
+        leaveSlotEditor(false);
+        host.forceStopPackages(killPackages, () -> handler.post(() -> {
+            slotLayouts = slotLayoutStore.loadLayouts();
+            ensurePageAttached();
+            if (page != null) {
+                page.setHome(buildSlotHomeRows(), true);
+            }
+        }));
+    }
+
+    public void requestDeleteSlotLayout(String layoutId) {
+        if (TextUtils.isEmpty(layoutId) || editingSlotLayout != null) {
+            return;
+        }
+        SlotLayout target = null;
+        for (SlotLayout layout : slotLayouts) {
+            if (layout != null && layoutId.equals(layout.id)) {
+                target = layout;
+                break;
+            }
+        }
+        if (target == null) {
+            return;
+        }
+        final String id = target.id;
+        final String label = target.displayNote();
+        suspendPageForDialog();
+        host.showDeleteLayoutConfirm(label, () -> {
+            deleteSlotLayout(id);
+            resumePageAfterDialog();
+        }, this::resumePageAfterDialog);
+    }
+
+    private void deleteSlotLayout(String layoutId) {
+        slotLayoutStore.delete(layoutId);
+        slotLayouts = slotLayoutStore.loadLayouts();
+        recycleHomeThumbnails();
+        if (pageAttached && page != null) {
+            page.setHome(buildSlotHomeRows(), true);
+        }
+        Log.i(TAG, "Slot layout deleted: id=" + layoutId
+                + " remaining=" + slotLayouts.size());
+    }
+
+    private void reorderSlotLayouts(List<String> orderedIds) {
+        if (orderedIds == null || orderedIds.isEmpty()) {
+            return;
+        }
+        Map<String, SlotLayout> byId = new HashMap<>();
+        for (SlotLayout layout : slotLayouts) {
+            byId.put(layout.id, layout);
+        }
+        List<SlotLayout> reordered = new ArrayList<>();
+        for (String id : orderedIds) {
+            SlotLayout layout = byId.remove(id);
+            if (layout != null) {
+                reordered.add(layout);
+            }
+        }
+        reordered.addAll(byId.values());
+        slotLayouts = reordered;
+        slotLayoutStore.saveLayouts(slotLayouts);
+    }
+
+    /** Opens a saved slot layout after prompting when apps already occupy slots. */
+    public void requestOpenSlotLayout(String layoutId) {
+        if (TextUtils.isEmpty(layoutId)) {
+            return;
+        }
+        String occupants = host.describeSlotOccupants();
+        if (TextUtils.isEmpty(occupants)) {
+            host.onOpenSlotLayout(layoutId);
+            return;
+        }
+        suspendPageForDialog();
+        host.showSlotLayoutOpenConfirm(occupants, () -> {
+            resumePageAfterDialog();
+            host.onOpenSlotLayout(layoutId);
+        }, this::resumePageAfterDialog);
+    }
+
+    // ------------------------------------------------ slot layout floats
+
+    public void addSlotFloatingWindow() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        suspendPageForDialog();
+        host.showAppPicker("选择浮窗应用", host.pickerApps(), 1, apps -> {
+            resumePageAfterDialog();
+            if (editingSlotLayout == null || apps == null || apps.isEmpty()) {
+                return;
+            }
+            addSlotFloatingWindow(apps.get(0));
+        });
+    }
+
+    private void addSlotFloatingWindow(LauncherApp app) {
+        if (editingSlotLayout == null || app == null) {
+            return;
+        }
+        int existing = editingSlotLayout.indexOfFloatingWindow(
+                app.instanceKey(), app.packageName);
+        if (existing >= 0) {
+            SlotLayout.FloatingWindow window = editingSlotLayout.floatingWindows.get(existing);
+            for (SlotFloatingEntry entry : slotFloatingEntries) {
+                if (entry.window == window && entry.controller != null) {
+                    entry.controller.activate();
+                    return;
+                }
+            }
+            openSlotFloatingWindow(window);
+            return;
+        }
+        SlotLayout.FloatingWindow window = new SlotLayout.FloatingWindow();
+        window.instanceKey = app.instanceKey();
+        window.componentKey = app.componentName == null ? ""
+                : app.componentName.flattenToString();
+        window.packageName = app.packageName == null ? "" : app.packageName;
+        window.label = app.label == null ? window.packageName : app.label;
+        window.userId = app.userId();
+        window.state = null;
+        editingSlotLayout.floatingWindows.add(window);
+        openSlotFloatingWindow(window);
+        renderSlotEditor(false);
+    }
+
+    private LauncherApp resolveSlotFloatingApp(SlotLayout.FloatingWindow window) {
+        if (window == null) {
+            return null;
+        }
+        EfficientLayout.AppWindow temp = new EfficientLayout.AppWindow();
+        temp.instanceKey = window.instanceKey;
+        temp.componentKey = window.componentKey;
+        temp.packageName = window.packageName;
+        temp.label = window.label;
+        temp.userId = window.userId;
+        return host.resolveApp(temp);
+    }
+
+    private void openSlotFloatingWindow(final SlotLayout.FloatingWindow window) {
+        if (window == null || !window.isValid() || editingSlotLayout == null) {
+            return;
+        }
+        for (SlotFloatingEntry existing : slotFloatingEntries) {
+            if (existing.window == window) {
+                return;
+            }
+        }
+        LauncherApp app = resolveSlotFloatingApp(window);
+        if (app == null) {
+            host.showToast("应用未安装：" + window.packageName);
+            return;
+        }
+        final SlotFloatHost windowHost = new SlotFloatHost();
+        VirtualWindowController controller = new VirtualWindowController(windowHost,
+                (context, target, restartApp) -> {
+                    LayoutContentFactory contentFactory = factory;
+                    if (contentFactory == null) {
+                        return null;
+                    }
+                    return contentFactory.create(context, target);
+                });
+        windowHost.controller = controller;
+        SlotFloatingEntry entry = new SlotFloatingEntry();
+        entry.window = window;
+        entry.app = app;
+        entry.controller = controller;
+        entry.host = windowHost;
+        windowHost.entry = entry;
+        slotFloatingEntries.add(entry);
+        boolean shown = controller.showApp(app, true);
+        if (!shown) {
+            windowHost.ignoreClose = true;
+            slotFloatingEntries.remove(entry);
+            if (editingSlotLayout != null) {
+                editingSlotLayout.floatingWindows.remove(window);
+            }
+            refreshSlotFloatingDock();
+            return;
+        }
+        slotFloatingOpenedPackages.add(app.packageName);
+        controller.bringToFront();
+        host.onLayoutLayersChanged();
+        Log.i(TAG, "Slot layout floating window opened: " + app.packageName);
+    }
+
+    private void captureSlotFloatingStates() {
+        for (SlotFloatingEntry entry : slotFloatingEntries) {
+            if (entry == null || entry.window == null || entry.controller == null) {
+                continue;
+            }
+            VirtualWindowState state = entry.controller.currentState();
+            if (state != null) {
+                entry.window.state = state.copy();
+            }
+        }
+    }
+
+    private Set<String> releaseSlotFloatingWindows() {
+        Set<String> packages = new HashSet<>(slotFloatingOpenedPackages);
+        List<SlotFloatingEntry> closing = new ArrayList<>(slotFloatingEntries);
+        slotFloatingEntries.clear();
+        for (SlotFloatingEntry entry : closing) {
+            entry.ignoreClose = true;
+            if (entry.controller != null) {
+                entry.controller.setLayoutSaveCallback(null);
+                entry.controller.closeWindow(false);
+            }
+        }
+        slotFloatingOpenedPackages.clear();
+        if (slotFloatingDock != null) {
+            slotFloatingDock.release();
+            slotFloatingDock = null;
+        }
+        slotFloatingDockControllers.clear();
+        return packages;
+    }
+
+    private void onSlotFloatingWindowClosed(SlotFloatingEntry entry) {
+        if (entry == null || !slotFloatingEntries.remove(entry)) {
+            return;
+        }
+        if (entry.window != null && editingSlotLayout != null) {
+            editingSlotLayout.floatingWindows.remove(entry.window);
+        }
+        if (entry.app != null) {
+            slotFloatingOpenedPackages.remove(entry.app.packageName);
+        }
+        if (entry.controller != null) {
+            entry.controller.setLayoutSaveCallback(null);
+        }
+        refreshSlotFloatingDock();
+        if (pageAttached && editingSlotLayout != null) {
+            renderSlotEditor(false);
+        }
+    }
+
+    private void refreshSlotFloatingDock() {
+        if (editingSlotLayout == null) {
+            if (slotFloatingDock != null) {
+                slotFloatingDock.release();
+                slotFloatingDock = null;
+            }
+            slotFloatingDockControllers.clear();
+            return;
+        }
+        List<MinimizedWindowDock.Item> items = new ArrayList<>();
+        slotFloatingDockControllers.clear();
+        for (SlotFloatingEntry entry : slotFloatingEntries) {
+            if (entry == null || entry.controller == null
+                    || !entry.controller.isMinimized()) {
+                continue;
+            }
+            LauncherApp app = entry.app != null ? entry.app : entry.controller.currentApp();
+            if (app == null) {
+                continue;
+            }
+            items.add(new MinimizedWindowDock.Item(app.packageName, app.icon));
+            slotFloatingDockControllers.add(entry.controller);
+        }
+        if (items.isEmpty()) {
+            if (slotFloatingDock != null) {
+                slotFloatingDock.setItems(Collections.<MinimizedWindowDock.Item>emptyList());
+            }
+            return;
+        }
+        if (slotFloatingDock == null) {
+            slotFloatingDock = new MinimizedWindowDock(new MinimizedWindowDock.Host() {
+                @Override
+                public Context context() {
+                    return host.context();
+                }
+
+                @Override
+                public WindowManager windowManager() {
+                    return host.windowManager();
+                }
+
+                @Override
+                public IBinder windowToken() {
+                    return host.windowToken();
+                }
+
+                @Override
+                public int areaWidth() {
+                    return host.displayWidth();
+                }
+
+                @Override
+                public int areaHeight() {
+                    return host.displayHeight();
+                }
+
+                @Override
+                public int dp(float value) {
+                    return host.dp(value);
+                }
+
+                @Override
+                public boolean floatingBallOnRight() {
+                    return false;
+                }
+
+                @Override
+                public void onRestore(int index) {
+                    VirtualWindowController controller =
+                            index >= 0 && index < slotFloatingDockControllers.size()
+                                    ? slotFloatingDockControllers.get(index) : null;
+                    if (controller != null) {
+                        controller.restoreFromMinimized();
+                    }
+                }
+            });
+        }
+        slotFloatingDock.setItems(items);
+        slotFloatingDock.raise();
+    }
+
+    private final class SlotFloatHost implements VirtualWindowController.Host {
+        SlotFloatingEntry entry;
+        VirtualWindowController controller;
+        boolean ignoreClose;
+
+        @Override
+        public Context context() {
+            return host.context();
+        }
+
+        @Override
+        public WindowManager windowManager() {
+            return host.windowManager();
+        }
+
+        @Override
+        public IBinder windowToken() {
+            return host.windowToken();
+        }
+
+        @Override
+        public int areaWidth() {
+            return Math.max(1, host.displayWidth());
+        }
+
+        @Override
+        public int areaHeight() {
+            return Math.max(1, host.displayHeight());
+        }
+
+        @Override
+        public int areaLeft() {
+            return host.displayLeft();
+        }
+
+        @Override
+        public int areaTop() {
+            return host.displayTop();
+        }
+
+        @Override
+        public String displayKey() {
+            return host.displayKey();
+        }
+
+        @Override
+        public OneStepSettingsStore settingsStore() {
+            return host.settingsStore();
+        }
+
+        @Override
+        public LauncherAppRepository launcherAppRepository() {
+            return host.launcherAppRepository();
+        }
+
+        @Override
+        public int dp(float value) {
+            return host.dp(value);
+        }
+
+        @Override
+        public void onWindowVisibilityChanged(boolean visible) {
+            if (visible) {
+                return;
+            }
+            handler.post(() -> {
+                if (ignoreClose || entry == null || entry.controller == null) {
+                    return;
+                }
+                if (entry.controller.isMinimized()) {
+                    refreshSlotFloatingDock();
+                } else if (!entry.controller.isShowing()) {
+                    onSlotFloatingWindowClosed(entry);
+                }
+            });
+        }
+
+        @Override
+        public void onWindowFocused() {
+        }
+
+        @Override
+        public void onWindowStateChanged() {
+            // Restore can start from the dock's own tap: update it after the touch
+            // dispatch instead of detaching it mid-gesture.
+            handler.post(EfficientLayoutController.this::refreshSlotFloatingDock);
+        }
+
+        @Override
+        public void onWindowRaised() {
+            host.onEditorWindowRaised();
+        }
+
+        @Override
+        public boolean isTopFloatingWindow() {
+            return false;
+        }
+
+        @Override
+        public int floatingWindowIndex() {
+            int index = slotFloatingEntries.indexOf(entry);
+            return Math.max(0, index);
+        }
+
+        @Override
+        public void onOpenFailed(String packageName, String reason) {
+            host.showToast("无法打开 " + packageName
+                    + (TextUtils.isEmpty(reason) ? "" : "：" + reason));
+            onSlotFloatingWindowClosed(entry);
+        }
+
+        @Override
+        public void onMoveToSideSlot(LauncherApp app) {
+            host.showToast("slot布局编辑器不支持此操作");
+        }
+
+        @Override
+        public VirtualWindowState loadWindowState(String packageKey) {
+            SlotLayout.FloatingWindow window = entry == null ? null : entry.window;
+            return window == null || window.state == null ? null : window.state.copy();
+        }
+
+        @Override
+        public void saveWindowState(String packageKey, VirtualWindowState state) {
+            if (entry == null || entry.window == null || state == null) {
+                return;
+            }
+            entry.window.state = state.copy();
+            handler.post(EfficientLayoutController.this::refreshSlotFloatingDock);
+        }
     }
 
     // ---------------------------------------------------------- editor page
@@ -1575,53 +2572,123 @@ public final class EfficientLayoutController {
     private final EfficientLayoutOverlayView.Listener pageListener =
             new EfficientLayoutOverlayView.Listener() {
                 @Override
+                public void onHomeTabSelected(boolean slotLayout) {
+                    if (slotLayout) {
+                        showSlotHomeTab();
+                    } else {
+                        showEfficientHomeTab();
+                    }
+                }
+
+                @Override
+                public void onSlotTileTapped(String key) {
+                    pickSlotContent(key);
+                }
+
+                @Override
+                public void onSlotTileCleared(String key) {
+                    clearSlotContent(key);
+                }
+
+                @Override
+                public void onSlotSwapped(String firstKey, String secondKey) {
+                    swapSlotContents(firstKey, secondKey);
+                }
+
+                @Override
+                public void onSlotAddSlot() {
+                    addSlotLayoutSideSlot();
+                }
+
+                @Override
+                public void onSlotAddFloatingWindow() {
+                    addSlotFloatingWindow();
+                }
+
+                @Override
                 public void onCloseHome() {
                     dismissPage();
                 }
 
                 @Override
                 public void onNewLayout() {
-                    openEditor(null, background);
+                    if (slotHomeMode) {
+                        openSlotEditor(null, background);
+                    } else {
+                        openEditor(null, background);
+                    }
                 }
 
                 @Override
                 public void onEditLayout(String id) {
-                    openEditor(id, background);
+                    if (slotHomeMode) {
+                        openSlotEditor(id, background);
+                    } else {
+                        openEditor(id, background);
+                    }
                 }
 
                 @Override
                 public void onOpenLayout(String id) {
-                    host.onOpenLayout(id);
+                    if (slotHomeMode) {
+                        requestOpenSlotLayout(id);
+                    } else {
+                        host.onOpenLayout(id);
+                    }
                 }
 
                 @Override
                 public void onDeleteLayout(String id) {
-                    requestDeleteLayout(id);
+                    if (slotHomeMode) {
+                        requestDeleteSlotLayout(id);
+                    } else {
+                        requestDeleteLayout(id);
+                    }
                 }
 
                 @Override
                 public void onRowsReordered(List<String> orderedIds) {
-                    reorderLayouts(orderedIds);
+                    if (slotHomeMode) {
+                        reorderSlotLayouts(orderedIds);
+                    } else {
+                        reorderLayouts(orderedIds);
+                    }
                 }
 
                 @Override
                 public void onSaveEditor() {
-                    saveEditor();
+                    if (editingSlotLayout != null) {
+                        saveSlotEditor();
+                    } else {
+                        saveEditor();
+                    }
                 }
 
                 @Override
                 public void onCloseEditor() {
-                    closeEditor();
+                    if (editingSlotLayout != null) {
+                        closeSlotEditor();
+                    } else {
+                        closeEditor();
+                    }
                 }
 
                 @Override
                 public void onAddEditorApp() {
-                    addEditorAppFromPicker();
+                    if (editingSlotLayout != null) {
+                        addAppToFirstEmptySlot();
+                    } else {
+                        addEditorAppFromPicker();
+                    }
                 }
 
                 @Override
                 public void onEditNote() {
-                    editNote();
+                    if (editingSlotLayout != null) {
+                        editSlotNote();
+                    } else {
+                        editNote();
+                    }
                 }
 
                 @Override
@@ -1674,6 +2741,103 @@ public final class EfficientLayoutController {
                 }
             };
 
+    /** + 应用 in the slot editor: multi-select apps and fill empty slots in order. */
+    private void addAppToFirstEmptySlot() {
+        if (editingSlotLayout == null) {
+            return;
+        }
+        List<String> emptyKeys = emptySlotKeys();
+        if (emptyKeys.isEmpty()) {
+            host.showToast("所有slot都已填满");
+            return;
+        }
+        suspendPageForDialog();
+        host.showAppPicker("添加应用到 slot（可多选）", host.pickerApps(),
+                emptyKeys.size(), apps -> {
+                    resumePageAfterDialog();
+                    if (editingSlotLayout == null || apps == null || apps.isEmpty()) {
+                        return;
+                    }
+                    int filled = 0;
+                    int skipped = 0;
+                    for (LauncherApp app : apps) {
+                        if (app == null) {
+                            continue;
+                        }
+                        if (isAppInSlotLayout(app)) {
+                            skipped++;
+                            continue;
+                        }
+                        String key = firstEmptySlotKey();
+                        if (key.isEmpty()) {
+                            break;
+                        }
+                        SlotLayout.SlotContent target = editingSlotLayout.contentAt(key);
+                        if (target == null) {
+                            continue;
+                        }
+                        setSlotAppContent(target, app);
+                        filled++;
+                    }
+                    if (filled > 0) {
+                        renderSlotEditor(false);
+                    }
+                    if (skipped > 0) {
+                        host.showToast("已跳过布局中已有的应用");
+                    }
+                });
+    }
+
+    private List<String> emptySlotKeys() {
+        List<String> keys = new ArrayList<>();
+        if (editingSlotLayout == null) {
+            return keys;
+        }
+        for (int index = 0; index < editingSlotLayout.sideSlotCount(); index++) {
+            SlotLayout.SlotContent content = editingSlotLayout.contentAt(index);
+            if (content == null || !content.isValid()) {
+                keys.add("side:" + index);
+            }
+        }
+        if (editingSlotLayout.mainSlot == null
+                || !editingSlotLayout.mainSlot.isValid()) {
+            keys.add("main");
+        }
+        return keys;
+    }
+
+    private String firstEmptySlotKey() {
+        if (editingSlotLayout == null) {
+            return "";
+        }
+        for (int index = 0; index < editingSlotLayout.sideSlotCount(); index++) {
+            SlotLayout.SlotContent content = editingSlotLayout.contentAt(index);
+            if (content == null || !content.isValid()) {
+                return "side:" + index;
+            }
+        }
+        if (editingSlotLayout.mainSlot == null
+                || !editingSlotLayout.mainSlot.isValid()) {
+            return "main";
+        }
+        return "";
+    }
+
+    private boolean isAppInSlotLayout(LauncherApp app) {
+        if (editingSlotLayout == null || app == null) {
+            return false;
+        }
+        for (SlotLayout.SlotContent content : editingSlotLayout.sideSlots) {
+            if (content != null && content.isApp()
+                    && app.instanceKey().equals(content.instanceKey)) {
+                return true;
+            }
+        }
+        return editingSlotLayout.mainSlot != null
+                && editingSlotLayout.mainSlot.isApp()
+                && app.instanceKey().equals(editingSlotLayout.mainSlot.instanceKey);
+    }
+
     private void requestDeleteLayout(String layoutId) {
         if (TextUtils.isEmpty(layoutId) || editingLayout != null) {
             return;
@@ -1703,7 +2867,7 @@ public final class EfficientLayoutController {
         layouts = store.loadLayouts();
         recycleHomeThumbnails();
         if (pageAttached && page != null) {
-            page.setHome(buildHomeRows());
+            page.setHome(buildHomeRows(), false);
         }
         Log.i(TAG, "Layout deleted: id=" + layoutId + " remaining=" + layouts.size());
     }

@@ -19,7 +19,9 @@ import android.widget.OverScroller;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Full-screen 高效布局 page: the layout list home and the editor canvas in one custom
@@ -35,7 +37,7 @@ public final class EfficientLayoutOverlayView extends View {
     public static final float EDITOR_TOP_BAR_DP = 66f;
 
     public enum Mode {
-        HOME, EDITOR
+        HOME, EDITOR, SLOT_HOME, SLOT_EDITOR
     }
 
     /** One row of the layout home. The thumbnail is pre-rendered by the host. */
@@ -93,7 +95,42 @@ public final class EfficientLayoutOverlayView extends View {
         }
     }
 
+    /** One slot tile in the slot-layout editor. */
+    public static final class SlotTile {
+        public final String key;
+        public final String label;
+        public final String kindLabel;
+        public final Drawable icon;
+        public final boolean empty;
+
+        public SlotTile(String key, String label, String kindLabel, Drawable icon,
+                        boolean empty) {
+            this.key = key;
+            this.label = label == null ? "" : label;
+            this.kindLabel = kindLabel == null ? "" : kindLabel;
+            this.icon = icon;
+            this.empty = empty;
+        }
+    }
+
     public interface Listener {
+        /** The user switched the home page between 高效布局 and slot布局 tabs. */
+        void onHomeTabSelected(boolean slotLayout);
+
+        /** An empty slot tile (or a filled one to be replaced) was tapped. */
+        void onSlotTileTapped(String key);
+
+        /** The X badge on a slot tile was tapped: clear its selection. */
+        void onSlotTileCleared(String key);
+
+        /** One slot tile was dragged onto another: swap their contents. */
+        void onSlotSwapped(String firstKey, String secondKey);
+
+        /** The 添加slot button below the side slots was tapped. */
+        void onSlotAddSlot();
+
+        /** The 添加浮窗 button left of +应用 was tapped. */
+        void onSlotAddFloatingWindow();
         /** The user long-press dragged one app thumbnail onto another and released. */
         void onEditorAppsSwapped(String firstKey, String secondKey);
 
@@ -183,6 +220,28 @@ public final class EfficientLayoutOverlayView extends View {
     private List<RectF> emptySlots = Collections.emptyList();
     private List<SidebarItem> sidebarItems = Collections.emptyList();
     private String focusedInstanceKey = "";
+    private final RectF effTabRect = new RectF();
+    private final RectF slotTabRect = new RectF();
+    private int pressedHomeTab;
+
+    private String slotEditorTitle = "新建slot布局";
+    private SlotLayout slotEditorLayout;
+    private List<SlotTile> slotSideTiles = Collections.emptyList();
+    private SlotTile slotMainTile;
+    private final Map<String, RectF> slotTileRects = new LinkedHashMap<>();
+    private final RectF slotSidePanelRect = new RectF();
+    private final RectF slotAddSlotRect = new RectF();
+    private float slotSideScroll;
+    private int slotSideMaxScroll;
+    private boolean pressedSlotAdd;
+    private boolean pressedSlotAddFloating;
+    private String pressedSlotKey = "";
+    private String pressedSlotXKey = "";
+    private String draggingSlotKey = "";
+    private String dragTargetSlotKey = "";
+    private float slotDownX;
+    private float slotDownY;
+    private boolean slotTouchMoved;
 
     private float sidebarScroll;
     private int sidebarMaxScroll;
@@ -281,15 +340,36 @@ public final class EfficientLayoutOverlayView extends View {
     }
 
     public void setHome(List<HomeRow> rows) {
-        this.mode = Mode.HOME;
+        setHome(rows, false);
+    }
+
+    public void setHome(List<HomeRow> rows, boolean slotLayout) {
+        this.mode = slotLayout ? Mode.SLOT_HOME : Mode.HOME;
         this.rows = rows == null ? Collections.<HomeRow>emptyList() : new ArrayList<>(rows);
         scrollOffset = 0f;
         scrollFling = false;
         scroller.forceFinished(true);
         pressedRow = -1;
         draggingRow = -1;
+        pressedHomeTab = 0;
         chooserOpen = false;
         chooserTiles.clear();
+        resetSidebarTouch();
+        resetSlotTouch();
+        invalidate();
+    }
+
+    public void setSlotEditor(String title, SlotLayout layout, Bitmap background,
+                              List<SlotTile> sideTiles, SlotTile mainTile) {
+        this.mode = Mode.SLOT_EDITOR;
+        this.slotEditorTitle = TextUtils.isEmpty(title) ? "新建slot布局" : title;
+        this.slotEditorLayout = layout;
+        this.editorBackground = background;
+        this.slotSideTiles = sideTiles == null
+                ? Collections.<SlotTile>emptyList() : new ArrayList<>(sideTiles);
+        this.slotMainTile = mainTile;
+        this.chooserOpen = false;
+        resetSlotTouch();
         resetSidebarTouch();
         invalidate();
     }
@@ -380,6 +460,8 @@ public final class EfficientLayoutOverlayView extends View {
         canvas.drawRect(0, 0, getWidth(), getHeight(), scrimPaint);
         if (mode == Mode.EDITOR) {
             drawEditor(canvas);
+        } else if (mode == Mode.SLOT_EDITOR) {
+            drawSlotEditor(canvas);
         } else {
             drawHome(canvas);
         }
@@ -395,18 +477,16 @@ public final class EfficientLayoutOverlayView extends View {
     }
 
     private void drawHome(Canvas canvas) {
-        float margin = dp(16);
+        boolean slotMode = mode == Mode.SLOT_HOME;
         float top = topInset() + dp(14);
-        textPaint.setTypeface(boldTypeface);
-        textPaint.setTextSize(sp(22));
-        textPaint.setColor(TITLE_COLOR);
-        canvas.drawText("高效布局", dp(80), top + dp(24), textPaint);
+        computeHomeTabRects(top);
+        drawHomeTabs(canvas, slotMode);
 
         drawCloseButton(canvas, closeCenterX(), top + dp(18), pressedClose);
         drawCircleButton(canvas, addCenterX(), top + dp(18), "+", ADD_COLOR, pressedAdd);
 
         float columnsTop = top + dp(44);
-        drawColumnHeader(canvas, columnsTop);
+        drawColumnHeader(canvas, columnsTop, slotMode);
 
         float listTop = columnsTop + dp(30);
         float listBottom = getHeight() - dp(16);
@@ -422,7 +502,9 @@ public final class EfficientLayoutOverlayView extends View {
             textPaint.setTextSize(sp(15));
             textPaint.setColor(SUBTITLE_COLOR);
             textPaint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("还没有高效布局，点击右上角 + 创建一个",
+            canvas.drawText(slotMode
+                            ? "还没有slot布局，点击右上角 + 创建一个"
+                            : "还没有高效布局，点击右上角 + 创建一个",
                     getWidth() / 2f, listTop + dp(64), textPaint);
             textPaint.setTextAlign(Paint.Align.LEFT);
         }
@@ -431,7 +513,7 @@ public final class EfficientLayoutOverlayView extends View {
             if (rowTop + rowHeight < listTop || rowTop > listBottom) {
                 continue;
             }
-            drawRow(canvas, rows.get(index), index, rowTop, rowHeight);
+            drawRow(canvas, rows.get(index), index, rowTop, rowHeight, slotMode);
         }
         canvas.restore();
 
@@ -446,7 +528,44 @@ public final class EfficientLayoutOverlayView extends View {
         }
     }
 
-    private void drawColumnHeader(Canvas canvas, float top) {
+    /** Tabs at the top: 高效布局, then slot布局 to its right. */
+    private void computeHomeTabRects(float top) {
+        textPaint.setTypeface(boldTypeface);
+        textPaint.setTextSize(sp(18));
+        float baseline = top + dp(24);
+        float startX = dp(80);
+        float firstWidth = textPaint.measureText("高效布局");
+        float secondWidth = textPaint.measureText("slot布局");
+        float tabTop = top + dp(2);
+        float tabBottom = top + dp(38);
+        effTabRect.set(startX - dp(4), tabTop, startX + firstWidth + dp(4), tabBottom);
+        float secondLeft = startX + firstWidth + dp(18);
+        slotTabRect.set(secondLeft - dp(4), tabTop,
+                secondLeft + secondWidth + dp(4), tabBottom);
+        // Keep the measured baseline used by drawHomeTabs in sync.
+        homeTabBaseline = baseline;
+    }
+
+    private float homeTabBaseline;
+
+    private void drawHomeTabs(Canvas canvas, boolean slotMode) {
+        textPaint.setTypeface(boldTypeface);
+        textPaint.setTextSize(sp(18));
+        float baseline = homeTabBaseline;
+        float firstX = effTabRect.left + dp(4);
+        float secondX = slotTabRect.left + dp(4);
+        textPaint.setColor(slotMode ? SUBTITLE_COLOR : TITLE_COLOR);
+        canvas.drawText("高效布局", firstX, baseline, textPaint);
+        textPaint.setColor(slotMode ? TITLE_COLOR : SUBTITLE_COLOR);
+        canvas.drawText("slot布局", secondX, baseline, textPaint);
+        strokePaint.setStrokeWidth(dp(2));
+        strokePaint.setColor(ADD_COLOR);
+        RectF active = slotMode ? slotTabRect : effTabRect;
+        canvas.drawLine(active.left + dp(4), baseline + dp(7),
+                active.right - dp(4), baseline + dp(7), strokePaint);
+    }
+
+    private void drawColumnHeader(Canvas canvas, float top, boolean slotMode) {
         float rowLeft = dp(12);
         float rowRight = getWidth() - dp(12);
         paint.setColor(0x55151a21);
@@ -457,7 +576,8 @@ public final class EfficientLayoutOverlayView extends View {
         textPaint.setColor(SUBTITLE_COLOR);
         float baseline = top + dp(17);
         canvas.drawText("拖动", rowLeft + dp(8), baseline, textPaint);
-        canvas.drawText("备注 / 分辨率", rowLeft + dp(46), baseline, textPaint);
+        canvas.drawText(slotMode ? "备注 / 内容" : "备注 / 分辨率",
+                rowLeft + dp(46), baseline, textPaint);
         textPaint.setTextAlign(Paint.Align.CENTER);
         canvas.drawText("缩略图", thumbnailCenterX(), baseline, textPaint);
         canvas.drawText("编辑", editCenterX(), baseline, textPaint);
@@ -466,7 +586,8 @@ public final class EfficientLayoutOverlayView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
     }
 
-    private void drawRow(Canvas canvas, HomeRow row, int index, float top, float height) {
+    private void drawRow(Canvas canvas, HomeRow row, int index, float top, float height,
+                         boolean slotMode) {
         float rowLeft = dp(12);
         float rowRight = getWidth() - dp(12);
         boolean dragging = index == draggingRow;
@@ -507,7 +628,9 @@ public final class EfficientLayoutOverlayView extends View {
         textPaint.setTypeface(Typeface.DEFAULT);
         textPaint.setTextSize(sp(12));
         textPaint.setColor(SUBTITLE_COLOR);
-        canvas.drawText(row.resolution + " · " + row.appCount + " 个应用",
+        canvas.drawText(slotMode
+                        ? row.appCount + " 个内容"
+                        : row.resolution + " · " + row.appCount + " 个应用",
                 textLeft, top + height / 2f + dp(15), textPaint);
         canvas.restore();
 
@@ -672,6 +795,296 @@ public final class EfficientLayoutOverlayView extends View {
         float half = Math.max(dp(4), size / 2f);
         canvas.drawLine(cx - half, cy, cx + half, cy, strokePaint);
         canvas.drawLine(cx, cy - half, cx, cy + half, strokePaint);
+    }
+
+    // ----------------------------------------------------------- slot editor
+
+    private float slotEditorTop() {
+        return topInset() + dp(10);
+    }
+
+    private float slotEditorBarHeight() {
+        return dp(82);
+    }
+
+    private float slotEditorContentTop() {
+        return slotEditorTop() + slotEditorBarHeight() + dp(10);
+    }
+
+    private float slotEditorAddAppCenterX() {
+        return getWidth() - dp(12) - dp(39);
+    }
+
+    private float slotEditorAddFloatingCenterX() {
+        return slotEditorAddAppCenterX() - dp(88);
+    }
+
+    /** Computes the side-slot grid, main slot frame and 添加slot button rects. */
+    private void computeSlotGeometry() {
+        slotTileRects.clear();
+        float margin = dp(10);
+        float contentTop = slotEditorContentTop();
+        float contentBottom = getHeight() - margin;
+        float sideLeft = margin;
+        float sideWidth = Math.min(dp(190), getWidth() * 0.36f);
+        float sideRight = sideLeft + sideWidth;
+        slotSidePanelRect.set(sideLeft, contentTop, sideRight, contentBottom);
+        float pad = dp(4);
+        float headerH = dp(20);
+        float addH = dp(34);
+        float gap = dp(6);
+        float listTop = contentTop + headerH;
+        float listBottom = contentBottom - addH - dp(6);
+        float tileW = Math.max(dp(24), (sideWidth - pad * 2 - gap) / 2f);
+        float aspect = getWidth() > 0
+                ? getHeight() / (float) Math.max(1, getWidth()) : 16f / 9f;
+        aspect = Math.max(1f, Math.min(2.6f, aspect));
+        int count = slotSideTiles.size();
+        int rows = Math.max(1, (count + 1) / 2);
+        float listHeight = Math.max(dp(40), listBottom - listTop);
+        float fitHeight = (listHeight - gap * (rows - 1)) / rows;
+        float tileH = Math.max(dp(44), Math.min(dp(210),
+                Math.min(tileW * aspect, fitHeight)));
+        slotSideMaxScroll = 0;
+        slotSideScroll = 0f;
+        for (int index = 0; index < count; index++) {
+            int row = index / 2;
+            int col = index % 2;
+            float left = sideLeft + pad + col * (tileW + gap);
+            float top = listTop + row * (tileH + gap) - slotSideScroll;
+            slotTileRects.put("side:" + index,
+                    new RectF(left, top, left + tileW, top + tileH));
+        }
+        slotAddSlotRect.set(sideLeft + pad, contentBottom - addH,
+                sideRight - pad, contentBottom);
+
+        float mainLeft = sideRight + dp(12);
+        float mainRight = getWidth() - margin;
+        float availableW = Math.max(1f, mainRight - mainLeft);
+        float availableH = Math.max(1f, contentBottom - contentTop);
+        float frameAspect = getWidth() > 0
+                ? getWidth() / (float) Math.max(1, getHeight()) : 9f / 16f;
+        if (!(frameAspect > 0f) || Float.isInfinite(frameAspect)) {
+            frameAspect = 9f / 16f;
+        }
+        float width = Math.min(availableW, availableH * frameAspect);
+        float height = width / frameAspect;
+        if (height > availableH) {
+            height = availableH;
+            width = height * frameAspect;
+        }
+        float left = mainLeft + (availableW - width) / 2f;
+        float top = contentTop + (availableH - height) / 2f;
+        slotTileRects.put("main", new RectF(left, top, left + width, top + height));
+    }
+
+    private void drawSlotEditorTopBar(Canvas canvas) {
+        float top = slotEditorTop();
+        float height = slotEditorBarHeight();
+        paint.setColor(0xdd121820);
+        tempRect.set(dp(12), top, getWidth() - dp(12), top + height);
+        canvas.drawRoundRect(tempRect, dp(14), dp(14), paint);
+        strokePaint.setStrokeWidth(dp(1));
+        strokePaint.setColor(PANEL_STROKE);
+        canvas.drawRoundRect(tempRect, dp(14), dp(14), strokePaint);
+
+        float row1 = top + dp(24);
+        float row2 = top + dp(63);
+        drawCloseButton(canvas, closeCenterX(), row1, pressedClose);
+
+        float titleLeft = closeCenterX() + dp(36);
+        textPaint.setTypeface(boldTypeface);
+        textPaint.setTextSize(sp(15));
+        textPaint.setColor(TITLE_COLOR);
+        canvas.drawText(slotEditorTitle, titleLeft, top + dp(20), textPaint);
+        textPaint.setTypeface(Typeface.DEFAULT);
+        textPaint.setTextSize(sp(11));
+        textPaint.setColor(SUBTITLE_COLOR);
+        SlotLayout layout = slotEditorLayout;
+        String subtitle = layout == null ? ""
+                : layout.sideSlotCount() + " 侧边 · " + layout.contentCount()
+                + " 内容"
+                + (layout.floatingWindowCount() > 0
+                ? " · " + layout.floatingWindowCount() + " 浮窗" : "");
+        canvas.drawText(fitText(subtitle, Math.max(dp(60),
+                        noteCenterX() - dp(38) - titleLeft)),
+                titleLeft, top + dp(36), textPaint);
+
+        drawTopBarButton(canvas, saveCenterX(), row1, "保存", SAVE_COLOR,
+                pressedSave);
+        drawTopBarButton(canvas, noteCenterX(), row1, "备注", NOTE_COLOR,
+                pressedNote);
+        drawTopBarButton(canvas, slotEditorAddFloatingCenterX(), row2,
+                "添加浮窗", NOTE_COLOR, pressedSlotAddFloating, 78f);
+        drawTopBarButton(canvas, slotEditorAddAppCenterX(), row2,
+                "+ 应用", ADD_COLOR, pressedAddApp, 78f);
+    }
+
+    private void drawSlotEditor(Canvas canvas) {
+        if (editorBackground != null && !editorBackground.isRecycled()) {
+            tempRect.set(0, 0, getWidth(), getHeight());
+            canvas.drawBitmap(editorBackground, null, tempRect, paint);
+        }
+        paint.setColor(0xe605070a);
+        canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+
+        drawSlotEditorTopBar(canvas);
+        computeSlotGeometry();
+
+        float contentTop = slotEditorContentTop();
+        float contentBottom = getHeight() - dp(10);
+        float pad = dp(4);
+        float headerH = dp(20);
+        float addH = dp(34);
+
+        paint.setColor(0xcc121820);
+        canvas.drawRoundRect(slotSidePanelRect, dp(12), dp(12), paint);
+        strokePaint.setStrokeWidth(dp(1));
+        strokePaint.setColor(PANEL_STROKE);
+        canvas.drawRoundRect(slotSidePanelRect, dp(12), dp(12), strokePaint);
+        textPaint.setTypeface(boldTypeface);
+        textPaint.setTextSize(sp(11));
+        textPaint.setColor(SUBTITLE_COLOR);
+        canvas.drawText("侧边 slot", slotSidePanelRect.left + dp(8),
+                contentTop + dp(14), textPaint);
+
+        float listTop = contentTop + headerH;
+        float listBottom = contentBottom - addH - dp(6);
+        canvas.save();
+        canvas.clipRect(slotSidePanelRect.left + dp(2), listTop,
+                slotSidePanelRect.right - dp(2), listBottom);
+        for (int index = 0; index < slotSideTiles.size(); index++) {
+            String key = "side:" + index;
+            RectF rect = slotTileRects.get(key);
+            if (rect == null || rect.bottom < listTop || rect.top > listBottom) {
+                continue;
+            }
+            drawSlotTile(canvas, key, slotSideTiles.get(index), rect,
+                    "侧" + (index + 1));
+        }
+        canvas.restore();
+
+        // 添加slot button fixed at the bottom of the side column.
+        paint.setColor(pressedSlotAdd ? 0xff2f6bd0 : 0xcc263a55);
+        canvas.drawRoundRect(slotAddSlotRect, dp(10), dp(10), paint);
+        strokePaint.setStrokeWidth(dp(1));
+        strokePaint.setColor(0x66ffffff);
+        canvas.drawRoundRect(slotAddSlotRect, dp(10), dp(10), strokePaint);
+        float addCx = slotAddSlotRect.centerX();
+        float addCy = slotAddSlotRect.centerY();
+        drawPlus(canvas, addCx - dp(20), addCy, dp(10));
+        textPaint.setTypeface(Typeface.DEFAULT);
+        textPaint.setTextSize(sp(11));
+        textPaint.setColor(TITLE_COLOR);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText("添加slot", addCx - dp(10), addCy + dp(4), textPaint);
+
+        RectF mainRect = slotTileRects.get("main");
+        if (mainRect != null) {
+            drawSlotTile(canvas, "main", slotMainTile, mainRect, "主 slot");
+        }
+    }
+
+    private void drawSlotTile(Canvas canvas, String key, SlotTile tile, RectF rect,
+                              String cornerLabel) {
+        if (rect == null || rect.width() <= 0 || rect.height() <= 0) {
+            return;
+        }
+        SlotTile item = tile == null
+                ? new SlotTile(key, "", "", null, true) : tile;
+        boolean dragging = key.equals(draggingSlotKey);
+        boolean target = !draggingSlotKey.isEmpty()
+                && !draggingSlotKey.equals(key) && key.equals(dragTargetSlotKey);
+        float radius = dp(10);
+        if (dragging) {
+            paint.setColor(0xcc2f5d7a);
+        } else if (target) {
+            paint.setColor(0xcc2f5d7a);
+        } else {
+            paint.setColor(item.empty ? 0x33121820 : 0xdd1b232c);
+        }
+        canvas.drawRoundRect(rect, radius, radius, paint);
+        if (item.empty) {
+            dashPaint.setStyle(Paint.Style.STROKE);
+            dashPaint.setStrokeWidth(dp(1.2f));
+            dashPaint.setColor(0x88ffffff);
+            dashPaint.setPathEffect(new DashPathEffect(new float[]{dp(5), dp(4)}, 0f));
+            canvas.drawRoundRect(rect, radius, radius, dashPaint);
+            dashPaint.setPathEffect(null);
+        } else {
+            strokePaint.setStrokeWidth(dp(target ? 2f : 1f));
+            strokePaint.setColor(target ? CARD_FOCUSED : PANEL_STROKE);
+            canvas.drawRoundRect(rect, radius, radius, strokePaint);
+        }
+
+        textPaint.setTypeface(Typeface.DEFAULT);
+        textPaint.setTextSize(sp(9));
+        textPaint.setColor(SUBTITLE_COLOR);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(fitText(cornerLabel, rect.width() - dp(24)),
+                rect.left + dp(5), rect.top + dp(12), textPaint);
+
+        if (item.empty) {
+            float cx = rect.centerX();
+            float cy = rect.centerY() - dp(4);
+            drawPlus(canvas, cx, cy, Math.min(dp(14), rect.width() * 0.26f));
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTextSize(sp(9));
+            textPaint.setColor(SUBTITLE_COLOR);
+            canvas.drawText(rect.width() > dp(68) ? "添加应用/布局" : "添加",
+                    cx, Math.min(rect.bottom - dp(6), cy + dp(18)), textPaint);
+            textPaint.setTextAlign(Paint.Align.LEFT);
+            return;
+        }
+
+        float labelSpace = dp(16);
+        float kindSpace = item.kindLabel.isEmpty() ? 0f : dp(12);
+        float iconSize = Math.min(dp(46),
+                Math.min(rect.width() * 0.56f,
+                        Math.max(dp(12), (rect.height() - dp(22)
+                                - labelSpace - kindSpace) * 0.72f)));
+        float cx = rect.centerX();
+        float iconTop = rect.top + dp(16)
+                + Math.max(0f, (rect.height() - dp(22) - labelSpace
+                - kindSpace - iconSize) / 2f);
+        if (item.icon != null) {
+            item.icon.setBounds(Math.round(cx - iconSize / 2f),
+                    Math.round(iconTop), Math.round(cx + iconSize / 2f),
+                    Math.round(iconTop + iconSize));
+            item.icon.draw(canvas);
+        } else {
+            paint.setColor(0x55ffffff);
+            tempRect.set(cx - iconSize / 2f, iconTop, cx + iconSize / 2f,
+                    iconTop + iconSize);
+            canvas.drawRoundRect(tempRect, dp(6), dp(6), paint);
+        }
+
+        float labelY = rect.bottom - dp(4) - kindSpace;
+        textPaint.setTypeface(Typeface.DEFAULT);
+        textPaint.setTextSize(sp(9));
+        textPaint.setColor(TITLE_COLOR);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText(fitText(item.label, rect.width() - dp(6)),
+                cx, labelY - dp(2), textPaint);
+        if (!item.kindLabel.isEmpty()) {
+            textPaint.setColor(0xff4cc9b8);
+            canvas.drawText(item.kindLabel, cx, rect.bottom - dp(3), textPaint);
+        }
+        textPaint.setTextAlign(Paint.Align.LEFT);
+
+        // X badge at the top-right corner: clears this slot's selection.
+        float badgeCx = rect.right - dp(8);
+        float badgeCy = rect.top + dp(8);
+        paint.setColor(0xffe5484d);
+        canvas.drawCircle(badgeCx, badgeCy, dp(9), paint);
+        textPaint.setTypeface(boldTypeface);
+        textPaint.setTextSize(sp(12));
+        textPaint.setColor(Color.WHITE);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        Paint.FontMetrics badgeMetrics = textPaint.getFontMetrics();
+        canvas.drawText("×", badgeCx,
+                badgeCy - (badgeMetrics.ascent + badgeMetrics.descent) / 2f, textPaint);
+        textPaint.setTextAlign(Paint.Align.LEFT);
     }
 
     // --------------------------------------------------------------- sidebar
@@ -1253,7 +1666,12 @@ public final class EfficientLayoutOverlayView extends View {
 
     private void drawTopBarButton(Canvas canvas, float centerX, float centerY, String text,
                                   int color, boolean pressed) {
-        float width = dp(68);
+        drawTopBarButton(canvas, centerX, centerY, text, color, pressed, 68f);
+    }
+
+    private void drawTopBarButton(Canvas canvas, float centerX, float centerY, String text,
+                                  int color, boolean pressed, float widthDp) {
+        float width = dp(widthDp);
         float height = dp(30) * (pressed ? 1.06f : 1f);
         tempRect.set(centerX - width / 2f, centerY - height / 2f,
                 centerX + width / 2f, centerY + height / 2f);
@@ -1318,6 +1736,9 @@ public final class EfficientLayoutOverlayView extends View {
         if (mode == Mode.EDITOR) {
             return handleEditorTouch(event);
         }
+        if (mode == Mode.SLOT_EDITOR) {
+            return handleSlotEditorTouch(event);
+        }
         return handleHomeTouch(event);
     }
 
@@ -1327,6 +1748,7 @@ public final class EfficientLayoutOverlayView extends View {
         float headerCenterY = topInset() + dp(14) + dp(18);
         float top = topInset() + dp(14) + dp(44) + dp(30);
         float listBottom = getHeight() - dp(16);
+        computeHomeTabRects(topInset() + dp(14));
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 scroller.forceFinished(true);
@@ -1335,8 +1757,12 @@ public final class EfficientLayoutOverlayView extends View {
                 lastTouchY = y;
                 lastTouchUptime = event.getEventTime();
                 lastVelocity = 0f;
-                pressedAdd = isNearCircle(x, y, addCenterX(), headerCenterY);
-                pressedClose = isNearCircle(x, y, closeCenterX(), headerCenterY);
+                pressedHomeTab = effTabRect.contains(x, y) ? 1
+                        : slotTabRect.contains(x, y) ? 2 : 0;
+                pressedAdd = pressedHomeTab == 0
+                        && isNearCircle(x, y, addCenterX(), headerCenterY);
+                pressedClose = pressedHomeTab == 0
+                        && isNearCircle(x, y, closeCenterX(), headerCenterY);
                 pressedRow = rowIndexAt(y, top, listBottom);
                 dragMoved = false;
                 dragDownY = y;
@@ -1371,6 +1797,19 @@ public final class EfficientLayoutOverlayView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                if (pressedHomeTab != 0) {
+                    int tab = pressedHomeTab;
+                    pressedHomeTab = 0;
+                    boolean hit = tab == 1 ? effTabRect.contains(x, y)
+                            : slotTabRect.contains(x, y);
+                    boolean wantsSlot = tab == 2;
+                    boolean currentlySlot = mode == Mode.SLOT_HOME;
+                    if (hit && listener != null && wantsSlot != currentlySlot) {
+                        listener.onHomeTabSelected(wantsSlot);
+                    }
+                    invalidate();
+                    return true;
+                }
                 if (draggingRow >= 0) {
                     draggingRow = -1;
                     pressedRow = -1;
@@ -1429,8 +1868,204 @@ public final class EfficientLayoutOverlayView extends View {
                 pressedRow = -1;
                 pressedAdd = false;
                 pressedClose = false;
+                pressedHomeTab = 0;
                 draggingRow = -1;
                 scrolling = false;
+                invalidate();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    // ------------------------------------------------------ slot editor touch
+
+    private void resetSlotTouch() {
+        pressedSlotAdd = false;
+        pressedSlotAddFloating = false;
+        pressedSlotKey = "";
+        pressedSlotXKey = "";
+        draggingSlotKey = "";
+        dragTargetSlotKey = "";
+        slotTouchMoved = false;
+    }
+
+    private boolean isOnSlotXBadge(RectF rect, float x, float y) {
+        if (rect == null) {
+            return false;
+        }
+        float dx = x - (rect.right - dp(8));
+        float dy = y - (rect.top + dp(8));
+        float radius = dp(15);
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    private String slotTileKeyAt(float x, float y) {
+        for (Map.Entry<String, RectF> entry : slotTileRects.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().contains(x, y)) {
+                return entry.getKey();
+            }
+        }
+        return "";
+    }
+
+    private SlotTile slotTileFor(String key) {
+        if ("main".equals(key)) {
+            return slotMainTile;
+        }
+        if (key != null && key.startsWith("side:")) {
+            try {
+                int index = Integer.parseInt(key.substring(5));
+                if (index >= 0 && index < slotSideTiles.size()) {
+                    return slotSideTiles.get(index);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean handleSlotEditorTouch(MotionEvent event) {
+        float x = event.getX();
+        float y = event.getY();
+        float top = slotEditorTop();
+        float row1 = top + dp(24);
+        float row2 = top + dp(63);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                resetSlotTouch();
+                computeSlotGeometry();
+                pressedClose = isNearCircle(x, y, closeCenterX(), row1);
+                pressedSave = isNearCircle(x, y, saveCenterX(), row1);
+                pressedNote = isNearCircle(x, y, noteCenterX(), row1);
+                pressedSlotAddFloating = isNearCircle(x, y,
+                        slotEditorAddFloatingCenterX(), row2);
+                pressedAddApp = isNearCircle(x, y, slotEditorAddAppCenterX(), row2);
+                if (!(pressedClose || pressedSave || pressedNote
+                        || pressedSlotAddFloating || pressedAddApp)) {
+                    if (slotAddSlotRect.contains(x, y)) {
+                        pressedSlotAdd = true;
+                    } else {
+                        String key = slotTileKeyAt(x, y);
+                        if (!key.isEmpty()) {
+                            pressedSlotKey = key;
+                            slotDownX = x;
+                            slotDownY = y;
+                            slotTouchMoved = false;
+                            RectF rect = slotTileRects.get(key);
+                            SlotTile tile = slotTileFor(key);
+                            if (tile != null && !tile.empty && rect != null
+                                    && isOnSlotXBadge(rect, x, y)) {
+                                pressedSlotXKey = key;
+                            }
+                        }
+                    }
+                }
+                invalidate();
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!pressedSlotKey.isEmpty()) {
+                    float dx = x - slotDownX;
+                    float dy = y - slotDownY;
+                    if (!slotTouchMoved
+                            && dx * dx + dy * dy > touchSlop * touchSlop) {
+                        slotTouchMoved = true;
+                    }
+                    if (slotTouchMoved && pressedSlotXKey.isEmpty()) {
+                        SlotTile tile = slotTileFor(pressedSlotKey);
+                        if (tile != null && !tile.empty) {
+                            draggingSlotKey = pressedSlotKey;
+                            String target = slotTileKeyAt(x, y);
+                            dragTargetSlotKey = target.isEmpty()
+                                    || target.equals(draggingSlotKey) ? "" : target;
+                            invalidate();
+                        }
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (pressedClose && isNearCircle(x, y, closeCenterX(), row1)) {
+                    resetSlotTouch();
+                    if (listener != null) {
+                        listener.onCloseEditor();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (pressedSave && isNearCircle(x, y, saveCenterX(), row1)) {
+                    resetSlotTouch();
+                    if (listener != null) {
+                        listener.onSaveEditor();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (pressedNote && isNearCircle(x, y, noteCenterX(), row1)) {
+                    resetSlotTouch();
+                    if (listener != null) {
+                        listener.onEditNote();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (pressedSlotAddFloating && isNearCircle(x, y,
+                        slotEditorAddFloatingCenterX(), row2)) {
+                    resetSlotTouch();
+                    if (listener != null) {
+                        listener.onSlotAddFloatingWindow();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (pressedAddApp && isNearCircle(x, y,
+                        slotEditorAddAppCenterX(), row2)) {
+                    resetSlotTouch();
+                    if (listener != null) {
+                        listener.onAddEditorApp();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (pressedSlotAdd) {
+                    boolean tapped = slotAddSlotRect.contains(x, y);
+                    pressedSlotAdd = false;
+                    if (tapped && listener != null) {
+                        listener.onSlotAddSlot();
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (!pressedSlotKey.isEmpty()) {
+                    String key = pressedSlotKey;
+                    String dragging = draggingSlotKey;
+                    boolean moved = slotTouchMoved;
+                    boolean onX = !pressedSlotXKey.isEmpty();
+                    String target = slotTileKeyAt(x, y);
+                    resetSlotTouch();
+                    if (!dragging.isEmpty()) {
+                        if (!target.isEmpty() && !target.equals(dragging)
+                                && listener != null) {
+                            listener.onSlotSwapped(dragging, target);
+                        }
+                    } else if (!moved && listener != null) {
+                        if (onX) {
+                            listener.onSlotTileCleared(key);
+                        } else {
+                            listener.onSlotTileTapped(key);
+                        }
+                    }
+                    invalidate();
+                    return true;
+                }
+                resetSlotTouch();
+                invalidate();
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                resetSlotTouch();
+                pressedClose = false;
+                pressedSave = false;
+                pressedNote = false;
+                pressedAddApp = false;
                 invalidate();
                 return true;
             default:

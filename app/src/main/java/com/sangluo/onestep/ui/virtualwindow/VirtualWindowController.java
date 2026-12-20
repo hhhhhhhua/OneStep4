@@ -195,6 +195,9 @@ public final class VirtualWindowController {
     private int layoutDesignAreaWidth;
     private int layoutDesignAreaHeight;
     private VirtualWindowState layoutWindowState;
+    /** Scoped configuration used when a slot layout opens this floating window. */
+    private VirtualWindowState sessionInitialState;
+    private java.util.function.Consumer<VirtualWindowState> sessionSaveSink;
     private Runnable layoutSaveCallback;
     /** Transient landscape fullscreen requested by the hosted app's own orientation request. */
     private boolean hostedLandscapeFullscreen;
@@ -238,6 +241,22 @@ public final class VirtualWindowController {
      */
     public void setLayoutWindowState(VirtualWindowState state) {
         layoutWindowState = state;
+    }
+
+    /**
+     * Scopes this floating window to one slot layout: it opens with the given state
+     * and every later state save goes to the sink instead of the app's normal
+     * floating-window configuration.
+     */
+    public void setWindowStateScope(VirtualWindowState initialState,
+                                    java.util.function.Consumer<VirtualWindowState> saveSink) {
+        sessionInitialState = initialState == null ? null : initialState.copy();
+        sessionSaveSink = saveSink;
+    }
+
+    public void clearWindowStateScope() {
+        sessionInitialState = null;
+        sessionSaveSink = null;
     }
 
     public VirtualWindowState currentState() {
@@ -584,8 +603,9 @@ public final class VirtualWindowController {
         this.app = target;
         this.packageName = packageName;
         this.instanceKey = target.instanceKey();
-        this.state = layoutWindowState != null
-                ? layoutWindowState.copy() : loadState(packageName);
+        this.state = sessionInitialState != null ? sessionInitialState.copy()
+                : layoutWindowState != null ? layoutWindowState.copy()
+                : loadState(packageName);
         this.boundsRetryCount = 0;
         if (state.densityDpi > 0) {
             backend.setDensityDpi(state.densityDpi);
@@ -638,6 +658,7 @@ public final class VirtualWindowController {
         packageName = "";
         instanceKey = "";
         state = null;
+        clearWindowStateScope();
         if (view != null) {
             boolean wasAttached = windowAttached;
             view.dismissAspectMenu();
@@ -683,6 +704,7 @@ public final class VirtualWindowController {
         packageName = "";
         instanceKey = "";
         state = null;
+        clearWindowStateScope();
         if (view != null) {
             boolean wasAttached = windowAttached;
             view.dismissAspectMenu();
@@ -1556,6 +1578,13 @@ public final class VirtualWindowController {
             return;
         }
         if (state == null || TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        if (sessionSaveSink != null) {
+            sessionSaveSink.accept(state.copy());
+            if (layoutSaveCallback != null) {
+                layoutSaveCallback.run();
+            }
             return;
         }
         host.saveWindowState(packageName, state);
