@@ -25,6 +25,8 @@ public final class KeyShortcutStore {
     private static final String PREF_WINDOW_SWITCHER_KEY_MIGRATED =
             "window_switcher_key_migrated";
     private static final String PREF_LAYOUT_KEYS_MIGRATED = "layout_keys_migrated";
+    private static final String PREF_SCREEN_RECORD_KEY_MIGRATED =
+            "screen_record_key_migrated";
 
     private final SharedPreferences preferences;
 
@@ -63,6 +65,7 @@ public final class KeyShortcutStore {
         migrateWindowLaunchShortcut(shortcuts);
         migrateWindowSwitcherShortcut(shortcuts);
         migrateLayoutShortcuts(shortcuts);
+        migrateScreenRecordShortcut(shortcuts);
         return shortcuts;
     }
 
@@ -174,6 +177,18 @@ public final class KeyShortcutStore {
         preferences.edit().putBoolean(PREF_LAYOUT_KEYS_MIGRATED, true).apply();
     }
 
+    /** Existing installs gain the 录屏 default RightCtrl+0 binding once. */
+    private void migrateScreenRecordShortcut(List<KeyShortcut> shortcuts) {
+        if (preferences.getBoolean(PREF_SCREEN_RECORD_KEY_MIGRATED, false)) {
+            return;
+        }
+        if (addMissingShortcut(shortcuts,
+                KeyShortcutAction.SCREEN_RECORD, "RCTRL+KEY_0")) {
+            save(shortcuts);
+        }
+        preferences.edit().putBoolean(PREF_SCREEN_RECORD_KEY_MIGRATED, true).apply();
+    }
+
     private static boolean addMissingShortcut(List<KeyShortcut> shortcuts,
                                               KeyShortcutAction action, String keySpec) {
         boolean hasAction = false;
@@ -204,6 +219,7 @@ public final class KeyShortcutStore {
         defaults.add(new KeyShortcut("RCTRL+KEY_LEFTBRACE", KeyShortcutAction.SCREEN_OCR));
         defaults.add(new KeyShortcut("RCTRL+KEY_M", KeyShortcutAction.BACKGROUND_APP));
         defaults.add(new KeyShortcut("RCTRL+KEY_RIGHTBRACE", KeyShortcutAction.SCREENSHOT));
+        defaults.add(new KeyShortcut("RCTRL+KEY_0", KeyShortcutAction.SCREEN_RECORD));
         defaults.add(new KeyShortcut("RCTRL+KEY_BACKSLASH", KeyShortcutAction.MUTE));
         defaults.add(new KeyShortcut("RCTRL+KEY_F3", KeyShortcutAction.SCREEN_POWER));
         defaults.add(new KeyShortcut("RCTRL+KEY_BACKSPACE", KeyShortcutAction.BACK));

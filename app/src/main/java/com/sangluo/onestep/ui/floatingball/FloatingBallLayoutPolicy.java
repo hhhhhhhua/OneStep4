@@ -36,6 +36,8 @@ public final class FloatingBallLayoutPolicy {
     public static final float TRANSLATE_OFFSET_ITEM_RADII = 2.15f;
     /** Distance of the 小窗启动 control from the screenshot control, in item radii. */
     public static final float WINDOW_LAUNCH_OFFSET_ITEM_RADII = 2.15f;
+    /** Distance of the 录屏 control from the switch centre, in item radii. */
+    public static final float SCREEN_RECORD_OFFSET_ITEM_RADII = 4.3f;
     /** Minimum distance a satellite keeps from the screen edge, in item radii. */
     public static final float SATELLITE_EDGE_ITEM_RADII = 1.15f;
     /**
@@ -139,6 +141,21 @@ public final class FloatingBallLayoutPolicy {
                                           float heightPx) {
         return satelliteY(switchCenterY, itemRadiusPx, heightPx,
                 -SCREENSHOT_OFFSET_ITEM_RADII);
+    }
+
+    /**
+     * Horizontal centre of the 录屏 control: directly above the 截图 control on the same
+     * right-hand line so it never costs an app position.
+     */
+    public static float screenRecordCenterX(float switchCenterX, float itemRadiusPx) {
+        return screenshotCenterX(switchCenterX, itemRadiusPx);
+    }
+
+    /** Vertical centre of the 录屏 control: directly above the 截图 control. */
+    public static float screenRecordCenterY(float switchCenterY, float itemRadiusPx,
+                                            float heightPx) {
+        return satelliteY(switchCenterY, itemRadiusPx, heightPx,
+                -SCREEN_RECORD_OFFSET_ITEM_RADII);
     }
 
     /**

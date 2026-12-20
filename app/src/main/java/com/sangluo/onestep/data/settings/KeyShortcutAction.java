@@ -9,6 +9,7 @@ public enum KeyShortcutAction {
     BACKGROUND_APP("放入后台"),
     SCREEN_OCR("识屏"),
     SCREENSHOT("截图"),
+    SCREEN_RECORD("录屏"),
     BACK("返回"),
     MUTE("静音"),
     SCREEN_POWER("手机息屏/亮屏"),

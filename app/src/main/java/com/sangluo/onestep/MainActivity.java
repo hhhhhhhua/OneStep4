@@ -36,6 +36,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -88,6 +89,7 @@ import androidx.core.content.FileProvider;
 
 import com.sangluo.onestep.constant.CommonConstant;
 import com.sangluo.onestep.ui.OneStepToast;
+import com.sangluo.onestep.ui.format.DurationFormatter;
 import com.sangluo.onestep.data.settings.FloatingBallAppListPolicy;
 import com.sangluo.onestep.data.settings.KeyShortcutAction;
 import com.sangluo.onestep.data.settings.KeyShortcut;
@@ -122,6 +124,9 @@ import com.sangluo.onestep.feature.layout.SlotLayout;
 import com.sangluo.onestep.feature.logging.SessionLogRecorder;
 import com.sangluo.onestep.feature.screenshot.ScreenshotCaptureClient;
 import com.sangluo.onestep.feature.screenshot.ScreenshotEditorActivity;
+import com.sangluo.onestep.feature.screenrecord.RecordingDisplayOption;
+import com.sangluo.onestep.feature.screenrecord.ScreenRecordingController;
+import com.sangluo.onestep.feature.screenrecord.ScreenRecordingPickerDialog;
 import com.sangluo.onestep.feature.tasks.RunningTaskAppResolver;
 import com.sangluo.onestep.feature.tasks.RunningTaskCatalog;
 import com.sangluo.onestep.frida.FridaBridge;
@@ -160,6 +165,7 @@ import com.sangluo.onestep.ui.window.WindowLayoutCalculator;
 import com.sangluo.onestep.ui.window.WindowLayoutModePolicy;
 import com.sangluo.onestep.utils.DeviceUtil;
 import com.sangluo.onestep.utils.ExtDisplayUtil;
+import com.sangluo.onestep.utils.ReflectUtil;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 import com.sangluo.onestep.utils.SysServiceObjUtil;
 import com.sangluo.onestep.view.EdgeBackIndicatorView;
@@ -398,6 +404,7 @@ public class MainActivity extends Activity {
     private boolean notificationListenerBindForcePending;
     private int floatingBallOpacity = 100;
     private FloatingBallController floatingBallController;
+    private ScreenRecordingController screenRecordingController;
     private boolean screenshotEditorOpen;
     private boolean screenshotCaptureInFlight;
     private long screenOcrActivatedAtUptime;
@@ -555,6 +562,9 @@ public class MainActivity extends Activity {
                 break;
             case SCREENSHOT:
                 toggleScreenshot();
+                break;
+            case SCREEN_RECORD:
+                toggleScreenRecordingShortcut();
                 break;
             case BACK:
                 sendBackShortcut();
@@ -1095,6 +1105,20 @@ public class MainActivity extends Activity {
     private LinearLayout topNavLeftControls;
     private LinearLayout topNavRightControls;
     private TextClock topNavClockView;
+    private TextView topNavTitleView;
+    private View screenRecordingFloatingView;
+    private TextView screenRecordingFloatingTimeView;
+    private final Runnable screenRecordingOverlayTicker = new Runnable() {
+        @Override public void run() {
+            if (screenRecordingController == null
+                    || !screenRecordingController.isRecording()) {
+                updateScreenRecordingOverlayVisibility();
+                return;
+            }
+            updateScreenRecordingOverlayTime();
+            mainHandler.postDelayed(this, 500L);
+        }
+    };
     private ImageView topNavSettingsControl;
     private ImageView topNavAudioOutputControl;
     private ImageView topNavExpandLeftControl;
@@ -1348,6 +1372,21 @@ public class MainActivity extends Activity {
         efficientLayoutStore = new EfficientLayoutStore(this);
         slotLayoutStore = new SlotLayoutStore(this);
         settingsPanelController = createSettingsPanelController();
+        screenRecordingController = new ScreenRecordingController(this, persistentRootShell,
+                new ScreenRecordingController.Listener() {
+                    @Override public void onRecordingStateChanged(boolean recording) {
+                        updateScreenRecordingOverlayVisibility();
+                    }
+
+                    @Override public void onRecordingResult(boolean success, String message,
+                                                            String path) {
+                        if (!activityDestroyed && !TextUtils.isEmpty(message)) {
+                            OneStepToast.makeText(MainActivity.this, message,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        updateScreenRecordingOverlayVisibility();
+                    }
+                });
         topPanelController = createTopPanelController();
         windowAnimationController = createWindowAnimationController();
         initializeEmbeddedBridgeState();
@@ -3079,6 +3118,11 @@ public class MainActivity extends Activity {
         if (replacementActivity == this) {
             defaultDisplayInstance.clear();
         }
+        mainHandler.removeCallbacks(screenRecordingOverlayTicker);
+        if (screenRecordingController != null) {
+            screenRecordingController.shutdown();
+            screenRecordingController = null;
+        }
         if (nonDefaultDisplayHomeRelay) {
             launcherIconExecutor.shutdownNow();
             imageDragIoExecutor.shutdownNow();
@@ -4396,6 +4440,54 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
                 dp(172), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         navRoot.addView(title, titleLp);
+        topNavTitleView = title;
+
+        LinearLayout recordingOverlay = new LinearLayout(this);
+        recordingOverlay.setOrientation(LinearLayout.HORIZONTAL);
+        recordingOverlay.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable recordingBackground = new GradientDrawable();
+        recordingBackground.setShape(GradientDrawable.RECTANGLE);
+        recordingBackground.setCornerRadius(dp(14));
+        recordingBackground.setColor(0x73000000);
+        recordingOverlay.setBackground(recordingBackground);
+        recordingOverlay.setPadding(dp(9), dp(2), dp(4), dp(2));
+        TextView recordingLabel = new TextView(this);
+        recordingLabel.setText("正在录屏");
+        recordingLabel.setTextColor(0xd9ffffff);
+        recordingLabel.setSingleLine(true);
+        recordingLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        setDpTextSize(recordingLabel, 12);
+        recordingOverlay.addView(recordingLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView recordingTime = new TextView(this);
+        recordingTime.setText("0:00");
+        recordingTime.setTextColor(0xb3ffffff);
+        recordingTime.setSingleLine(true);
+        setDpTextSize(recordingTime, 11);
+        LinearLayout.LayoutParams recordingTimeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        recordingTimeLp.leftMargin = dp(5);
+        recordingTimeLp.rightMargin = dp(4);
+        recordingOverlay.addView(recordingTime, recordingTimeLp);
+        ImageView recordingStop = new ImageView(this);
+        GradientDrawable recordingStopBackground = new GradientDrawable();
+        recordingStopBackground.setShape(GradientDrawable.OVAL);
+        recordingStopBackground.setColor(0xffff3b30);
+        recordingStop.setBackground(recordingStopBackground);
+        recordingStop.setContentDescription("停止录屏");
+        recordingStop.setClickable(true);
+        recordingStop.setFocusable(true);
+        recordingStop.setOnClickListener(v -> stopScreenRecording());
+        recordingOverlay.addView(recordingStop, new LinearLayout.LayoutParams(
+                dp(18), dp(18)));
+        FrameLayout.LayoutParams recordingOverlayLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER);
+        navRoot.addView(recordingOverlay, recordingOverlayLp);
+        recordingOverlay.setVisibility(View.GONE);
+        screenRecordingFloatingView = recordingOverlay;
+        screenRecordingFloatingTimeView = recordingTime;
+        updateScreenRecordingOverlayVisibility();
 
         topNavRightControls = new LinearLayout(this);
         topNavRightControls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -12804,6 +12896,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onScreenRecord() {
+                showScreenRecordingDisplayPicker();
+            }
+
+            @Override
             public void onOpenNotification(
                     MediaNotificationListenerService.NotificationSnapshot notification) {
                 openNotificationFromPanel(notification);
@@ -14580,6 +14677,174 @@ public class MainActivity extends Activity {
         }
         int slash = component.indexOf('/');
         return slash > 0 ? component.substring(0, slash) : "";
+    }
+
+    private void updateScreenRecordingOverlayVisibility() {
+        boolean recording = screenRecordingController != null
+                && screenRecordingController.isRecording();
+        if (topNavTitleView != null) {
+            topNavTitleView.setVisibility(recording ? View.GONE : View.VISIBLE);
+        }
+        if (screenRecordingFloatingView != null) {
+            screenRecordingFloatingView.setVisibility(recording ? View.VISIBLE : View.GONE);
+        }
+        mainHandler.removeCallbacks(screenRecordingOverlayTicker);
+        if (recording) {
+            updateScreenRecordingOverlayTime();
+            mainHandler.post(screenRecordingOverlayTicker);
+        }
+    }
+
+    private void updateScreenRecordingOverlayTime() {
+        if (screenRecordingFloatingTimeView == null || screenRecordingController == null) {
+            return;
+        }
+        screenRecordingFloatingTimeView.setText(DurationFormatter.formatDuration(
+                screenRecordingController.elapsedMs()));
+    }
+
+    private void toggleScreenRecordingShortcut() {
+        if (screenRecordingController == null) {
+            return;
+        }
+        if (screenRecordingController.isRecording()) {
+            stopScreenRecording();
+            return;
+        }
+        if (screenRecordingController.isBusy()) {
+            return;
+        }
+        showScreenRecordingDisplayPicker();
+    }
+
+    private void stopScreenRecording() {
+        if (screenRecordingController != null) {
+            screenRecordingController.stop();
+        }
+    }
+
+    private void showScreenRecordingDisplayPicker() {
+        if (activityDestroyed || exitOneStepPending || screenRecordingController == null) {
+            return;
+        }
+        if (screenRecordingController.isRecording()) {
+            OneStepToast.makeText(this, "正在录屏中，点击顶部红点或按录屏快捷键停止",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (screenRecordingController.isBusy()) {
+            return;
+        }
+        List<RecordingDisplayOption> options = buildRecordingDisplayOptions();
+        ScreenRecordingPickerDialog.show(this, options, persistentRootShell::run,
+                option -> {
+                    if (screenRecordingController == null || option == null) {
+                        return;
+                    }
+                    if (!screenRecordingController.start(option.displayId)) {
+                        OneStepToast.makeText(this, "正在启动录屏",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    private List<RecordingDisplayOption> buildRecordingDisplayOptions() {
+        List<RecordingDisplayOption> options = new ArrayList<>();
+        Set<Integer> addedDisplayIds = new HashSet<>();
+        DisplayManager displayManager =
+                (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        for (int slot = 0; slot < SLOT_CAPACITY; slot++) {
+            EmbeddedAppHost host = embeddedHosts[slot];
+            if (!(host instanceof RootVirtualDisplayHost)) {
+                continue;
+            }
+            int displayId = ((RootVirtualDisplayHost) host).getDisplayId();
+            if (displayId <= Display.DEFAULT_DISPLAY || addedDisplayIds.contains(displayId)) {
+                continue;
+            }
+            LauncherApp app = windowApps[slot];
+            if (app == null || embeddedSlotClosing[slot]) {
+                continue;
+            }
+            Display display = displayManager == null ? null : displayManager.getDisplay(displayId);
+            if (display == null || !display.isValid()) {
+                continue;
+            }
+            options.add(new RecordingDisplayOption(displayId, app.label,
+                    "应用显示 · " + displaySizeText(display), app.icon));
+            addedDisplayIds.add(displayId);
+        }
+        for (LayoutSlotSession session : layoutSessions.values()) {
+            if (session == null || session.host == null) {
+                continue;
+            }
+            for (EmbeddedLayoutHost.HostedAppDisplay hosted
+                    : session.host.activeAppDisplays()) {
+                int displayId = hosted.displayId;
+                if (!addedDisplayIds.add(displayId)) {
+                    continue;
+                }
+                Display display = displayManager == null ? null
+                        : displayManager.getDisplay(displayId);
+                if (display == null || !display.isValid()) {
+                    continue;
+                }
+                options.add(new RecordingDisplayOption(displayId, hosted.app.label,
+                        "高效布局 · " + displaySizeText(display), hosted.app.icon));
+            }
+        }
+        int activityDisplayId = getActivityDisplayId();
+        Display activityDisplay = displayManager == null ? null
+                : displayManager.getDisplay(activityDisplayId);
+        if (activityDisplay != null && activityDisplay.isValid()
+                && addedDisplayIds.add(activityDisplayId)) {
+            options.add(new RecordingDisplayOption(activityDisplayId, "OneStep",
+                    "当前屏幕 · " + displaySizeText(activityDisplay), null));
+        }
+        if (displayManager != null) {
+            for (Display display : displayManager.getDisplays()) {
+                if (display == null || !display.isValid()
+                        || display.getState() == Display.STATE_OFF
+                        || !isPhysicalDisplay(display)) {
+                    continue;
+                }
+                int displayId = display.getDisplayId();
+                if (!addedDisplayIds.add(displayId)) {
+                    continue;
+                }
+                String label = displayId == Display.DEFAULT_DISPLAY
+                        ? "手机屏幕" : display.getName();
+                if (TextUtils.isEmpty(label)) {
+                    label = "外接屏幕";
+                }
+                options.add(new RecordingDisplayOption(displayId, label,
+                        "系统屏幕 · " + displaySizeText(display), null));
+            }
+        }
+        return options;
+    }
+
+    private static boolean isPhysicalDisplay(Display display) {
+        try {
+            Object type = ReflectUtil.invokeMethodVal(Display.class, "getType", display);
+            if (type instanceof Integer) {
+                int value = (Integer) type;
+                return value == ExtDisplayUtil.TYPE_INTERNAL
+                        || value == ExtDisplayUtil.TYPE_EXTERNAL;
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Cannot resolve display type", error);
+        }
+        return display.getDisplayId() == Display.DEFAULT_DISPLAY;
+    }
+
+    private static String displaySizeText(Display display) {
+        Point size = new Point();
+        try {
+            display.getRealSize(size);
+        } catch (RuntimeException ignored) {
+        }
+        return size.x > 0 && size.y > 0 ? size.x + "×" + size.y : "未知分辨率";
     }
 
     private void startScreenshotCapture() {

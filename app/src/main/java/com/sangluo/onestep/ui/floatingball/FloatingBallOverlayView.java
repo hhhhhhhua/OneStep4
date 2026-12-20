@@ -49,6 +49,8 @@ public final class FloatingBallOverlayView extends View {
     private static final int KILL_BACKGROUND_DARK = 0xffb3261e;
     private static final int SCREENSHOT_BACKGROUND_LIGHT = 0xff5b9bff;
     private static final int SCREENSHOT_BACKGROUND_DARK = 0xff2557d6;
+    private static final int SCREEN_RECORD_BACKGROUND_LIGHT = 0xffff4d4f;
+    private static final int SCREEN_RECORD_BACKGROUND_DARK = 0xffc41a1e;
     private static final int NOTIFICATION_BACKGROUND_LIGHT = 0xffe8a33d;
     private static final int NOTIFICATION_BACKGROUND_DARK = 0xffb57515;
     private static final int BACKGROUND_ACTION_LIGHT = 0xff8b7cf6;
@@ -89,6 +91,9 @@ public final class FloatingBallOverlayView extends View {
     private final Paint killGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint screenshotBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint screenshotGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint screenRecordBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint screenRecordGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint screenRecordDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint notificationBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint notificationGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint backgroundActionBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -118,6 +123,7 @@ public final class FloatingBallOverlayView extends View {
     private boolean ocrHighlighted;
     private boolean killHighlighted;
     private boolean screenshotHighlighted;
+    private boolean screenRecordHighlighted;
     private boolean notificationHighlighted;
     private boolean backgroundActionHighlighted;
     private boolean efficientLayoutHighlighted;
@@ -182,6 +188,11 @@ public final class FloatingBallOverlayView extends View {
         screenshotGlyphPaint.setStrokeWidth(dp(1.8f));
         screenshotGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
         screenshotGlyphPaint.setStrokeJoin(Paint.Join.ROUND);
+        screenRecordGlyphPaint.setStyle(Paint.Style.STROKE);
+        screenRecordGlyphPaint.setColor(Color.WHITE);
+        screenRecordGlyphPaint.setStrokeWidth(dp(1.9f));
+        screenRecordDotPaint.setStyle(Paint.Style.FILL);
+        screenRecordDotPaint.setColor(Color.WHITE);
         notificationGlyphPaint.setStyle(Paint.Style.STROKE);
         notificationGlyphPaint.setColor(Color.WHITE);
         notificationGlyphPaint.setStrokeWidth(dp(1.9f));
@@ -238,6 +249,7 @@ public final class FloatingBallOverlayView extends View {
         this.ocrHighlighted = false;
         this.killHighlighted = false;
         this.screenshotHighlighted = false;
+        this.screenRecordHighlighted = false;
         this.notificationHighlighted = false;
         this.backgroundActionHighlighted = false;
         this.efficientLayoutHighlighted = false;
@@ -277,6 +289,14 @@ public final class FloatingBallOverlayView extends View {
             return;
         }
         screenshotHighlighted = highlighted;
+        invalidate();
+    }
+
+    public void setScreenRecordHighlighted(boolean highlighted) {
+        if (screenRecordHighlighted == highlighted) {
+            return;
+        }
+        screenRecordHighlighted = highlighted;
         invalidate();
     }
 
@@ -367,6 +387,7 @@ public final class FloatingBallOverlayView extends View {
                 ocrHighlighted = false;
                 killHighlighted = false;
                 screenshotHighlighted = false;
+                screenRecordHighlighted = false;
                 notificationHighlighted = false;
                 backgroundActionHighlighted = false;
                 efficientLayoutHighlighted = false;
@@ -438,6 +459,7 @@ public final class FloatingBallOverlayView extends View {
             drawScreenOcr(canvas, centers[0], centers[1]);
             drawKill(canvas, centers[0], centers[1]);
             drawScreenshot(canvas, centers[0], centers[1]);
+            drawScreenRecord(canvas, centers[0], centers[1]);
             drawNotification(canvas, centers[0], centers[1]);
             drawBackgroundAction(canvas, centers[0], centers[1]);
             drawEfficientLayout(canvas, centers[0], centers[1]);
@@ -571,6 +593,30 @@ public final class FloatingBallOverlayView extends View {
             canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
         }
         drawScreenshotGlyph(canvas, cx, cy, drawRadius);
+    }
+
+    /**
+     * 录屏 control: directly above the 截图 control, in both layers, so it never takes a
+     * ring app slot.
+     */
+    private void drawScreenRecord(Canvas canvas, float switchCx, float switchCy) {
+        float cx = FloatingBallLayoutPolicy.screenRecordCenterX(switchCx, itemRadiusPx);
+        float cy = FloatingBallLayoutPolicy.screenRecordCenterY(
+                switchCy, itemRadiusPx, getHeight());
+        float baseRadius = itemRadiusPx * 0.86f;
+        float drawRadius = screenRecordHighlighted ? baseRadius * 1.12f : baseRadius;
+
+        screenRecordBackgroundPaint.setShader(new LinearGradient(
+                cx - drawRadius, cy - drawRadius, cx + drawRadius, cy + drawRadius,
+                SCREEN_RECORD_BACKGROUND_LIGHT, SCREEN_RECORD_BACKGROUND_DARK,
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, drawRadius, screenRecordBackgroundPaint);
+        screenRecordBackgroundPaint.setShader(null);
+        canvas.drawCircle(cx, cy, drawRadius, itemStrokePaint);
+        if (screenRecordHighlighted) {
+            canvas.drawCircle(cx, cy, drawRadius + dp(3), highlightPaint);
+        }
+        drawScreenRecordGlyph(canvas, cx, cy, drawRadius);
     }
 
     /**
@@ -827,6 +873,12 @@ public final class FloatingBallOverlayView extends View {
                 notificationGlyphPaint);
     }
 
+    /** Record glyph: an outlined lens with a solid centre dot. */
+    private void drawScreenRecordGlyph(Canvas canvas, float cx, float cy, float radius) {
+        canvas.drawCircle(cx, cy, radius * 0.38f, screenRecordGlyphPaint);
+        canvas.drawCircle(cx, cy, radius * 0.20f, screenRecordDotPaint);
+    }
+
     /** Camera glyph: rounded body, top bump and a lens. */
     private void drawScreenshotGlyph(Canvas canvas, float cx, float cy, float radius) {
         float halfWidth = radius * 0.46f;
@@ -871,7 +923,8 @@ public final class FloatingBallOverlayView extends View {
     private void drawCaption(Canvas canvas, float alpha) {
         FloatingBallItem highlightedItem = highlighted >= 0 && highlighted < items.size()
                 ? items.get(highlighted) : null;
-        String text = screenshotHighlighted ? "截图"
+        String text = screenRecordHighlighted ? "录屏"
+                : screenshotHighlighted ? "截图"
                 : killHighlighted ? "杀死应用"
                 : ocrHighlighted ? "识屏"
                 : notificationHighlighted ? "通知"

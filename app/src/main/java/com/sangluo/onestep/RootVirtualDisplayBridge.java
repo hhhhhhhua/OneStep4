@@ -11,7 +11,9 @@ import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.net.Uri;
+import android.hardware.display.VirtualDisplayConfig;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -74,6 +76,10 @@ public final class RootVirtualDisplayBridge extends Binder {
             IBinder.FIRST_CALL_TRANSACTION + 8;
     public static final int TRANSACTION_QUERY_SHORTCUTS =
             IBinder.FIRST_CALL_TRANSACTION + 10;
+    public static final int TRANSACTION_CREATE_MIRROR_DISPLAY =
+            IBinder.FIRST_CALL_TRANSACTION + 11;
+    public static final int TRANSACTION_RELEASE_MIRROR_DISPLAY =
+            IBinder.FIRST_CALL_TRANSACTION + 12;
     private static final int ROOT_UID = 0;
     private static final long LAUNCH_BYPASS_TIMEOUT_MS = 3000L;
     private static final long ROUTING_INPUT_ARM_TIMEOUT_MS = 5000L;
@@ -83,6 +89,9 @@ public final class RootVirtualDisplayBridge extends Binder {
     private final DisplayManager displayManager;
     private volatile String cachedAppApkPath = "";
     private final Map<Integer, DisplayRecord> displays = new HashMap<>();
+    private final Object mirrorDisplayLock = new Object();
+    private VirtualDisplay mirrorDisplay;
+    private Surface mirrorSurface;
     private final Object launchRoutingLock = new Object();
     private final Map<String, LaunchBypass> launchBypasses = new HashMap<>();
     private final Map<Integer, String> displayTopPackages = new HashMap<>();
@@ -185,6 +194,12 @@ public final class RootVirtualDisplayBridge extends Binder {
                     return true;
                 case TRANSACTION_QUERY_SHORTCUTS:
                     handleQueryShortcuts(data, reply);
+                    return true;
+                case TRANSACTION_CREATE_MIRROR_DISPLAY:
+                    handleCreateMirrorDisplay(data, reply);
+                    return true;
+                case TRANSACTION_RELEASE_MIRROR_DISPLAY:
+                    handleReleaseMirrorDisplay(reply);
                     return true;
                 default:
                     return super.onTransact(code, data, reply, flags);
@@ -413,6 +428,123 @@ public final class RootVirtualDisplayBridge extends Binder {
         }
         reply.writeNoException();
         reply.writeInt(released ? 1 : 0);
+    }
+
+    /**
+     * Creates a headless virtual display that mirrors an existing display's content
+     * into the supplied encoder surface through WindowManager's content recorder.
+     */
+    private void handleCreateMirrorDisplay(Parcel data, Parcel reply) {
+        String name = data.readString();
+        int width = data.readInt();
+        int height = data.readInt();
+        int densityDpi = data.readInt();
+        Surface surface = readSurface(data);
+        int sourceDisplayId = data.readInt();
+        int requestedFlags = data.readInt();
+        int createdDisplayId = -1;
+        String failure = "";
+        synchronized (mirrorDisplayLock) {
+            releaseMirrorDisplayLocked();
+            Surface ownedSurface = surface;
+            try {
+                if (Build.VERSION.SDK_INT < 34) {
+                    throw new IllegalStateException("mirror virtual display requires Android 14+");
+                }
+                if (ownedSurface == null || !ownedSurface.isValid()) {
+                    throw new IllegalArgumentException("invalid encoder surface");
+                }
+                if (width <= 0 || height <= 0 || densityDpi <= 0) {
+                    throw new IllegalArgumentException("invalid display size " + width + "x" + height);
+                }
+                DisplayManager manager = (DisplayManager) context.getSystemService(
+                        Context.DISPLAY_SERVICE);
+                if (manager == null) {
+                    throw new IllegalStateException("DisplayManager unavailable");
+                }
+                VirtualDisplayConfig.Builder builder = new VirtualDisplayConfig.Builder(
+                        name, width, height, densityDpi)
+                        .setSurface(ownedSurface)
+                        .setFlags(requestedFlags);
+                Method setMirror = VirtualDisplayConfig.Builder.class.getMethod(
+                        "setDisplayIdToMirror", int.class);
+                setMirror.invoke(builder, sourceDisplayId);
+                try {
+                    Method setWindowManagerMirroring =
+                            VirtualDisplayConfig.Builder.class.getMethod(
+                                    "setWindowManagerMirroringEnabled", boolean.class);
+                    // WindowManager records the source display only when it is not
+                    // responsible for mirroring the virtual display itself.
+                    setWindowManagerMirroring.invoke(builder, false);
+                } catch (NoSuchMethodException ignored) {
+                }
+                VirtualDisplay virtualDisplay = manager.createVirtualDisplay(builder.build());
+                if (virtualDisplay == null) {
+                    throw new IllegalStateException("createVirtualDisplay returned null");
+                }
+                Display display = virtualDisplay.getDisplay();
+                if (display == null) {
+                    virtualDisplay.release();
+                    throw new IllegalStateException("virtual display has no Display");
+                }
+                ownedSurface = null;
+                mirrorDisplay = virtualDisplay;
+                mirrorSurface = surface;
+                createdDisplayId = display.getDisplayId();
+                Log.i(TAG, "Recording mirror display created id=" + createdDisplayId
+                        + " source=" + sourceDisplayId
+                        + " size=" + width + "x" + height
+                        + " flags=0x" + Integer.toHexString(requestedFlags));
+            } catch (Throwable error) {
+                Throwable cause = error instanceof java.lang.reflect.InvocationTargetException
+                        && ((java.lang.reflect.InvocationTargetException) error).getCause() != null
+                        ? ((java.lang.reflect.InvocationTargetException) error).getCause() : error;
+                failure = SystemServiceFailurePolicy.describeCauseChain(cause);
+                Log.w(TAG, "Recording mirror display failed: " + failure);
+                if (ownedSurface != null) {
+                    try {
+                        ownedSurface.release();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                releaseMirrorDisplayLocked();
+                createdDisplayId = -1;
+            }
+        }
+        reply.writeNoException();
+        reply.writeInt(createdDisplayId);
+        reply.writeString(failure);
+    }
+
+    private void handleReleaseMirrorDisplay(Parcel reply) {
+        synchronized (mirrorDisplayLock) {
+            releaseMirrorDisplayLocked();
+        }
+        reply.writeNoException();
+        reply.writeInt(1);
+    }
+
+    private void releaseMirrorDisplayLocked() {
+        VirtualDisplay display = mirrorDisplay;
+        Surface surface = mirrorSurface;
+        mirrorDisplay = null;
+        mirrorSurface = null;
+        if (display != null) {
+            try {
+                display.setSurface(null);
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                display.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (surface != null) {
+            try {
+                surface.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private void handleRegisterLaunchCallback(Parcel data, Parcel reply) {

@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -224,6 +225,35 @@ public final class EmbeddedLayoutHost implements EmbeddedAppHost {
 
     public EfficientLayout currentLayout() {
         return layout;
+    }
+
+    /** Every app host currently running inside this open layout. */
+    public List<HostedAppDisplay> activeAppDisplays() {
+        List<HostedAppDisplay> result = new ArrayList<>();
+        if (closing) {
+            return result;
+        }
+        for (Entry entry : entries) {
+            if (entry == null || entry.host == null || entry.app == null) {
+                continue;
+            }
+            int displayId = entry.host.getDisplayId();
+            if (displayId <= Display.DEFAULT_DISPLAY) {
+                continue;
+            }
+            result.add(new HostedAppDisplay(displayId, entry.app));
+        }
+        return result;
+    }
+
+    public static final class HostedAppDisplay {
+        public final int displayId;
+        public final LauncherApp app;
+
+        HostedAppDisplay(int displayId, LauncherApp app) {
+            this.displayId = displayId;
+            this.app = app;
+        }
     }
 
     public String id() {

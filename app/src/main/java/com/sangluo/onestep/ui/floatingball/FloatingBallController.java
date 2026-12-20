@@ -129,6 +129,9 @@ public final class FloatingBallController {
         /** Captures the display and opens the screenshot editor. */
         void onScreenshot();
 
+        /** Opens the display picker to start screen recording. */
+        void onScreenRecord();
+
         /** Opens the notification's application inside OneStep. */
         void onOpenNotification(
                 MediaNotificationListenerService.NotificationSnapshot notification);
@@ -228,6 +231,10 @@ public final class FloatingBallController {
     private boolean screenshotHighlighted;
     private float screenshotCenterX;
     private float screenshotCenterY;
+    /** Screen-positioned record control, above the screenshot control. */
+    private boolean screenRecordHighlighted;
+    private float screenRecordCenterX;
+    private float screenRecordCenterY;
     /** Screen-positioned notification control, below the screen-recognition control. */
     private boolean notificationHighlighted;
     private float notificationCenterX;
@@ -635,6 +642,7 @@ public final class FloatingBallController {
         ocrHighlighted = false;
         killHighlighted = false;
         screenshotHighlighted = false;
+        screenRecordHighlighted = false;
         notificationHighlighted = false;
         backgroundActionHighlighted = false;
         efficientLayoutHighlighted = false;
@@ -648,6 +656,7 @@ public final class FloatingBallController {
             overlay.setOcrHighlighted(false);
             overlay.setKillHighlighted(false);
             overlay.setScreenshotHighlighted(false);
+            overlay.setScreenRecordHighlighted(false);
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
             overlay.setEfficientLayoutHighlighted(false);
@@ -689,6 +698,7 @@ public final class FloatingBallController {
         ocrHighlighted = false;
         killHighlighted = false;
         screenshotHighlighted = false;
+        screenRecordHighlighted = false;
         hideNotificationPanel();
         if (overlay != null) {
             setOverlayInteractive(false);
@@ -696,6 +706,7 @@ public final class FloatingBallController {
             overlay.setOcrHighlighted(false);
             overlay.setKillHighlighted(false);
             overlay.setScreenshotHighlighted(false);
+            overlay.setScreenRecordHighlighted(false);
             overlay.setNotificationHighlighted(false);
             overlay.setBackgroundActionHighlighted(false);
             overlay.setEfficientLayoutHighlighted(false);
@@ -1000,6 +1011,7 @@ public final class FloatingBallController {
         return isNear(x, y, ocrCenterX, ocrCenterY, threshold)
                 || isNear(x, y, killCenterX, killCenterY, threshold)
                 || isNear(x, y, screenshotCenterX, screenshotCenterY, threshold)
+                || isNear(x, y, screenRecordCenterX, screenRecordCenterY, threshold)
                 || isNear(x, y, notificationCenterX, notificationCenterY, threshold)
                 || isNear(x, y, backgroundActionCenterX, backgroundActionCenterY, threshold)
                 || isNear(x, y, efficientLayoutCenterX, efficientLayoutCenterY, threshold)
@@ -1043,6 +1055,7 @@ public final class FloatingBallController {
         setOcrHighlighted(false);
         setKillHighlighted(false);
         setScreenshotHighlighted(false);
+        setScreenRecordHighlighted(false);
         setNotificationHighlighted(false);
         setBackgroundActionHighlighted(false);
         setEfficientLayoutHighlighted(false);
@@ -1133,7 +1146,10 @@ public final class FloatingBallController {
                     break;
                 }
                 updateHighlightAt(rawX, rawY);
-                if (screenshotHighlighted) {
+                if (screenRecordHighlighted) {
+                    collapse();
+                    callbacks.onScreenRecord();
+                } else if (screenshotHighlighted) {
                     collapse();
                     callbacks.onScreenshot();
                 } else if (killHighlighted) {
@@ -1282,6 +1298,11 @@ public final class FloatingBallController {
         screenshotCenterY = FloatingBallLayoutPolicy.screenshotCenterY(
                 ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
         screenshotHighlighted = false;
+        screenRecordCenterX = FloatingBallLayoutPolicy.screenRecordCenterX(
+                ringCenters[0], itemRadiusPx);
+        screenRecordCenterY = FloatingBallLayoutPolicy.screenRecordCenterY(
+                ringCenters[1], itemRadiusPx, screenMetrics().heightPixels);
+        screenRecordHighlighted = false;
         notificationCenterX = FloatingBallLayoutPolicy.notificationCenterX(
                 ringCenters[0], itemRadiusPx);
         notificationCenterY = FloatingBallLayoutPolicy.notificationCenterY(
@@ -1407,198 +1428,55 @@ public final class FloatingBallController {
         float touchY = rawY - location[1];
         int index = FloatingBallLayoutPolicy.hitTest(ringCenters,
                 touchX, touchY, itemRadiusPx, hitSlopPx);
-        boolean onOcr = isOcrHit(touchX, touchY);
-        boolean onKill = isKillHit(touchX, touchY);
-        boolean onScreenshot = isScreenshotHit(touchX, touchY);
-        boolean onNotification = isNotificationHit(touchX, touchY);
-        boolean onBackgroundAction = isBackgroundActionHit(touchX, touchY);
-        boolean onEfficientLayout = isEfficientLayoutHit(touchX, touchY);
-        boolean onTaskManager = isTaskManagerHit(touchX, touchY);
-        boolean onNote = isNoteHit(touchX, touchY);
-        boolean onTranslate = isTranslateHit(touchX, touchY);
-        boolean onWindowLaunch = isWindowLaunchHit(touchX, touchY);
-        if ((onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onEfficientLayout || onTaskManager || onNote || onTranslate
-                || onWindowLaunch) && index >= 0) {
+        float[] satelliteX = {
+                ocrCenterX, killCenterX, screenshotCenterX, screenRecordCenterX,
+                notificationCenterX, backgroundActionCenterX, efficientLayoutCenterX,
+                taskManagerCenterX, noteCenterX, translateCenterX, windowLaunchCenterX};
+        float[] satelliteY = {
+                ocrCenterY, killCenterY, screenshotCenterY, screenRecordCenterY,
+                notificationCenterY, backgroundActionCenterY, efficientLayoutCenterY,
+                taskManagerCenterY, noteCenterY, translateCenterY, windowLaunchCenterY};
+        int bestSatellite = -1;
+        float bestDistance = Float.MAX_VALUE;
+        float ringDistance = index >= 0
+                ? distanceSquared(touchX, touchY,
+                        ringCenters[index * 2], ringCenters[index * 2 + 1])
+                : Float.MAX_VALUE;
+        float threshold = itemRadiusPx + hitSlopPx;
+        float thresholdSquared = threshold * threshold;
+        for (int satellite = 0; satellite < satelliteX.length; satellite++) {
+            float distance = distanceSquared(touchX, touchY,
+                    satelliteX[satellite], satelliteY[satellite]);
+            if (distance > thresholdSquared) {
+                continue;
+            }
             // The satellites sit close to the ring near 12 o'clock; nearest wins.
-            float ringDistance = distanceSquared(touchX, touchY,
-                    ringCenters[index * 2], ringCenters[index * 2 + 1]);
-            onOcr = onOcr && distanceSquared(touchX, touchY,
-                    ocrCenterX, ocrCenterY) < ringDistance;
-            onKill = onKill && distanceSquared(touchX, touchY,
-                    killCenterX, killCenterY) < ringDistance;
-            onScreenshot = onScreenshot && distanceSquared(touchX, touchY,
-                    screenshotCenterX, screenshotCenterY) < ringDistance;
-            onNotification = onNotification && distanceSquared(touchX, touchY,
-                    notificationCenterX, notificationCenterY) < ringDistance;
-            onBackgroundAction = onBackgroundAction && distanceSquared(touchX, touchY,
-                    backgroundActionCenterX, backgroundActionCenterY) < ringDistance;
-            onEfficientLayout = onEfficientLayout && distanceSquared(touchX, touchY,
-                    efficientLayoutCenterX, efficientLayoutCenterY) < ringDistance;
-            onTaskManager = onTaskManager && distanceSquared(touchX, touchY,
-                    taskManagerCenterX, taskManagerCenterY) < ringDistance;
-            onNote = onNote && distanceSquared(touchX, touchY,
-                    noteCenterX, noteCenterY) < ringDistance;
-            onTranslate = onTranslate && distanceSquared(touchX, touchY,
-                    translateCenterX, translateCenterY) < ringDistance;
-            onWindowLaunch = onWindowLaunch && distanceSquared(touchX, touchY,
-                    windowLaunchCenterX, windowLaunchCenterY) < ringDistance;
+            if (distance >= ringDistance) {
+                continue;
+            }
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestSatellite = satellite;
+            }
         }
-        if (onOcr || onKill || onScreenshot || onNotification || onBackgroundAction
-                || onEfficientLayout || onTaskManager || onNote || onTranslate
-                || onWindowLaunch) {
-            float bestDistance = Float.MAX_VALUE;
-            boolean bestOcr = false;
-            boolean bestKill = false;
-            boolean bestScreenshot = false;
-            boolean bestNotification = false;
-            boolean bestBackgroundAction = false;
-            boolean bestEfficientLayout = false;
-            boolean bestTaskManager = false;
-            boolean bestNote = false;
-            boolean bestTranslate = false;
-            boolean bestWindowLaunch = false;
-            if (onOcr) {
-                bestDistance = distanceSquared(touchX, touchY, ocrCenterX, ocrCenterY);
-                bestOcr = true;
-            }
-            if (onKill) {
-                float distance = distanceSquared(touchX, touchY, killCenterX, killCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = true;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                }
-            }
-            if (onScreenshot) {
-                float distance = distanceSquared(
-                        touchX, touchY, screenshotCenterX, screenshotCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = true;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestTaskManager = false;
-                }
-            }
-            if (onNotification) {
-                float distance = distanceSquared(
-                        touchX, touchY, notificationCenterX, notificationCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = true;
-                    bestBackgroundAction = false;
-                    bestTaskManager = false;
-                }
-            }
-            if (onBackgroundAction) {
-                float distance = distanceSquared(touchX, touchY,
-                        backgroundActionCenterX, backgroundActionCenterY);
-                if (distance < bestDistance) {
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = true;
-                    bestTaskManager = false;
-                }
-            }
-            if (onEfficientLayout) {
-                float distance = distanceSquared(touchX, touchY,
-                        efficientLayoutCenterX, efficientLayoutCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestEfficientLayout = true;
-                }
-            }
-            if (onTaskManager) {
-                float distance = distanceSquared(touchX, touchY,
-                        taskManagerCenterX, taskManagerCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestEfficientLayout = false;
-                    bestTaskManager = true;
-                }
-            }
-            if (onNote) {
-                float distance = distanceSquared(touchX, touchY, noteCenterX, noteCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestEfficientLayout = false;
-                    bestTaskManager = false;
-                    bestNote = true;
-                }
-            }
-            if (onTranslate) {
-                float distance = distanceSquared(
-                        touchX, touchY, translateCenterX, translateCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestEfficientLayout = false;
-                    bestTaskManager = false;
-                    bestNote = false;
-                    bestTranslate = true;
-                }
-            }
-            if (onWindowLaunch) {
-                float distance = distanceSquared(
-                        touchX, touchY, windowLaunchCenterX, windowLaunchCenterY);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    bestOcr = false;
-                    bestKill = false;
-                    bestScreenshot = false;
-                    bestNotification = false;
-                    bestBackgroundAction = false;
-                    bestEfficientLayout = false;
-                    bestTaskManager = false;
-                    bestNote = false;
-                    bestTranslate = false;
-                    bestWindowLaunch = true;
-                }
-            }
-            onOcr = bestOcr;
-            onKill = bestKill;
-            onScreenshot = bestScreenshot;
-            onNotification = bestNotification;
-            onBackgroundAction = bestBackgroundAction;
-            onEfficientLayout = bestEfficientLayout;
-            onTaskManager = bestTaskManager;
-            onNote = bestNote;
-            onTranslate = bestTranslate;
-            onWindowLaunch = bestWindowLaunch;
+        boolean onOcr = bestSatellite == 0;
+        boolean onKill = bestSatellite == 1;
+        boolean onScreenshot = bestSatellite == 2;
+        boolean onScreenRecord = bestSatellite == 3;
+        boolean onNotification = bestSatellite == 4;
+        boolean onBackgroundAction = bestSatellite == 5;
+        boolean onEfficientLayout = bestSatellite == 6;
+        boolean onTaskManager = bestSatellite == 7;
+        boolean onNote = bestSatellite == 8;
+        boolean onTranslate = bestSatellite == 9;
+        boolean onWindowLaunch = bestSatellite == 10;
+        if (bestSatellite >= 0) {
             index = -1;
         }
         setOcrHighlighted(onOcr);
         setKillHighlighted(onKill);
         setScreenshotHighlighted(onScreenshot);
+        setScreenRecordHighlighted(onScreenRecord);
         setNotificationHighlighted(onNotification);
         setBackgroundActionHighlighted(onBackgroundAction);
         setEfficientLayoutHighlighted(onEfficientLayout);
@@ -1725,6 +1603,22 @@ public final class FloatingBallController {
         screenshotHighlighted = highlighted;
         if (overlay != null) {
             overlay.setScreenshotHighlighted(highlighted);
+        }
+        if (highlighted) {
+            cancelDwell();
+            if (!hoverHighlighting && ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+    }
+
+    private void setScreenRecordHighlighted(boolean highlighted) {
+        if (screenRecordHighlighted == highlighted) {
+            return;
+        }
+        screenRecordHighlighted = highlighted;
+        if (overlay != null) {
+            overlay.setScreenRecordHighlighted(highlighted);
         }
         if (highlighted) {
             cancelDwell();
@@ -1956,7 +1850,10 @@ public final class FloatingBallController {
                 lastRawX = rawX;
                 lastRawY = rawY;
                 updateHighlightAt(rawX, rawY);
-                if (screenshotHighlighted) {
+                if (screenRecordHighlighted) {
+                    collapse();
+                    callbacks.onScreenRecord();
+                } else if (screenshotHighlighted) {
                     collapse();
                     callbacks.onScreenshot();
                 } else if (killHighlighted) {

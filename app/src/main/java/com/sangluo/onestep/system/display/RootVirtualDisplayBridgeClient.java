@@ -97,6 +97,51 @@ public final class RootVirtualDisplayBridgeClient {
                 });
     }
 
+    /**
+     * Creates a headless virtual display mirroring {@code sourceDisplayId} into
+     * {@code surface}. Returns the new display id, or -1 when creation failed.
+     */
+    public int createMirrorDisplay(String bridgeToken, String name, int width, int height,
+                                   int densityDpi, Surface surface, int sourceDisplayId,
+                                   int flags) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            IBinder target = requireService();
+            writeHeader(data, bridgeToken);
+            data.writeString(name);
+            data.writeInt(width);
+            data.writeInt(height);
+            data.writeInt(densityDpi);
+            writeSurface(data, surface);
+            data.writeInt(sourceDisplayId);
+            data.writeInt(flags);
+            target.transact(RootVirtualDisplayBridge.TRANSACTION_CREATE_MIRROR_DISPLAY,
+                    data, reply, 0);
+            reply.readException();
+            int displayId = reply.readInt();
+            String failure = reply.readString();
+            if (displayId <= 0) {
+                Log.w(TAG, "Root mirror display create failed: " + failure);
+            }
+            return displayId;
+        } catch (RemoteException | RuntimeException e) {
+            service = null;
+            Log.w(TAG, "Root mirror display create failed: " + describe(e));
+            return -1;
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    /** Releases the current recording mirror display, if any. */
+    public boolean releaseMirrorDisplay(String bridgeToken) {
+        return transactBoolean(bridgeToken,
+                RootVirtualDisplayBridge.TRANSACTION_RELEASE_MIRROR_DISPLAY, data -> {
+                });
+    }
+
     /** Returns the launcher shortcuts published by apps for one Android user. */
     public List<ShortcutEntry> queryShortcuts(String bridgeToken, int userId,
                                               int iconSizePx, int densityDpi) {
