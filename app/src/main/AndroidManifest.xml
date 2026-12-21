@@ -24,6 +24,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- The floating-ball picker also offers installed pages that publish no launcher icon. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <queries>
@@ -85,7 +86,6 @@
             android:alwaysRetainTaskState="true"
             android:canDisplayOnRemoteDevices="true"
             android:taskAffinity=""
-            android:excludeFromRecents="true"
             android:resizeableActivity="true"
             android:screenOrientation="nosensor"
             android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
@@ -160,6 +160,14 @@
             android:authorities="${applicationId}.prefs"
             android:exported="true">
         </provider>
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep OneStep and its hosted apps running in background" />
+        </service>
         <service
             android:name=".feature.drag.ImageDragBridgeService"
             android:exported="true"

@@ -1452,6 +1452,7 @@ public class MainActivity extends Activity {
         initAmapNavigationMonitoring();
         recordHostDisplaySize();
         fullHomeInitialized = true;
+        KeepAliveService.start(this);
         requestLauncherAppLoad("initial HOME load", LAUNCHER_APP_LOAD_CACHED);
         // Keeps ball slots that point at icon-less app pages resolvable after a restart.
         loadUnlistedEntryAppsAsync(false);
@@ -1461,6 +1462,7 @@ public class MainActivity extends Activity {
                 DIRECT_BOOT_BRIDGE_PREWARM_RELEASE_DELAY_MS);
         if (activityLifecycleResumed) {
             resumeFullHome();
+            KeepAliveService.requestExemptionsOnce(this);
         }
     }
 
@@ -1480,6 +1482,8 @@ public class MainActivity extends Activity {
             recoverAfterKernelSuAuthorizationReturn();
         }
         resumeFullHome();
+        KeepAliveService.start(this);
+        KeepAliveService.requestExemptionsOnce(this);
         showLayoutOverlaysAfterHostedPage();
         if (floatingBallController != null) {
             rebindNotificationListenerIfEnabled();
@@ -2704,6 +2708,13 @@ public class MainActivity extends Activity {
                 mainHandler.removeCallbacks(clearBlockedDefaultRecentsRestoreRunnable);
                 Log.i(TAG, "Keep current main content after blocking default-display recents");
                 scheduleHostedDisplayFocus("default-display recents blocked");
+                return;
+            }
+            if (!isOneStepDefaultHome()) {
+                // Reopening OneStep from the launcher icon or recents also moves its task
+                // to the front. Only a real HOME press (when OneStep is the default HOME)
+                // should switch the main slot back to the built-in desktop.
+                Log.i(TAG, "OneStep reopened while not default HOME; keep current main slot");
                 return;
             }
             Log.i(TAG, "Route default-display HOME through OneStep containers");

@@ -27,6 +27,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.Rating;
@@ -37,6 +39,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -416,6 +419,10 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private int backExitCheckGeneration;
     private int systemResumeExitCheckGeneration;
     private boolean surfaceDetached;
+    /** Valid stand-in output surface that keeps the display ON while OneStep is hidden. */
+    private Surface backgroundDisplaySurface;
+    private ImageReader backgroundDisplayReader;
+    private HandlerThread backgroundDisplayThread;
     private int displayReleaseGeneration;
     private boolean virtualDisplayCreationInProgress;
     private int virtualDisplayCreateGeneration;
@@ -4928,6 +4935,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             Log.i(TAG, "Released virtual display for slot " + slot
                     + ": displayId=" + displayIdToRelease);
         }
+        closeBackgroundDisplaySurface();
         displayId = -1;
         primaryHomeEnhancementActive = false;
         hostedTaskId = -1;
@@ -5026,6 +5034,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             displayReleaseGeneration++;
             if (setHostedDisplaySurface(holder.getSurface())) {
                 surfaceDetached = false;
+                closeBackgroundDisplaySurface();
             } else {
                 throw new IllegalStateException("virtual display surface rejected");
             }
@@ -5040,14 +5049,79 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             return;
         }
         try {
-            if (setHostedDisplaySurface(null)) {
+            // The host window is hidden (OneStep moved to the background), so the
+            // SurfaceView surface is about to die. Hand the display a dummy surface
+            // instead of null: a null surface turns the display OFF, which sleeps the
+            // hosted activities. A live surface keeps them resumed in the background.
+            Surface backgroundSurface = ensureBackgroundDisplaySurface();
+            if (backgroundSurface != null && setHostedDisplaySurface(backgroundSurface)) {
                 surfaceDetached = true;
             } else {
-                throw new IllegalStateException("virtual display detach rejected");
+                throw new IllegalStateException("virtual display keep-alive surface rejected");
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Detach virtual display surface failed for slot " + slot + ": "
                     + e.getClass().getSimpleName());
+            try {
+                if (setHostedDisplaySurface(null)) {
+                    surfaceDetached = true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private Surface ensureBackgroundDisplaySurface() {
+        if (backgroundDisplaySurface != null && backgroundDisplaySurface.isValid()) {
+            return backgroundDisplaySurface;
+        }
+        closeBackgroundDisplaySurface();
+        int width = Math.max(1, displayWidth);
+        int height = Math.max(1, displayHeight);
+        try {
+            HandlerThread thread = new HandlerThread("OneStepDisplayKeepAlive-" + slot);
+            thread.start();
+            ImageReader reader = ImageReader.newInstance(
+                    width, height, PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(r -> {
+                try {
+                    Image image = r.acquireLatestImage();
+                    if (image != null) {
+                        image.close();
+                    }
+                } catch (RuntimeException ignored) {
+                    // Reader closed while a frame was being delivered.
+                }
+            }, new Handler(thread.getLooper()));
+            backgroundDisplayThread = thread;
+            backgroundDisplayReader = reader;
+            backgroundDisplaySurface = reader.getSurface();
+            Log.i(TAG, "Keep virtual display alive in background for slot " + slot
+                    + ": display=" + displayId + ", " + width + "x" + height);
+            return backgroundDisplaySurface;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Create background display surface failed for slot " + slot + ": "
+                    + e.getClass().getSimpleName());
+            closeBackgroundDisplaySurface();
+            return null;
+        }
+    }
+
+    private void closeBackgroundDisplaySurface() {
+        ImageReader reader = backgroundDisplayReader;
+        HandlerThread thread = backgroundDisplayThread;
+        backgroundDisplaySurface = null;
+        backgroundDisplayReader = null;
+        backgroundDisplayThread = null;
+        if (reader != null) {
+            try {
+                reader.setOnImageAvailableListener(null, null);
+                reader.close();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (thread != null) {
+            thread.quitSafely();
         }
     }
 
