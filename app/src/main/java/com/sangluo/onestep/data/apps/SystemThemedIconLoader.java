@@ -28,6 +28,8 @@ import java.util.List;
 final class SystemThemedIconLoader {
     private static final String TAG = "OneStepIcons";
     private static final int HYPER_OS_ICON_SIZE_DP = 72;
+    /** Icons are shown at <=52dp; cap loaded bitmaps so large OEM icons are not kept. */
+    private static final int MAX_ICON_SIZE_DP = 56;
 
     private final Context context;
     private final PackageManager packageManager;
@@ -52,7 +54,45 @@ final class SystemThemedIconLoader {
 
     Drawable loadIcon(ComponentName componentName, Drawable systemIcon) {
         Drawable miuiIcon = loadMiuiCustomizedIcon(componentName, systemIcon);
-        return miuiIcon == null ? systemIcon : miuiIcon;
+        return boundIconSize(miuiIcon == null ? systemIcon : miuiIcon);
+    }
+
+    /**
+     * OEM launcher icons can be rasterized at the device's maximum density (hundreds of
+     * pixels per side). OneStep only draws them at <=52dp, so keep a bounded copy and let
+     * the oversized source bitmap become collectible.
+     */
+    private Drawable boundIconSize(Drawable icon) {
+        if (icon == null) {
+            return null;
+        }
+        int intrinsicWidth = icon.getIntrinsicWidth();
+        int intrinsicHeight = icon.getIntrinsicHeight();
+        if (intrinsicWidth <= 0 || intrinsicHeight <= 0) {
+            return icon;
+        }
+        int target = Math.max(48, Math.round(MAX_ICON_SIZE_DP
+                * context.getResources().getDisplayMetrics().density));
+        if (intrinsicWidth <= target && intrinsicHeight <= target) {
+            return icon;
+        }
+        float scale = Math.min(target / (float) intrinsicWidth,
+                target / (float) intrinsicHeight);
+        int width = Math.max(1, Math.round(intrinsicWidth * scale));
+        int height = Math.max(1, Math.round(intrinsicHeight * scale));
+        try {
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            bitmap.setDensity(context.getResources().getDisplayMetrics().densityDpi);
+            Canvas canvas = new Canvas(bitmap);
+            Rect oldBounds = new Rect(icon.getBounds());
+            icon.setBounds(0, 0, width, height);
+            icon.draw(canvas);
+            icon.setBounds(oldBounds);
+            return new BitmapDrawable(context.getResources(), bitmap);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Icon downscale failed", error);
+            return icon;
+        }
     }
 
     Drawable addCloneBadge(Drawable icon) {

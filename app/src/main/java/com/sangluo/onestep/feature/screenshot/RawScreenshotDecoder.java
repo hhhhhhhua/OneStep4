@@ -59,7 +59,9 @@ public final class RawScreenshotDecoder {
                         + " size=" + fileLength + " expectedPixels=" + pixelBytes);
                 return null;
             }
-            ByteBuffer pixels = ByteBuffer.allocateDirect((int) pixelBytes)
+            // Heap buffer: the temporary frame is reclaimed by normal GC instead of
+            // pinning a 14MB direct buffer per screenshot.
+            ByteBuffer pixels = ByteBuffer.allocate((int) pixelBytes)
                     .order(ByteOrder.LITTLE_ENDIAN);
             try (FileInputStream input = new FileInputStream(file);
                  FileChannel channel = input.getChannel()) {

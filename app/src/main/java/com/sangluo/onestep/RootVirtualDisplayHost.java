@@ -5095,8 +5095,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             return backgroundDisplaySurface;
         }
         closeBackgroundDisplaySurface();
-        int width = Math.max(1, displayWidth);
-        int height = Math.max(1, displayHeight);
+        // The placeholder only keeps the display powered while OneStep is hidden; its
+        // buffer size does not affect the hosted app's resolution. Keep it tiny so every
+        // backgrounded slot does not pin two full-display buffers in memory.
+        int width = 64;
+        int height = 64;
         try {
             HandlerThread thread = new HandlerThread("OneStepDisplayKeepAlive-" + slot);
             thread.start();
@@ -5129,9 +5132,16 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private void closeBackgroundDisplaySurface() {
         ImageReader reader = backgroundDisplayReader;
         HandlerThread thread = backgroundDisplayThread;
+        Surface surface = backgroundDisplaySurface;
         backgroundDisplaySurface = null;
         backgroundDisplayReader = null;
         backgroundDisplayThread = null;
+        if (surface != null) {
+            try {
+                surface.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
         if (reader != null) {
             try {
                 reader.setOnImageAvailableListener(null, null);
