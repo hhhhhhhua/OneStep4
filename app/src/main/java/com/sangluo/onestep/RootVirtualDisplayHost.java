@@ -2980,6 +2980,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                             && !callbacks.isActivityDestroyed();
                     boolean focused = currentRequest && rootInputBridgeClient.focusHostedDisplay(
                             getRootInputBridgeToken(), motion.displayId);
+                    if (currentRequest && motion.displayId > DEFAULT_DISPLAY_ID) {
+                        DeviceUtil.noteExpectedKeyboardDisplay(motion.displayId);
+                    }
                     if (currentRequest && !focused) {
                         Log.w(TAG, "Focus hosted display before touch failed: slot=" + slot
                                 + ", display=" + motion.displayId);
@@ -3100,6 +3103,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                         && !callbacks.isActivityDestroyed();
                 boolean focused = currentRequest && targetDisplayId > DEFAULT_DISPLAY_ID
                         && rootInputBridgeClient.focusHostedDisplay(getRootInputBridgeToken(), targetDisplayId);
+                if (currentRequest && targetDisplayId > DEFAULT_DISPLAY_ID) {
+                    DeviceUtil.noteExpectedKeyboardDisplay(targetDisplayId);
+                }
                 if (currentRequest && !focused) {
                     Log.w(TAG, "Focus promoted display failed: slot=" + slot
                             + ", display=" + targetDisplayId + ", reason=" + reason);

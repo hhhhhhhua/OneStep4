@@ -286,6 +286,7 @@ public class MainActivity extends Activity {
             "com.coloros.translate.screen.ScreenTranslationService";
     /** The service captures the display right after start; return the ball afterwards. */
     private static final long TRANSLATE_BALL_RESTORE_DELAY_MS = 2000L;
+    private static final long DEVICE_BINDING_REPAIR_INTERVAL_MS = 1500L;
     /** 记笔记 floating window size and centre, as fractions of the target display. */
     private static final float NOTE_WINDOW_WIDTH_RATIO = 0.36f;
     private static final float NOTE_WINDOW_HEIGHT_RATIO = 0.92f;
@@ -407,6 +408,14 @@ public class MainActivity extends Activity {
     private FloatingBallController floatingBallController;
     private ScreenRecordingController screenRecordingController;
     private boolean screenshotEditorOpen;
+    private boolean deviceBindingRepairActive;
+    private final ExecutorService deviceBindingExecutor =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "OneStep-device-binding");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private final Runnable deviceBindingRepairRunnable = this::runDeviceBindingRepair;
     private boolean screenshotCaptureInFlight;
     private long screenOcrActivatedAtUptime;
     private TaskManagerDialog taskManagerDialog;
@@ -2062,6 +2071,7 @@ public class MainActivity extends Activity {
             DeviceUtil.ensureLocalImePolicy(imeDisplayId);
         }
         restoreFloatingWindowsAfterOcrPage();
+        startDeviceBindingRepair();
         startRunningTaskMonitoring();
         suppressEmbeddedStarts = false;
         if (returningToForeground && systemUiController != null) {
@@ -2386,6 +2396,7 @@ public class MainActivity extends Activity {
             return;
         }
         cancelScheduledHostedDisplayFocus();
+        stopDeviceBindingRepair();
         activityResumed = false;
         // The OCR result page is an activity above OneStep and pauses us. Give the
         // sidebar service a moment to grab its screen snapshot first (the floating
@@ -3141,6 +3152,8 @@ public class MainActivity extends Activity {
             screenRecordingController.shutdown();
             screenRecordingController = null;
         }
+        stopDeviceBindingRepair();
+        deviceBindingExecutor.shutdownNow();
         if (nonDefaultDisplayHomeRelay) {
             launcherIconExecutor.shutdownNow();
             imageDragIoExecutor.shutdownNow();
@@ -3947,6 +3960,37 @@ public class MainActivity extends Activity {
     private void beginWindowSwitchAnimationCriticalSection() {
         mainHandler.removeCallbacks(flushDeferredWindowSwitchWorkRunnable);
         windowSwitchAnimationCritical = true;
+    }
+
+    private void startDeviceBindingRepair() {
+        if (deviceBindingRepairActive) {
+            return;
+        }
+        deviceBindingRepairActive = true;
+        mainHandler.removeCallbacks(deviceBindingRepairRunnable);
+        mainHandler.postDelayed(deviceBindingRepairRunnable, DEVICE_BINDING_REPAIR_INTERVAL_MS);
+    }
+
+    private void stopDeviceBindingRepair() {
+        deviceBindingRepairActive = false;
+        mainHandler.removeCallbacks(deviceBindingRepairRunnable);
+    }
+
+    private void runDeviceBindingRepair() {
+        if (!deviceBindingRepairActive || activityDestroyed) {
+            return;
+        }
+        final int displayId = getActivityDisplayId();
+        if (displayId > Display.DEFAULT_DISPLAY) {
+            final int keyboardTarget = DeviceUtil.getExpectedKeyboardDisplayId();
+            try {
+                deviceBindingExecutor.execute(() ->
+                        DeviceUtil.repairDevicesIfOnDefaultDisplay(
+                                keyboardTarget, displayId));
+            } catch (RuntimeException ignored) {
+            }
+        }
+        mainHandler.postDelayed(deviceBindingRepairRunnable, DEVICE_BINDING_REPAIR_INTERVAL_MS);
     }
 
     private void scheduleDeferredWindowSwitchWorkFlush() {
@@ -6365,6 +6409,8 @@ public class MainActivity extends Activity {
         Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
         Integer displayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
         DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
+        DeviceUtil.noteExpectedKeyboardDisplay(displayId == null
+                ? Display.DEFAULT_DISPLAY : displayId);
         if (displayId != null && displayId > Display.DEFAULT_DISPLAY) {
             DeviceUtil.ensureLocalImePolicy(displayId);
         }

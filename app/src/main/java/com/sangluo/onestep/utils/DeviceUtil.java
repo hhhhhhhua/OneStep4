@@ -127,11 +127,109 @@ public class DeviceUtil {
     }
 
     /**
+     * Re-applies the binding when an external device fell back to the default display
+     * (for example after reconnecting/sleeping). Devices already associated with another
+     * display are left alone so explicit settings/toggle bindings are preserved.
+     */
+    private static volatile int expectedKeyboardDisplayId = -1;
+
+    public static void noteExpectedKeyboardDisplay(int displayId) {
+        expectedKeyboardDisplayId = displayId;
+    }
+
+    public static int getExpectedKeyboardDisplayId() {
+        return expectedKeyboardDisplayId;
+    }
+
+    public static void repairDevicesIfOnDefaultDisplay(int keyboardDisplayId,
+                                                       int mouseDisplayId) {
+        if (keyboardDisplayId <= Display.DEFAULT_DISPLAY
+                && mouseDisplayId <= Display.DEFAULT_DISPLAY) {
+            return;
+        }
+        String keyboardUniqueId = keyboardDisplayId > Display.DEFAULT_DISPLAY
+                ? resolveDisplayUniqueId(keyboardDisplayId) : null;
+        String mouseUniqueId = mouseDisplayId > Display.DEFAULT_DISPLAY
+                ? resolveDisplayUniqueId(mouseDisplayId) : null;
+        if (TextUtils.isEmpty(keyboardUniqueId) && TextUtils.isEmpty(mouseUniqueId)) {
+            return;
+        }
+        IInputManager inputManager;
+        try {
+            inputManager = SysServiceObjUtil.getInputManager();
+        } catch (Throwable error) {
+            return;
+        }
+        if (inputManager == null) {
+            return;
+        }
+        int[] deviceIds;
+        try {
+            deviceIds = inputManager.getInputDeviceIds();
+        } catch (RemoteException | RuntimeException error) {
+            return;
+        }
+        if (deviceIds == null) {
+            return;
+        }
+        for (int deviceId : deviceIds) {
+            InputDevice inputDevice;
+            try {
+                inputDevice = inputManager.getInputDevice(deviceId);
+            } catch (RemoteException | RuntimeException error) {
+                continue;
+            }
+            if (inputDevice == null || !inputDevice.isExternal()) {
+                continue;
+            }
+            boolean keyboard = isKeyboardDevice(inputDevice);
+            boolean mouse = !keyboard && isMouseDevice(inputDevice);
+            if (!keyboard && !mouse) {
+                continue;
+            }
+            int targetDisplayId = keyboard ? keyboardDisplayId : mouseDisplayId;
+            String targetUniqueId = keyboard ? keyboardUniqueId : mouseUniqueId;
+            if (targetDisplayId <= Display.DEFAULT_DISPLAY
+                    || TextUtils.isEmpty(targetUniqueId)) {
+                continue;
+            }
+            if (getAssociatedDisplayId(inputDevice) > Display.DEFAULT_DISPLAY) {
+                continue;
+            }
+            String descriptor = inputDevice.getDescriptor();
+            if (TextUtils.isEmpty(descriptor)) {
+                continue;
+            }
+            try {
+                inputManager.addUniqueIdAssociationByDescriptor(descriptor, targetUniqueId);
+                boolean rebound = false;
+                try {
+                    InputDevice updated = inputManager.getInputDevice(deviceId);
+                    if (updated != null && getAssociatedDisplayId(updated) == targetDisplayId) {
+                        rebound = true;
+                    }
+                } catch (RemoteException | RuntimeException ignored) {
+                }
+                if (!rebound) {
+                    inputManager.removeUniqueIdAssociationByDescriptor(descriptor);
+                    inputManager.addUniqueIdAssociationByDescriptor(descriptor, targetUniqueId);
+                }
+                Log.d(TAG, "恢复设备：" + inputDevice.getName() + "到displayid: "
+                        + targetDisplayId + "成功");
+            } catch (RemoteException | RuntimeException error) {
+                Log.d(TAG, "恢复设备：" + inputDevice.getName() + "到displayid: "
+                        + targetDisplayId + "失败: " + error.getMessage());
+            }
+        }
+    }
+
+    /**
      * Moves external keyboards/mice back to the default display. Called when OneStep is
      * swiped away, crashes, or its activity is destroyed so the phone's own screen keeps
      * working after the hosted display disappears.
      */
     public static void releaseDevicesToDefaultDisplay() {
+        expectedKeyboardDisplayId = Display.DEFAULT_DISPLAY;
         try {
             IInputManager inputManager = SysServiceObjUtil.getInputManager();
             bindDeviceToVirtualDisplay(inputManager, 0, Display.DEFAULT_DISPLAY);
