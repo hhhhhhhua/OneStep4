@@ -46,6 +46,8 @@ import java.util.Map;
  * of a Chinese name, the pinyin initials, and the package name.
  */
 public final class AppSearchPickerDialog {
+    /** Pass as {@code maxCount} to allow selecting any number of apps. */
+    public static final int UNLIMITED = 0;
     private static final int DIALOG_HEIGHT_DP = 620;
     private static final int DIALOG_TOP_MARGIN_DP = 24;
     private static final int ICON_SIZE_DP = 40;
@@ -82,6 +84,7 @@ public final class AppSearchPickerDialog {
     private final LinkedHashSet<String> selectedKeys = new LinkedHashSet<>();
     private final RowAdapter adapter = new RowAdapter();
     private final int maxCount;
+    private final boolean unlimited;
     private final Listener listener;
     private final RefreshListener refreshListener;
     private final Runnable onDismissed;
@@ -99,7 +102,8 @@ public final class AppSearchPickerDialog {
                                   Listener listener, RefreshListener refreshListener,
                                   Runnable onDismissed) {
         this.context = context;
-        this.maxCount = Math.max(1, maxCount);
+        this.unlimited = maxCount <= 0;
+        this.maxCount = unlimited ? Integer.MAX_VALUE : Math.max(1, maxCount);
         this.listener = listener;
         this.refreshListener = refreshListener;
         this.onDismissed = onDismissed;
@@ -474,7 +478,8 @@ public final class AppSearchPickerDialog {
     private void toggle(Row row, boolean checked) {
         if (checked) {
             String key = row.app.instanceKey();
-            if (!selectedKeys.contains(key) && selectedKeys.size() >= maxCount) {
+            if (!unlimited && !selectedKeys.contains(key)
+                    && selectedKeys.size() >= maxCount) {
                 row.checked = false;
                 OneStepToast.makeText(context, "最多只能选择 " + maxCount + " 个应用",
                         Toast.LENGTH_SHORT).show();
@@ -498,7 +503,9 @@ public final class AppSearchPickerDialog {
 
     private void updateCounter() {
         if (counterView != null) {
-            counterView.setText("已选 " + selectedKeys.size() + "/" + maxCount);
+            counterView.setText(unlimited
+                    ? "已选 " + selectedKeys.size()
+                    : "已选 " + selectedKeys.size() + "/" + maxCount);
         }
         if (hintView != null) {
             hintView.setVisibility(selectedKeys.isEmpty() ? View.GONE : View.VISIBLE);

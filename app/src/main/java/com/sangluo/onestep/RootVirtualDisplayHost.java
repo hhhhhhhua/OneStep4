@@ -95,6 +95,7 @@ import com.sangluo.onestep.feature.embedding.VirtualDisplayHomeKeyPolicy;
 import com.sangluo.onestep.feature.embedding.VirtualDisplayImePolicyReadinessPolicy;
 import com.sangluo.onestep.feature.embedding.VirtualDisplayViewportPolicy;
 import com.sangluo.onestep.feature.embedding.VirtualNavigationInputPolicy;
+import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.feature.navigation.NavigationDisplayFormatter;
 import com.sangluo.onestep.feature.media.MediaSessionCoordinator;
 import com.sangluo.onestep.frida.FridaBridge;
@@ -322,6 +323,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
     private final PersistentRootShell persistentRootShell;
     private EmbeddedStartEpochStore embeddedStartEpochStore;
     private final Object rootInputBridgeStartLock;
+    private final OneStepSettingsStore settingsStore;
     private final FrameLayout hostView;
     private final SurfaceView surfaceView;
     private SurfaceControl windowAnimationLeash;
@@ -506,6 +508,7 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         persistentRootShell = callbacks.persistentRootShell();
         embeddedStartEpochStore = callbacks.embeddedStartEpochStore();
         rootInputBridgeStartLock = callbacks.rootInputBridgeStartLock();
+        settingsStore = new OneStepSettingsStore(context);
         packageManager = context.getPackageManager();
         launcherApps = context.getSystemService(LauncherApps.class);
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
@@ -540,7 +543,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 != InputDevice.SOURCE_MOUSE) {
             return false;
         }
-        if (shouldSuppressMouseGenericForTouch(event)) {
+        if (isMouseToTouchEnabledForCurrentApp()
+                && shouldSuppressMouseGenericForTouch(event)) {
             return true;
         }
 
@@ -2716,7 +2720,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         final long downTime = event.getDownTime();
         final long eventTime = event.getEventTime();
         if (actionMasked == MotionEvent.ACTION_DOWN) {
-            mouseTouchSequence = isPrimaryMouseButtonEvent(event);
+            mouseTouchSequence = isMouseToTouchEnabledForCurrentApp()
+                    && isPrimaryMouseButtonEvent(event);
         }
         MotionEvent transformedEvent = obtainTransformedMotionEvent(event);
         if (mouseTouchSequence) {
@@ -2746,11 +2751,25 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         }
     }
 
+    /** True when the hosted app is listed in the mouse-click-to-touch whitelist. */
+    private boolean isMouseToTouchEnabledForCurrentApp() {
+        LauncherApp currentApp = stateSlot >= 0 && stateSlot < windowApps.length
+                ? windowApps[stateSlot] : null;
+        String packageName = currentApp == null ? null : currentApp.packageName;
+        if (TextUtils.isEmpty(packageName)) {
+            packageName = launchRequestedPackage;
+        }
+        return !TextUtils.isEmpty(packageName)
+                && settingsStore.loadMouseToTouchWhitelistPackages()
+                        .contains(packageName);
+    }
+
     /**
      * Generic mouse button events for the primary button (and hover events carrying the
-     * primary button state) must not reach the hosted app: the same physical gesture is
-     * already sent as a touchscreen down/up/move sequence, and forwarding both would
-     * leave apps/games that track mouse button state stuck in the pressed state.
+     * primary button state) must not reach a whitelisted hosted app: the same physical
+     * gesture is already sent as a touchscreen down/up/move sequence, and forwarding
+     * both would leave apps/games that track mouse button state stuck in the pressed
+     * state.
      */
     private static boolean shouldSuppressMouseGenericForTouch(MotionEvent event) {
         if (event == null || !event.isFromSource(InputDevice.SOURCE_MOUSE)) {

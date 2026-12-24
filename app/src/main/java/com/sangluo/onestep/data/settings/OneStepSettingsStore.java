@@ -66,6 +66,8 @@ public final class OneStepSettingsStore {
     private static final String PREF_FLOATING_BALL_OPACITY = "floating_ball_opacity";
     private static final String PREF_FLOATING_BALL_APPS = "floating_ball_apps";
     private static final String PREF_FLOATING_BALL_POSITION = "floating_ball_position";
+    private static final String PREF_MOUSE_TO_TOUCH_WHITELIST =
+            "mouse_to_touch_whitelist";
     private static final String PREF_AUDIO_OUTPUT_PIN_TYPE = "audio_output_pin_type";
     private static final String PREF_AUDIO_OUTPUT_PIN_ID = "audio_output_pin_id";
     private static final String PREF_AUDIO_OUTPUT_PIN_TYPE_NAME = "audio_output_pin_type_name";
@@ -75,6 +77,8 @@ public final class OneStepSettingsStore {
 
     private final SharedPreferences preferences;
     private final SharedPreferences directBootPreferences;
+    private Set<String> mouseToTouchWhitelistCacheSource;
+    private Set<String> mouseToTouchWhitelistCache = Collections.emptySet();
 
     public OneStepSettingsStore(Context context) {
         preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -553,6 +557,47 @@ public final class OneStepSettingsStore {
                 .putString(PREF_BUILT_IN_DESKTOP_COMPONENT,
                         TextUtils.isEmpty(value) ? BUILT_IN_DESKTOP_ONE_STEP : value)
                 .commit();
+    }
+
+    /**
+     * Packages whose primary mouse click is converted to a touchscreen sequence.
+     * The returned set is read-only and cached until the stored value changes.
+     */
+    public synchronized Set<String> loadMouseToTouchWhitelistPackages() {
+        Set<String> stored = preferences.getStringSet(
+                PREF_MOUSE_TO_TOUCH_WHITELIST, null);
+        if (stored == mouseToTouchWhitelistCacheSource) {
+            return mouseToTouchWhitelistCache;
+        }
+        mouseToTouchWhitelistCacheSource = stored;
+        if (stored == null || stored.isEmpty()) {
+            mouseToTouchWhitelistCache = Collections.emptySet();
+        } else {
+            Set<String> copy = new LinkedHashSet<>();
+            for (String packageName : stored) {
+                if (!TextUtils.isEmpty(packageName)) {
+                    copy.add(packageName);
+                }
+            }
+            mouseToTouchWhitelistCache = Collections.unmodifiableSet(copy);
+        }
+        return mouseToTouchWhitelistCache;
+    }
+
+    public synchronized void saveMouseToTouchWhitelistPackages(Set<String> packages) {
+        Set<String> clean = new LinkedHashSet<>();
+        if (packages != null) {
+            for (String packageName : packages) {
+                if (!TextUtils.isEmpty(packageName)) {
+                    clean.add(packageName);
+                }
+            }
+        }
+        if (clean.isEmpty()) {
+            preferences.edit().remove(PREF_MOUSE_TO_TOUCH_WHITELIST).apply();
+        } else {
+            preferences.edit().putStringSet(PREF_MOUSE_TO_TOUCH_WHITELIST, clean).apply();
+        }
     }
 
     public synchronized Set<String> getSensorUidOverrides() {

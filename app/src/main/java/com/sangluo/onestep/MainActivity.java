@@ -5834,6 +5834,22 @@ public class MainActivity extends Activity {
             @Override public List<LauncherApp> defaultHomeCandidates() {
                 return MainActivity.this.loadDefaultHomeCandidates();
             }
+            @Override public List<LauncherApp> mouseToTouchAppCandidates() {
+                return MainActivity.this.buildMouseToTouchAppCandidates();
+            }
+            @Override public void refreshMouseToTouchAppCandidates(
+                    java.util.function.Consumer<List<LauncherApp>> callback) {
+                refreshAppPickerCatalogsAsync(callback);
+            }
+            @Override public Set<String> mouseToTouchWhitelistPackages() {
+                return settingsStore == null ? Collections.emptySet()
+                        : settingsStore.loadMouseToTouchWhitelistPackages();
+            }
+            @Override public void saveMouseToTouchWhitelistPackages(Set<String> packages) {
+                if (settingsStore != null) {
+                    settingsStore.saveMouseToTouchWhitelistPackages(packages);
+                }
+            }
             @Override public void setDefaultHome(
                     LauncherApp app,
                     SettingsPanelController.DefaultHomeResultCallback callback) {
@@ -15129,6 +15145,12 @@ public class MainActivity extends Activity {
                         floatingBallController.setSuppressed(false);
                     }
                 });
+    }
+
+    private List<LauncherApp> buildMouseToTouchAppCandidates() {
+        loadUnlistedEntryAppsBlocking();
+        loadShortcutEntryAppsBlocking();
+        return buildPickerCandidates();
     }
 
     private List<LauncherApp> buildPickerCandidates() {

@@ -148,6 +148,11 @@ public final class SettingsPanelController {
         void saveOneStepDesktop();
         void saveBuiltInDesktop(LauncherApp app);
         List<LauncherApp> defaultHomeCandidates();
+        List<LauncherApp> mouseToTouchAppCandidates();
+        void refreshMouseToTouchAppCandidates(
+                java.util.function.Consumer<List<LauncherApp>> callback);
+        Set<String> mouseToTouchWhitelistPackages();
+        void saveMouseToTouchWhitelistPackages(Set<String> packages);
         void setDefaultHome(LauncherApp app, DefaultHomeResultCallback callback);
         void enableHyperOsGestureNavigation(DefaultHomeResultCallback callback);
         void saveOneStepTriggerAreaScale(int value);
@@ -219,6 +224,7 @@ public final class SettingsPanelController {
     private TextView topNavShowSecondsValueView;
     private TextView verticalWindowLayoutValueView;
     private TextView floatingBallSettingsValueView;
+    private TextView mouseToTouchWhitelistValueView;
     private TextView topNavVerticalMarginValueView;
     private TextView oneStepTriggerAreaValueView;
     private TextView cornerTriggerSensitivityValueView;
@@ -579,6 +585,59 @@ public final class SettingsPanelController {
         if (floatingBallSettingsValueView != null) {
             floatingBallSettingsValueView.setText(getFloatingBallSummary());
         }
+    }
+
+    private String getMouseToTouchWhitelistSummary() {
+        Set<String> packages = callbacks.mouseToTouchWhitelistPackages();
+        int count = packages == null ? 0 : packages.size();
+        return count <= 0 ? "点击设置" : "已设 " + count + " 个";
+    }
+
+    private void refreshMouseToTouchWhitelistSummary() {
+        if (mouseToTouchWhitelistValueView != null) {
+            mouseToTouchWhitelistValueView.setText(getMouseToTouchWhitelistSummary());
+        }
+    }
+
+    private void showMouseToTouchWhitelistDialog() {
+        final List<LauncherApp> pickerCandidates =
+                new ArrayList<>(callbacks.mouseToTouchAppCandidates());
+        if (pickerCandidates.isEmpty()) {
+            OneStepToast.makeText(activity, "未找到可添加的应用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Set<String> selectedPackages = new LinkedHashSet<>(
+                callbacks.mouseToTouchWhitelistPackages());
+        final List<String> selectedKeys = new ArrayList<>();
+        for (LauncherApp app : pickerCandidates) {
+            if (app != null && selectedPackages.contains(app.packageName)) {
+                selectedKeys.add(app.instanceKey());
+            }
+        }
+        AppSearchPickerDialog.show(activity,
+                "鼠标左键点击转触摸白名单（可多选）",
+                pickerCandidates, selectedKeys, AppSearchPickerDialog.UNLIMITED,
+                keys -> {
+                    Set<String> packages = new LinkedHashSet<>();
+                    if (keys != null) {
+                        for (String key : keys) {
+                            for (LauncherApp app : pickerCandidates) {
+                                if (app != null && app.instanceKey().equals(key)) {
+                                    packages.add(app.packageName);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    callbacks.saveMouseToTouchWhitelistPackages(packages);
+                    refreshMouseToTouchWhitelistSummary();
+                },
+                refreshCallback -> callbacks.refreshMouseToTouchAppCandidates(fresh -> {
+                    pickerCandidates.clear();
+                    pickerCandidates.addAll(fresh);
+                    refreshCallback.onRefreshed(fresh);
+                }),
+                null);
     }
 
     // ------------------------------------------------------------- key shortcuts
@@ -1197,6 +1256,20 @@ public final class SettingsPanelController {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(78));
         keyShortcutsLp.topMargin = dp(12);
         list.addView(keyShortcutsItem, keyShortcutsLp);
+
+        LinearLayout mouseToTouchWhitelistItem = createSettingsItem(
+                "鼠标左键点击转触摸白名单",
+                "仅白名单内的应用将鼠标左键点击转为触摸",
+                getMouseToTouchWhitelistSummary());
+        mouseToTouchWhitelistValueView =
+                (TextView) mouseToTouchWhitelistItem.getTag();
+        mouseToTouchWhitelistItem.setOnClickListener(
+                v -> showMouseToTouchWhitelistDialog());
+        LinearLayout.LayoutParams mouseToTouchWhitelistLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(78));
+        mouseToTouchWhitelistLp.topMargin = dp(12);
+        list.addView(mouseToTouchWhitelistItem, mouseToTouchWhitelistLp);
 
         LinearLayout lauchAppWhiteLayout = createSettingsItem("launchApp白名单", "第三方桌面launchApp拦截白名单", "点击设置");
         topAppStripSpacingValueView = (TextView) lauchAppWhiteLayout.getTag();
@@ -2078,6 +2151,7 @@ public final class SettingsPanelController {
             verticalWindowLayoutSwitch.setChecked(verticalWindowLayout);
         }
         refreshFloatingBallSummary();
+        refreshMouseToTouchWhitelistSummary();
         if (logRecordingEnabledValueView != null) {
             logRecordingEnabledValueView.setText(formatSwitchValue(logRecordingEnabled));
         }
