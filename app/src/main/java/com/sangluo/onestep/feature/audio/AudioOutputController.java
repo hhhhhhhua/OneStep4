@@ -8,10 +8,13 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.RemoteException;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 
+import com.sangluo.onestep.IRootInputBridgeService;
 import com.sangluo.onestep.data.settings.OneStepSettingsStore;
 import com.sangluo.onestep.system.root.PersistentRootShell;
 import com.sangluo.onestep.system.root.ShellCommandResult;
@@ -21,10 +24,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Lists the phone's audio outputs, switches the media strategy through the privileged
@@ -69,6 +75,7 @@ public final class AudioOutputController {
         return instance;
     }
 
+    private final Context context;
     private final AudioManager audioManager;
     private final OneStepSettingsStore settingsStore;
     private final CommandRunner runner;
@@ -102,6 +109,7 @@ public final class AudioOutputController {
     };
 
     private AudioOutputController(Context context, CommandRunner runner) {
+        this.context = context;
         this.audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         this.settingsStore = new OneStepSettingsStore(context);
         this.runner = runner;
@@ -558,6 +566,176 @@ public final class AudioOutputController {
                 Log.w(TAG, "Audio output listener failed", error);
             }
         }
+    }
+
+    // ------------------------------------------------------- per-app volumes
+
+    public static final class ActiveMediaApp {
+        public final int uid;
+        public final int pid;
+
+        ActiveMediaApp(int uid, int pid) {
+            this.uid = uid;
+            this.pid = pid;
+        }
+    }
+
+    public interface ActiveMediaAppsCallback {
+        void onResult(List<ActiveMediaApp> apps);
+    }
+
+    private static final Pattern PLAYER_UID_PID_PATTERN =
+            Pattern.compile("u/pid:(\\d+)/(\\d+)");
+
+    /**
+     * Lists apps currently playing media/game audio. The public AudioManager API
+     * redacts uid/pid for non-system callers, so ask the privileged shell instead.
+     */
+    public void queryActiveMediaApps(ActiveMediaAppsCallback callback) {
+        if (callback == null) {
+            return;
+        }
+        executor.execute(() -> {
+            List<ActiveMediaApp> apps = new ArrayList<>();
+            try {
+                ShellCommandResult result = runner.run(
+                        "dumpsys audio | grep 'state:started'", 4);
+                if (result != null && result.output != null) {
+                    java.util.Set<Integer> seenUids = new java.util.HashSet<>();
+                    for (String line : result.output.split("\n")) {
+                        if (!line.contains("AudioPlaybackConfiguration")
+                                || !(line.contains("usage=USAGE_MEDIA")
+                                || line.contains("usage=USAGE_GAME"))) {
+                            continue;
+                        }
+                        Matcher matcher = PLAYER_UID_PID_PATTERN.matcher(line);
+                        if (!matcher.find()) {
+                            continue;
+                        }
+                        try {
+                            int uid = Integer.parseInt(matcher.group(1));
+                            int pid = Integer.parseInt(matcher.group(2));
+                            if (uid > 0 && seenUids.add(uid)) {
+                                apps.add(new ActiveMediaApp(uid, pid));
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to query active media players", error);
+            }
+            final List<ActiveMediaApp> snapshot = apps;
+            mainHandler.post(() -> callback.onResult(snapshot));
+        });
+    }
+
+    /** ColorOS app-volume switch (Settings.System) must be on for per-app gains. */
+    public void ensureAppVolumeFeatureEnabledAsync() {
+        try {
+            int enabled = Settings.System.getInt(context.getContentResolver(),
+                    "multi_app_volume_switch", 0);
+            if (enabled == 1) {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        executor.execute(() -> {
+            try {
+                runner.run("settings put system multi_app_volume_switch 1",
+                        COMMAND_TIMEOUT_SECONDS);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to enable per-app volume switch", error);
+            }
+        });
+    }
+
+    /** Stored gain (0..1) for one app, defaulting to full volume. */
+    public float loadAppVolumeGain(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return 1f;
+        }
+        try {
+            float gain = Settings.Global.getFloat(context.getContentResolver(),
+                    appVolumeKey(packageName), 1f);
+            return clampGain(gain);
+        } catch (RuntimeException error) {
+            return 1f;
+        }
+    }
+
+    /** Applies a per-app gain immediately through the ColorOS audio parameter. */
+    public void applyAppVolumeGain(String packageName, int uid, float gain) {
+        if (audioManager == null || uid <= 0 || TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        float clamped = clampGain(gain);
+        final String parameter = String.format(Locale.US,
+                "OPLUS_AUDIO_SET_TRACKVOLUME:%.4f:%d", clamped, uid);
+        // ColorOS rejects this parameter from ordinary app UIDs; route it through the
+        // root input bridge (uid 0) instead, falling back to the local manager.
+        executor.execute(() -> {
+            try {
+                IRootInputBridgeService service =
+                        ShizukuServiceUtil.getRootInputBridgeService();
+                if (service != null) {
+                    String response = service.handleCommand("",
+                            "audioParam " + parameter);
+                    if (response != null && response.startsWith("audioParam true")) {
+                        return;
+                    }
+                } else {
+                    Log.w(TAG, "Root input bridge unavailable for app volume");
+                }
+            } catch (RemoteException | RuntimeException error) {
+                Log.w(TAG, "Root app volume apply failed for " + packageName, error);
+            }
+            try {
+                audioManager.setParameters(parameter);
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to apply app volume for " + packageName, error);
+            }
+        });
+    }
+
+    /** Persists the app gain so the system panel and our page agree. */
+    public void persistAppVolumeGain(String packageName, float gain) {
+        if (TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        final float clamped = clampGain(gain);
+        final String key = appVolumeKey(packageName);
+        try {
+            if (Settings.Global.putFloat(context.getContentResolver(), key, clamped)) {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // WRITE_SECURE_SETTINGS is not held by the app; write it as root below.
+        }
+        final String value = String.format(Locale.US, "%.4f", clamped);
+        executor.execute(() -> {
+            try {
+                runner.run("settings put global " + shellQuote(key) + " " + value,
+                        COMMAND_TIMEOUT_SECONDS);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to persist app volume for " + packageName, error);
+            }
+        });
+    }
+
+    private static String appVolumeKey(String packageName) {
+        return packageName + "_volume";
+    }
+
+    private static float clampGain(float gain) {
+        if (Float.isNaN(gain) || Float.isInfinite(gain)) {
+            return 1f;
+        }
+        return Math.max(0f, Math.min(1f, gain));
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\''") + "'";
     }
 
     private void notifyStateChangedOnMain() {

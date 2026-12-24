@@ -3,11 +3,18 @@ package com.sangluo.onestep.ui.audio;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
@@ -24,6 +31,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -38,7 +46,12 @@ import com.sangluo.onestep.ui.OneStepToast;
 import com.sangluo.onestep.feature.audio.AudioOutputDevice;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Sound-output picker for the top bar: list the phone's audio outputs, switch the media
@@ -59,6 +72,9 @@ public final class AudioOutputDialog {
     private static final int SCRIM_COLOR = 0x99000000;
     private static final float UNMUTE_PERCENT = 5f;
     private static final long REFRESH_INTERVAL_MS = 1000L;
+    private static final int APP_VOLUME_MAX = 100;
+    private static final long PAGE_TRANSITION_MS = 220L;
+    private static final long APP_VOLUME_PERSIST_DEBOUNCE_MS = 160L;
     private static final Typeface BOLD_TYPEFACE =
             Typeface.create("sans-serif-medium", Typeface.BOLD);
 
@@ -68,11 +84,26 @@ public final class AudioOutputDialog {
     private final AudioOutputController.Listener listener = this::rebuild;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshRunnable = this::refreshWhileShowing;
+    private final Runnable flushPendingAppVolumePersistRunnable =
+            this::flushPendingAppVolumePersist;
 
     private AlertDialog dialog;
     private FrameLayout overlayScrim;
     private WindowManager overlayWindowManager;
     private LinearLayout deviceList;
+    private FrameLayout pageHost;
+    private LinearLayout mainPage;
+    private LinearLayout appVolumePage;
+    private LinearLayout appVolumeList;
+    private boolean appVolumePageVisible;
+    private boolean playingAppsQueryInFlight;
+    private int pageTransitionGeneration;
+    private final Map<String, AppVolumeRowHolder> appVolumeRows = new LinkedHashMap<>();
+    private final Map<String, Integer> appVolumePercentByKey = new HashMap<>();
+    private final Map<String, Drawable> smallAppIconCache = new HashMap<>();
+    private final Map<String, String> appLabelCache = new HashMap<>();
+    private final Map<String, Float> pendingAppVolumePersist = new HashMap<>();
+    private String playingAppsSignature = "";
     private TextView pinStateView;
     private TextView statusView;
     private ImageView muteButton;
@@ -107,7 +138,7 @@ public final class AudioOutputDialog {
 
     private void show() {
         controller.start();
-        LinearLayout content = buildContent();
+        FrameLayout content = buildContent();
         if (!showOverlay(content)) {
             showDialog(content);
         }
@@ -126,7 +157,7 @@ public final class AudioOutputDialog {
      * the picker above all of them. Without the overlay app-op there is nothing to sit
      * above, so the plain activity dialog is used instead.
      */
-    private boolean showOverlay(LinearLayout content) {
+    private boolean showOverlay(View content) {
         if (!Settings.canDrawOverlays(activity)) {
             return false;
         }
@@ -149,7 +180,11 @@ public final class AudioOutputDialog {
         scrim.setFocusableInTouchMode(true);
         scrim.setOnKeyListener((v, keyCode, event) -> {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
-                dismiss();
+                if (appVolumePageVisible) {
+                    closeAppVolumePage();
+                } else {
+                    dismiss();
+                }
                 return true;
             }
             return false;
@@ -187,13 +222,21 @@ public final class AudioOutputDialog {
         return true;
     }
 
-    private void showDialog(LinearLayout content) {
+    private void showDialog(View content) {
         dialog = new AlertDialog.Builder(activity)
                 .setView(content)
                 .create();
         dialog.setOnDismissListener(dialogInterface -> {
             dialog = null;
             onDismissed();
+        });
+        dialog.setOnKeyListener((dialogInterface, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP
+                    && appVolumePageVisible) {
+                closeAppVolumePage();
+                return true;
+            }
+            return false;
         });
         dialog.show();
         styleWindow();
@@ -225,6 +268,8 @@ public final class AudioOutputDialog {
 
     private void onDismissed() {
         mainHandler.removeCallbacks(refreshRunnable);
+        flushPendingAppVolumePersist();
+        appVolumePageVisible = false;
         if (registered) {
             controller.removeListener(listener);
             registered = false;
@@ -259,7 +304,19 @@ public final class AudioOutputDialog {
         return background;
     }
 
-    private LinearLayout buildContent() {
+    private FrameLayout buildContent() {
+        pageHost = new FrameLayout(activity);
+        pageHost.setClipChildren(true);
+        pageHost.setClickable(true);
+        mainPage = buildMainPage();
+        appVolumePage = buildAppVolumePage();
+        appVolumePage.setVisibility(View.GONE);
+        pageHost.addView(mainPage, matchFrame());
+        pageHost.addView(appVolumePage, matchFrame());
+        return pageHost;
+    }
+
+    private LinearLayout buildMainPage() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18), dp(16), dp(18), dp(16));
@@ -304,6 +361,119 @@ public final class AudioOutputDialog {
 
         root.addView(buildPinRow(), pinRowParams());
         return root;
+    }
+
+    private LinearLayout buildAppVolumePage() {
+        LinearLayout page = new LinearLayout(activity);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(18), dp(16), dp(18), dp(16));
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView back = new TextView(activity);
+        back.setText("‹ 返回");
+        back.setTextColor(ACCENT);
+        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        back.setTypeface(BOLD_TYPEFACE);
+        back.setPadding(0, dp(4), dp(12), dp(4));
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setContentDescription("返回声音输出");
+        back.setOnClickListener(v -> closeAppVolumePage());
+        header.addView(back, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView title = new TextView(activity);
+        title.setText("应用音量");
+        title.setTextColor(TEXT_PRIMARY);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTypeface(BOLD_TYPEFACE);
+        header.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(header, matchWrap());
+
+        TextView hint = new TextView(activity);
+        hint.setText("正在发声的应用；音量仅作用于对应应用。");
+        hint.setTextColor(TEXT_SECONDARY);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams hintLp = matchWrap();
+        hintLp.topMargin = dp(6);
+        page.addView(hint, hintLp);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        appVolumeList = new LinearLayout(activity);
+        appVolumeList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(appVolumeList, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = matchWrap();
+        scrollLp.topMargin = dp(12);
+        page.addView(scroll, scrollLp);
+        return page;
+    }
+
+    private void openAppVolumePage() {
+        if (pageHost == null || appVolumePageVisible) {
+            return;
+        }
+        appVolumePageVisible = true;
+        controller.ensureAppVolumeFeatureEnabledAsync();
+        refreshPlayingApps(true);
+        transitionPages(mainPage, appVolumePage, true);
+    }
+
+    private void closeAppVolumePage() {
+        if (!appVolumePageVisible) {
+            return;
+        }
+        appVolumePageVisible = false;
+        flushPendingAppVolumePersist();
+        transitionPages(appVolumePage, mainPage, false);
+    }
+
+    private void transitionPages(View from, View to, boolean forward) {
+        if (pageHost == null || from == null || to == null) {
+            return;
+        }
+        int width = pageHost.getWidth();
+        if (width <= 0) {
+            width = activity.getResources().getDisplayMetrics().widthPixels;
+        }
+        final int generation = ++pageTransitionGeneration;
+        final View animatingFrom = from;
+        final View animatingTo = to;
+        animatingFrom.animate().cancel();
+        animatingTo.animate().cancel();
+        animatingFrom.setVisibility(View.VISIBLE);
+        animatingTo.setVisibility(View.VISIBLE);
+        animatingFrom.setTranslationX(0f);
+        animatingFrom.setAlpha(1f);
+        animatingTo.setTranslationX(forward ? width : -width);
+        animatingTo.setAlpha(0f);
+        DecelerateInterpolator interpolator = new DecelerateInterpolator();
+        animatingTo.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(PAGE_TRANSITION_MS)
+                .setInterpolator(interpolator)
+                .start();
+        animatingFrom.animate()
+                .translationX(forward ? -width : width)
+                .alpha(0f)
+                .setDuration(PAGE_TRANSITION_MS)
+                .setInterpolator(interpolator)
+                .withEndAction(() -> {
+                    if (generation != pageTransitionGeneration) {
+                        return;
+                    }
+                    animatingFrom.setVisibility(View.GONE);
+                    animatingFrom.setTranslationX(0f);
+                    animatingFrom.setAlpha(1f);
+                })
+                .start();
     }
 
     private LinearLayout buildPinRow() {
@@ -366,7 +536,12 @@ public final class AudioOutputDialog {
         muteButton.setFocusable(true);
         muteButton.setBackground(roundedBackground(0x1affffff, 0));
         muteButton.setOnClickListener(v -> toggleMute());
-        row.addView(muteButton, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        row.addView(muteButton, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView stepDown = buildStepButton("-", "音量减", () -> stepSystemVolume(-1), 30);
+        LinearLayout.LayoutParams stepDownLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        stepDownLp.leftMargin = dp(2);
+        row.addView(stepDown, stepDownLp);
 
         volumeSeekBar = new SeekBar(activity);
         volumeSeekBar.setMax(maxVolume);
@@ -395,18 +570,75 @@ public final class AudioOutputDialog {
         });
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        seekLp.leftMargin = dp(8);
-        seekLp.rightMargin = dp(8);
+        seekLp.leftMargin = dp(2);
+        seekLp.rightMargin = dp(2);
         row.addView(volumeSeekBar, seekLp);
+
+        TextView stepUp = buildStepButton("+", "音量加", () -> stepSystemVolume(1), 30);
+        row.addView(stepUp, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        TextView appVolumeButton = new TextView(activity);
+        appVolumeButton.setText("应用");
+        appVolumeButton.setTextColor(ACCENT);
+        appVolumeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        appVolumeButton.setTypeface(BOLD_TYPEFACE);
+        appVolumeButton.setGravity(Gravity.CENTER);
+        appVolumeButton.setSingleLine(true);
+        appVolumeButton.setClickable(true);
+        appVolumeButton.setFocusable(true);
+        appVolumeButton.setContentDescription("分应用设置音量");
+        appVolumeButton.setBackground(roundedBackground(0x244f8cff, 0x554f8cff));
+        appVolumeButton.setOnClickListener(v -> openAppVolumePage());
+        LinearLayout.LayoutParams appVolumeButtonLp =
+                new LinearLayout.LayoutParams(dp(36), dp(30));
+        appVolumeButtonLp.leftMargin = dp(3);
+        row.addView(appVolumeButton, appVolumeButtonLp);
 
         volumeValueView = new TextView(activity);
         volumeValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         volumeValueView.setTypeface(BOLD_TYPEFACE);
         volumeValueView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        volumeValueView.setMinWidth(dp(36));
-        row.addView(volumeValueView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        volumeValueView.setMinWidth(dp(32));
+        LinearLayout.LayoutParams valueLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valueLp.leftMargin = dp(3);
+        row.addView(volumeValueView, valueLp);
         return row;
+    }
+
+    private TextView buildStepButton(String label, String contentDescription,
+                                     Runnable action, int sizeDp) {
+        TextView button = new TextView(activity);
+        button.setText(label);
+        button.setTextColor(TEXT_PRIMARY);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        button.setTypeface(BOLD_TYPEFACE);
+        button.setGravity(Gravity.CENTER);
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setContentDescription(contentDescription);
+        button.setBackground(roundedBackground(0x1affffff, 0x22ffffff));
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private void stepSystemVolume(int delta) {
+        if (audioManager == null) {
+            return;
+        }
+        maxVolume = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        if (volumeSeekBar != null && volumeSeekBar.getMax() != maxVolume) {
+            volumeSeekBar.setMax(maxVolume);
+        }
+        int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (isMutedNow(current)) {
+            current = 0;
+        }
+        int target = Math.max(0, Math.min(maxVolume, current + delta));
+        applyUserVolume(target);
+        if (volumeSeekBar != null) {
+            volumeSeekBar.setProgress(target);
+        }
     }
 
     private void applyUserVolume(int progress) {
@@ -514,6 +746,319 @@ public final class AudioOutputDialog {
         }
     }
 
+    // --------------------------------------------------------- app volumes
+
+    private void refreshPlayingApps(boolean force) {
+        if (appVolumeList == null || playingAppsQueryInFlight) {
+            return;
+        }
+        playingAppsQueryInFlight = true;
+        controller.queryActiveMediaApps(activeApps -> {
+            playingAppsQueryInFlight = false;
+            if (!isShowing() || !appVolumePageVisible) {
+                return;
+            }
+            List<PlayingApp> latest = resolvePlayingApps(activeApps);
+            String signature = playingAppsSignature(latest);
+            if (!force && signature.equals(playingAppsSignature)) {
+                syncAppVolumeRows();
+                return;
+            }
+            playingAppsSignature = signature;
+            appVolumeList.removeAllViews();
+            appVolumeRows.clear();
+            if (latest.isEmpty()) {
+                TextView empty = new TextView(activity);
+                empty.setText("当前没有正在发声的应用");
+                empty.setTextColor(TEXT_TERTIARY);
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, dp(24), 0, dp(24));
+                appVolumeList.addView(empty, matchWrap());
+                return;
+            }
+            for (PlayingApp app : latest) {
+                AppVolumeRowHolder holder = buildAppVolumeRow(app);
+                appVolumeRows.put(app.key, holder);
+                appVolumeList.addView(holder.row);
+            }
+        });
+    }
+
+    private List<PlayingApp> resolvePlayingApps(
+            List<AudioOutputController.ActiveMediaApp> activeApps) {
+        List<PlayingApp> result = new ArrayList<>();
+        if (activeApps == null || activeApps.isEmpty()) {
+            return result;
+        }
+        PackageManager packageManager = activity.getPackageManager();
+        Map<String, PlayingApp> unique = new LinkedHashMap<>();
+        for (AudioOutputController.ActiveMediaApp active : activeApps) {
+            if (active == null || active.uid <= 0 || packageManager == null) {
+                continue;
+            }
+            String[] packages;
+            try {
+                packages = packageManager.getPackagesForUid(active.uid);
+            } catch (RuntimeException error) {
+                continue;
+            }
+            if (packages == null || packages.length == 0
+                    || TextUtils.isEmpty(packages[0])) {
+                continue;
+            }
+            String packageName = packages[0];
+            if ("android".equals(packageName)
+                    || "com.android.systemui".equals(packageName)) {
+                continue;
+            }
+            String key = packageName + "@" + active.uid;
+            if (unique.containsKey(key)) {
+                continue;
+            }
+            String label = loadAppLabel(packageManager, packageName);
+            Drawable icon = loadSmallAppIcon(packageManager, packageName);
+            if (TextUtils.isEmpty(label) || icon == null) {
+                continue;
+            }
+            unique.put(key, new PlayingApp(key, packageName, active.uid, label, icon));
+        }
+        result.addAll(unique.values());
+        Collections.sort(result, (first, second) ->
+                String.CASE_INSENSITIVE_ORDER.compare(first.label, second.label));
+        return result;
+    }
+
+    private String playingAppsSignature(List<PlayingApp> apps) {
+        StringBuilder builder = new StringBuilder();
+        for (PlayingApp app : apps) {
+            builder.append(app.key).append('|').append(app.label).append(';');
+        }
+        return builder.toString();
+    }
+
+    private String loadAppLabel(PackageManager packageManager, String packageName) {
+        if (appLabelCache.containsKey(packageName)) {
+            return appLabelCache.get(packageName);
+        }
+        String label = null;
+        try {
+            ApplicationInfo info = packageManager.getApplicationInfo(packageName, 0);
+            CharSequence value = info.loadLabel(packageManager);
+            label = value == null ? packageName : value.toString();
+        } catch (Throwable ignored) {
+        }
+        appLabelCache.put(packageName, label);
+        return label;
+    }
+
+    private Drawable loadSmallAppIcon(PackageManager packageManager, String packageName) {
+        if (smallAppIconCache.containsKey(packageName)) {
+            return smallAppIconCache.get(packageName);
+        }
+        try {
+            Drawable icon = packageManager.getApplicationIcon(packageName);
+            int size = dp(30);
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            Rect oldBounds = new Rect(icon.getBounds());
+            icon.setBounds(0, 0, size, size);
+            icon.draw(canvas);
+            icon.setBounds(oldBounds);
+            Drawable small = new BitmapDrawable(activity.getResources(), bitmap);
+            smallAppIconCache.put(packageName, small);
+            return small;
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to load app icon for " + packageName, error);
+            return null;
+        }
+    }
+
+    private AppVolumeRowHolder buildAppVolumeRow(PlayingApp app) {
+        Integer existing = appVolumePercentByKey.get(app.key);
+        boolean firstSeen = existing == null;
+        int percent = existing == null
+                ? Math.round(controller.loadAppVolumeGain(app.packageName) * 100f)
+                : existing;
+        percent = Math.max(0, Math.min(APP_VOLUME_MAX, percent));
+        if (firstSeen) {
+            appVolumePercentByKey.put(app.key, percent);
+        }
+        final AppVolumeRowHolder holder = new AppVolumeRowHolder(
+                app.key, app.packageName, app.uid, app.label, percent);
+
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(8), dp(8), dp(8));
+        row.setBackground(roundedBackground(ROW_FILL, 0));
+        holder.row = row;
+
+        ImageView icon = new ImageView(activity);
+        icon.setImageDrawable(app.icon);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setContentDescription(app.label);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        holder.seekBar = new SeekBar(activity);
+        holder.seekBar.setMax(APP_VOLUME_MAX);
+        holder.seekBar.setProgress(percent);
+        holder.seekBar.setSplitTrack(false);
+        holder.seekBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        holder.seekBar.setThumbTintList(ColorStateList.valueOf(TEXT_PRIMARY));
+        holder.seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(0x33ffffff));
+        holder.seekBar.setContentDescription(app.label + "音量");
+        holder.seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    applyAppVolumePercent(holder, progress, false);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                holder.tracking = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                holder.tracking = false;
+                flushPendingAppVolumePersist();
+            }
+        });
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        seekLp.leftMargin = dp(8);
+        seekLp.rightMargin = dp(4);
+        row.addView(holder.seekBar, seekLp);
+
+        holder.percentView = new TextView(activity);
+        holder.percentView.setText(percent + "%");
+        holder.percentView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        holder.percentView.setTypeface(BOLD_TYPEFACE);
+        holder.percentView.setTextColor(TEXT_SECONDARY);
+        holder.percentView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        holder.percentView.setMinWidth(dp(36));
+        LinearLayout.LayoutParams percentLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        percentLp.rightMargin = dp(4);
+        row.addView(holder.percentView, percentLp);
+
+        TextView minus = buildStepButton("-", app.label + "音量减",
+                () -> applyAppVolumePercent(holder, holder.percent - 1, true), 28);
+        row.addView(minus, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+        TextView plus = buildStepButton("+", app.label + "音量加",
+                () -> applyAppVolumePercent(holder, holder.percent + 1, true), 28);
+        LinearLayout.LayoutParams plusLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        plusLp.leftMargin = dp(3);
+        row.addView(plus, plusLp);
+
+        LinearLayout.LayoutParams rowLp = matchWrap();
+        rowLp.bottomMargin = dp(6);
+        row.setLayoutParams(rowLp);
+
+        if (firstSeen) {
+            controller.applyAppVolumeGain(app.packageName, app.uid, percent / 100f);
+        }
+        return holder;
+    }
+
+    private void syncAppVolumeRows() {
+        for (AppVolumeRowHolder holder : appVolumeRows.values()) {
+            Integer percent = appVolumePercentByKey.get(holder.key);
+            if (percent == null) {
+                continue;
+            }
+            int value = Math.max(0, Math.min(APP_VOLUME_MAX, percent));
+            holder.percent = value;
+            if (holder.percentView != null) {
+                holder.percentView.setText(value + "%");
+            }
+            if (holder.seekBar != null && !holder.tracking
+                    && holder.seekBar.getProgress() != value) {
+                holder.seekBar.setProgress(value);
+            }
+        }
+    }
+
+    private void applyAppVolumePercent(AppVolumeRowHolder holder, int percent,
+                                       boolean persistNow) {
+        if (holder == null) {
+            return;
+        }
+        int clamped = Math.max(0, Math.min(APP_VOLUME_MAX, percent));
+        holder.percent = clamped;
+        appVolumePercentByKey.put(holder.key, clamped);
+        if (holder.percentView != null) {
+            holder.percentView.setText(clamped + "%");
+        }
+        if (holder.seekBar != null && holder.seekBar.getProgress() != clamped) {
+            holder.seekBar.setProgress(clamped);
+        }
+        float gain = clamped / (float) APP_VOLUME_MAX;
+        controller.applyAppVolumeGain(holder.packageName, holder.uid, gain);
+        if (persistNow) {
+            pendingAppVolumePersist.remove(holder.packageName);
+            controller.persistAppVolumeGain(holder.packageName, gain);
+        } else {
+            pendingAppVolumePersist.put(holder.packageName, gain);
+            mainHandler.removeCallbacks(flushPendingAppVolumePersistRunnable);
+            mainHandler.postDelayed(flushPendingAppVolumePersistRunnable,
+                    APP_VOLUME_PERSIST_DEBOUNCE_MS);
+        }
+    }
+
+    private void flushPendingAppVolumePersist() {
+        mainHandler.removeCallbacks(flushPendingAppVolumePersistRunnable);
+        if (pendingAppVolumePersist.isEmpty()) {
+            return;
+        }
+        Map<String, Float> snapshot = new HashMap<>(pendingAppVolumePersist);
+        pendingAppVolumePersist.clear();
+        for (Map.Entry<String, Float> entry : snapshot.entrySet()) {
+            controller.persistAppVolumeGain(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static final class PlayingApp {
+        final String key;
+        final String packageName;
+        final int uid;
+        final String label;
+        final Drawable icon;
+
+        PlayingApp(String key, String packageName, int uid, String label, Drawable icon) {
+            this.key = key;
+            this.packageName = packageName;
+            this.uid = uid;
+            this.label = label;
+            this.icon = icon;
+        }
+    }
+
+    private static final class AppVolumeRowHolder {
+        final String key;
+        final String packageName;
+        final int uid;
+        final String label;
+        int percent;
+        boolean tracking;
+        LinearLayout row;
+        SeekBar seekBar;
+        TextView percentView;
+
+        AppVolumeRowHolder(String key, String packageName, int uid, String label,
+                           int percent) {
+            this.key = key;
+            this.packageName = packageName;
+            this.uid = uid;
+            this.label = label;
+            this.percent = percent;
+        }
+    }
+
     // ------------------------------------------------------------------ rebuild
 
     private void rebuild() {
@@ -576,6 +1121,9 @@ public final class AudioOutputDialog {
             // privileged address lookup so a newly connected unit gets its real MAC.
             controller.refreshOutputAddresses();
             rebuild();
+        }
+        if (appVolumePageVisible) {
+            refreshPlayingApps(false);
         }
         mainHandler.postDelayed(refreshRunnable, REFRESH_INTERVAL_MS);
     }
@@ -762,6 +1310,11 @@ public final class AudioOutputDialog {
 
     private LinearLayout.LayoutParams matchWrap() {
         return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private FrameLayout.LayoutParams matchFrame() {
+        return new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 

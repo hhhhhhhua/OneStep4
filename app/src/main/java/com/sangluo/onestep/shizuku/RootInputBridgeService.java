@@ -7,10 +7,13 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.hardware.input.IInputManager;
+import android.media.AudioManager;
+import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
@@ -91,6 +94,8 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
 
     private ActivityManager activityManager;
     private Object inputManager;
+    private Context systemContext;
+    private AudioManager audioManager;
     private Method injectInputEventMethod;
     private Object activityTaskManagerService;
     private Method focusTopTaskMethod;
@@ -148,6 +153,7 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         Log.i(TAG, "pointerEventDevIds=" + pointerEventDevIds);
         startGetEventMonitor();
         Context systemContext = createSystemContext();
+        this.systemContext = systemContext;
         activityManager = (ActivityManager) systemContext.getSystemService(
                 Context.ACTIVITY_SERVICE);
         disableHiddenApiChecks();
@@ -390,6 +396,8 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 injectKeyEvent(event, displayId);
             } else if ("focusHostedDisplay".equals(parts[0]) && parts.length == 2) {
                 return focusHostedDisplay(parts);
+            } else if ("audioParam".equals(parts[0]) && parts.length >= 2) {
+                return setAudioParameter(line.substring(parts[0].length()).trim());
             } else if ("removeTask".equals(parts[0]) && parts.length == 2) {
                 return removeTask(parts);
             } else if ("removeTasksForPackage".equals(parts[0]) && parts.length == 3) {
@@ -1462,6 +1470,86 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
             activityTaskManagerService = RootActivityManagerCompat.getTaskService();
         }
         return activityTaskManagerService;
+    }
+
+    private int systemUiUid = -2;
+    private int audioSetParametersTransaction = -1;
+
+    private int resolveSystemUiUid() {
+        if (systemUiUid == -2) {
+            systemUiUid = -1;
+            try {
+                Context context = systemContext != null ? systemContext : createSystemContext();
+                systemUiUid = context.getPackageManager()
+                        .getPackageUid("com.android.systemui", 0);
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to resolve SystemUI uid: " + error.getMessage());
+            }
+        }
+        return systemUiUid;
+    }
+
+    private int resolveAudioSetParametersTransaction() {
+        if (audioSetParametersTransaction < 0) {
+            audioSetParametersTransaction = 188;
+            try {
+                Class<?> stub = Class.forName("android.media.IAudioService$Stub");
+                Field field = stub.getDeclaredField("TRANSACTION_setParameters");
+                field.setAccessible(true);
+                int value = field.getInt(null);
+                if (value > 0) {
+                    audioSetParametersTransaction = value;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return audioSetParametersTransaction;
+    }
+
+    private String setAudioParameter(String keyValuePairs) {
+        if (TextUtils.isEmpty(keyValuePairs)) {
+            return "audioParam false";
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            // ColorOS only allows this parameter from SystemUI's uid. The root shell can
+            // switch to the SystemUI uid and issue the IAudioService.setParameters
+            // transaction directly without going through app-facing permission checks.
+            int uid = resolveSystemUiUid();
+            if (uid > 0) {
+                String inner = "service call audio "
+                        + resolveAudioSetParametersTransaction()
+                        + " s16 " + keyValuePairs;
+                ShellCommandResult result = run(
+                        "su " + uid + " -c " + shellQuote(inner), 5);
+                String output = result == null || result.output == null
+                        ? "" : result.output;
+                if (result != null && result.exitCode == 0
+                        && output.contains("Result: Parcel")
+                        && !output.contains("Exception")) {
+                    return "audioParam true";
+                }
+                Log.w(TAG, "su service call failed: " + output.trim());
+            }
+            if (audioManager == null) {
+                Context context = systemContext != null ? systemContext : createSystemContext();
+                audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null) {
+                return "audioParam false";
+            }
+            audioManager.setParameters(keyValuePairs);
+            return "audioParam true";
+        } catch (Throwable error) {
+            Log.w(TAG, "audioParam failed: " + error.getMessage());
+            return "audioParam false";
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     private String focusHostedDisplay(String[] parts) {
