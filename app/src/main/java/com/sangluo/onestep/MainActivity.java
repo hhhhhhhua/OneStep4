@@ -287,6 +287,10 @@ public class MainActivity extends Activity {
     /** The service captures the display right after start; return the ball afterwards. */
     private static final long TRANSLATE_BALL_RESTORE_DELAY_MS = 2000L;
     private static final long DEVICE_BINDING_REPAIR_INTERVAL_MS = 1500L;
+    /** USB data-role re-negotiation pacing when the external touchscreen is missing. */
+    private static final long EXTERNAL_TOUCH_RECOVERY_FIRST_DELAY_MS = 2500L;
+    private static final long EXTERNAL_TOUCH_RECOVERY_MIN_BACKOFF_MS = 5000L;
+    private static final long EXTERNAL_TOUCH_RECOVERY_MAX_BACKOFF_MS = 60000L;
     /** 记笔记 floating window size and centre, as fractions of the target display. */
     private static final float NOTE_WINDOW_WIDTH_RATIO = 0.36f;
     private static final float NOTE_WINDOW_HEIGHT_RATIO = 0.92f;
@@ -416,6 +420,10 @@ public class MainActivity extends Activity {
                 return thread;
             });
     private final Runnable deviceBindingRepairRunnable = this::runDeviceBindingRepair;
+    private volatile boolean externalTouchRecoveryInFlight;
+    private volatile int externalTouchRecoveryDisplayId = -1;
+    private volatile long externalTouchRecoveryBackoffMs;
+    private volatile long lastExternalTouchRecoveryUptime;
     private boolean screenshotCaptureInFlight;
     private long screenOcrActivatedAtUptime;
     private TaskManagerDialog taskManagerDialog;
@@ -3989,8 +3997,73 @@ public class MainActivity extends Activity {
                                 keyboardTarget, displayId));
             } catch (RuntimeException ignored) {
             }
+            if (DeviceUtil.isPhysicalExternalDisplayId(displayId)) {
+                scheduleExternalTouchRecovery(displayId);
+            }
+        } else {
+            externalTouchRecoveryDisplayId = -1;
+            externalTouchRecoveryBackoffMs = 0L;
+            lastExternalTouchRecoveryUptime = 0L;
         }
         mainHandler.postDelayed(deviceBindingRepairRunnable, DEVICE_BINDING_REPAIR_INTERVAL_MS);
+    }
+
+    /**
+     * Android 16/17: a USB-C one-cable monitor can leave the port reporting
+     * data_role=host while its USB hub/touch digitizer is never enumerated on the host
+     * bus, so no external touchscreen input device exists and the external screen does
+     * not respond to touch. Force a USB data-role re-negotiation through the root shell
+     * (same effect as replugging the cable), throttled with exponential backoff so a
+     * monitor without touch support does not cause repeated USB resets.
+     */
+    private void scheduleExternalTouchRecovery(int displayId) {
+        if (externalTouchRecoveryInFlight) {
+            return;
+        }
+        if (externalTouchRecoveryDisplayId != displayId) {
+            externalTouchRecoveryDisplayId = displayId;
+            externalTouchRecoveryBackoffMs = 0L;
+            lastExternalTouchRecoveryUptime = 0L;
+        }
+        long now = SystemClock.uptimeMillis();
+        long delayMs = externalTouchRecoveryBackoffMs <= 0L
+                ? EXTERNAL_TOUCH_RECOVERY_FIRST_DELAY_MS
+                : externalTouchRecoveryBackoffMs;
+        if (lastExternalTouchRecoveryUptime != 0L
+                && now - lastExternalTouchRecoveryUptime < delayMs) {
+            return;
+        }
+        externalTouchRecoveryInFlight = true;
+        try {
+            deviceBindingExecutor.execute(() -> {
+                try {
+                    long checkTime = SystemClock.uptimeMillis();
+                    if (DeviceUtil.hasExternalTouchscreenDevice()) {
+                        externalTouchRecoveryBackoffMs = 0L;
+                        lastExternalTouchRecoveryUptime = checkTime;
+                        return;
+                    }
+                    ShellCommandResult result = persistentRootShell.run(
+                            DeviceUtil.buildUsbHostRoleResetCommand(), 8);
+                    Log.i(TAG, "外接触摸恢复: USB 角色重置 display=" + displayId
+                            + " exit=" + result.exitCode
+                            + (TextUtils.isEmpty(result.output)
+                            ? "" : " output=" + result.output));
+                    lastExternalTouchRecoveryUptime = SystemClock.uptimeMillis();
+                    externalTouchRecoveryBackoffMs = externalTouchRecoveryBackoffMs <= 0L
+                            ? EXTERNAL_TOUCH_RECOVERY_MIN_BACKOFF_MS
+                            : Math.min(EXTERNAL_TOUCH_RECOVERY_MAX_BACKOFF_MS,
+                            externalTouchRecoveryBackoffMs * 2);
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "外接触摸恢复失败: " + error.getMessage());
+                    lastExternalTouchRecoveryUptime = SystemClock.uptimeMillis();
+                } finally {
+                    externalTouchRecoveryInFlight = false;
+                }
+            });
+        } catch (RuntimeException error) {
+            externalTouchRecoveryInFlight = false;
+        }
     }
 
     private void scheduleDeferredWindowSwitchWorkFlush() {

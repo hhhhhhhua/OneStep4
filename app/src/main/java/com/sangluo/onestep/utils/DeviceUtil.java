@@ -238,6 +238,95 @@ public class DeviceUtil {
         }
     }
 
+    /** True when {@code displayId} is a physical external (HDMI/DP) display. */
+    public static boolean isPhysicalExternalDisplayId(int displayId) {
+        if (displayId <= Display.DEFAULT_DISPLAY) {
+            return false;
+        }
+        try {
+            Context context = AweSomeUtil.getAnyContext();
+            if (context == null) {
+                return false;
+            }
+            Display display = ExtDisplayUtil.getDisplayObj(context, displayId);
+            return display != null && isPhysicalExternalDisplay(display);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "无法解析显示器类型 " + displayId + ": " + error.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * True when an external (USB/Bluetooth) touchscreen is currently enumerated. A
+     * USB-C one-cable monitor exposes its touch digitizer as an external TOUCHSCREEN
+     * input device; when it is missing while the external display is connected, the
+     * USB data role stayed on host without actually enumerating the dock.
+     */
+    public static boolean hasExternalTouchscreenDevice() {
+        try {
+            Context context = AweSomeUtil.getAnyContext();
+            InputManager inputManager = context == null ? null
+                    : (InputManager) context.getSystemService(Context.INPUT_SERVICE);
+            if (inputManager != null) {
+                int[] deviceIds = inputManager.getInputDeviceIds();
+                if (deviceIds != null) {
+                    for (int deviceId : deviceIds) {
+                        if (isExternalTouchscreenDevice(inputManager.getInputDevice(deviceId))) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+            IInputManager shizukuInputManager = SysServiceObjUtil.getInputManager();
+            if (shizukuInputManager != null) {
+                int[] deviceIds = shizukuInputManager.getInputDeviceIds();
+                if (deviceIds != null) {
+                    for (int deviceId : deviceIds) {
+                        if (isExternalTouchscreenDevice(
+                                shizukuInputManager.getInputDevice(deviceId))) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        } catch (Throwable error) {
+            // Do not trigger USB role resets on a failed query.
+            Log.d(TAG, "查询外接触摸设备失败: " + error.getMessage());
+            return true;
+        }
+        return true;
+    }
+
+    private static boolean isExternalTouchscreenDevice(InputDevice device) {
+        if (device == null || !device.isExternal()) {
+            return false;
+        }
+        return (device.getSources() & InputDevice.SOURCE_TOUCHSCREEN)
+                == InputDevice.SOURCE_TOUCHSCREEN;
+    }
+
+    /**
+     * Forces the USB-C data role to re-negotiate (device -> host), the same effect as
+     * replugging the cable. Needed on Android 16/17 where a one-cable monitor can leave
+     * the port reporting data_role=host while the host controller never enumerated the
+     * dock, so the touch device never appears. Runs through the root shell.
+     */
+    public static String buildUsbHostRoleResetCommand() {
+        return "for r in /sys/class/usb_role/*/role; do "
+                + "[ -f \"$r\" ] && [ -w \"$r\" ] || continue; "
+                + "cur=$(cat \"$r\" 2>/dev/null); "
+                + "if [ \"$cur\" = \"host\" ]; then "
+                + "echo device > \"$r\" 2>/dev/null; sleep 0.5; "
+                + "echo host > \"$r\" 2>/dev/null; "
+                + "elif [ \"$cur\" = \"device\" ]; then "
+                + "echo host > \"$r\" 2>/dev/null; "
+                + "fi; "
+                + "echo \"usb_role $r $cur -> $(cat \"$r\" 2>/dev/null)\"; "
+                + "done";
+    }
+
     /**
      * The extended display defaults to the fallback IME policy, which draws the keyboard on
      * the phone (display 0). Switch it to local so text input appears on this display.
