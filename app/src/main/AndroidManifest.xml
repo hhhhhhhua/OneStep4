@@ -172,6 +172,9 @@
             android:name=".feature.drag.ImageDragBridgeService"
             android:exported="true"
             android:stopWithTask="false" />
+        <receiver
+            android:name=".xiaobu.ScreenTranslateCaptureReceiver"
+            android:exported="true" />
         <service
             android:name=".xiaobu.XiaobuCaptureService"
             android:exported="true"

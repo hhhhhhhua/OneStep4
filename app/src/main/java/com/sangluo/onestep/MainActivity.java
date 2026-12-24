@@ -1,5 +1,6 @@
 package com.sangluo.onestep;
 
+import com.sangluo.onestep.xiaobu.ScreenTranslateRefresh;
 import android.annotation.SuppressLint;
 import android.Manifest;
 import android.app.Activity;
@@ -14541,6 +14542,7 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             if (isScreenTranslateRunning(component)) {
+                ScreenTranslateRefresh.setCaptureDoneAction(null);
                 runTranslateShellCommand("am stop-service -n " + component
                         + " -a oplus.intent.action.GLOBAL_TRANSLATION");
                 // This ROM's am exits with 255 even when the service stops cleanly, so
@@ -14565,17 +14567,30 @@ public class MainActivity extends Activity {
         if (floatingBallController != null) {
             floatingBallController.hideForScreenshot();
         }
+        final Runnable restoreBall = () -> {
+            if (!activityDestroyed && floatingBallController != null) {
+                floatingBallController.restoreAfterScreenshot();
+            }
+        };
+        ScreenTranslateRefresh.setCaptureDoneAction(restoreBall);
         new Thread(() -> {
             boolean started = runTranslateShellCommand("am start-foreground-service -n " + component
                     + " -a oplus.intent.action.GLOBAL_TRANSLATION"
                     + " --es extra_from_package com.coloros.colordirectservice");
+            if (!started) {
+                mainHandler.post(() -> {
+                    ScreenTranslateRefresh.clearCaptureDoneAction(restoreBall);
+                    restoreBall.run();
+                    if (!activityDestroyed) {
+                        OneStepToast.makeText(this, "启动翻译失败", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                return;
+            }
+            // Fallback for an older translate process that predates the capture notice.
             mainHandler.postDelayed(() -> {
-                if (floatingBallController != null) {
-                    floatingBallController.restoreAfterScreenshot();
-                }
-                if (!started && !activityDestroyed) {
-                    OneStepToast.makeText(this, "启动翻译失败", Toast.LENGTH_SHORT).show();
-                }
+                ScreenTranslateRefresh.clearCaptureDoneAction(restoreBall);
+                restoreBall.run();
             }, TRANSLATE_BALL_RESTORE_DELAY_MS);
         }, "onestep-screen-translate").start();
     }

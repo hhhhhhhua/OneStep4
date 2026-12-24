@@ -2,8 +2,10 @@ package com.sangluo.onestep.xiaobu;
 
 import android.app.Application;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -69,8 +71,9 @@ public final class ScreenTranslateDisplay {
     private static volatile Object viewInstance;
     private static Handler mainHandler;
     private static volatile long touchDownTime;
+    private static volatile boolean captureNotified;
     /** OneStep 发来的「开始交互 / 交互结束」通知。 */
-    private static final long REFRESH_DEBOUNCE_MS = 150L;
+    private static final long REFRESH_DEBOUNCE_MS = 80L;
     /** 全屏翻译页在 view 上保存输入回调的字段（IOplusExInputCallBack）。 */
     private static final String INPUT_CALLBACK_FIELD = "s";
 
@@ -325,6 +328,7 @@ public final class ScreenTranslateDisplay {
             sessionWidth = real.x;
             sessionHeight = real.y;
             sessionDisplayId = displayId;
+            captureNotified = false;
             log("service context -> display=" + displayId + " name=" + display.getName()
                     + " size=" + real.x + "x" + real.y);
             return wrapped;
@@ -358,6 +362,7 @@ public final class ScreenTranslateDisplay {
                 protected void afterHookedMethod(MethodHookParam param) {
                     sessionDisplayId = Display.DEFAULT_DISPLAY;
                     viewInstance = null;
+                    captureNotified = false;
                     log("service destroyed, session display reset");
                 }
             });
@@ -484,12 +489,33 @@ public final class ScreenTranslateDisplay {
                         param.setResult(bitmap);
                         log("capture display=" + displayId + " "
                                 + bitmap.getWidth() + "x" + bitmap.getHeight());
+                        if (!captureNotified) {
+                            captureNotified = true;
+                            notifyOnestepCaptured();
+                        }
                     }
                 }
             });
             log("capture hook installed on " + CAPTURE_CLASS + "." + CAPTURE_METHOD);
         } catch (Throwable error) {
             log("capture hook failed: " + error);
+        }
+    }
+
+    /** The ball was hidden only for this capture; let OneStep restore it right away. */
+    private static void notifyOnestepCaptured() {
+        Application app = application;
+        if (app == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(ScreenTranslateRefresh.ACTION_CAPTURED);
+            intent.setComponent(new ComponentName(XiaobuDisplay.ONESTEP_PACKAGE,
+                    "com.sangluo.onestep.xiaobu.ScreenTranslateCaptureReceiver"));
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            app.sendBroadcast(intent);
+        } catch (Throwable error) {
+            log("capture notice failed: " + error);
         }
     }
 

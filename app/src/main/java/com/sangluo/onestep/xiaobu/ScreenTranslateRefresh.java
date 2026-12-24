@@ -19,15 +19,18 @@ import android.os.Looper;
 public final class ScreenTranslateRefresh {
     public static final String ACTION =
             "com.sangluo.onestep.action.SCREEN_TRANSLATE_REFRESH";
+    public static final String ACTION_CAPTURED =
+            "com.sangluo.onestep.action.SCREEN_TRANSLATE_CAPTURED";
     public static final String EXTRA_KIND = "kind";
     public static final String KIND_START = "start";
     public static final String KIND_END = "end";
     public static final String TRANSLATE_PACKAGE = "com.coloros.translate";
     /** 滚轮会连续来很多事件，静默这么久才认为滚动结束。 */
-    private static final long DEBOUNCE_MS = 350L;
+    private static final long DEBOUNCE_MS = 200L;
 
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
     private static Runnable pendingEnd;
+    private static volatile Runnable captureDoneAction;
     private static boolean interacting;
 
     private ScreenTranslateRefresh() {
@@ -60,6 +63,26 @@ public final class ScreenTranslateRefresh {
             send(app, KIND_END);
         };
         HANDLER.postDelayed(pendingEnd, DEBOUNCE_MS);
+    }
+
+    /** MainActivity installs this so the ball returns as soon as the first capture finishes. */
+    public static void setCaptureDoneAction(Runnable action) {
+        captureDoneAction = action;
+    }
+
+    public static void clearCaptureDoneAction(Runnable action) {
+        if (action == null || captureDoneAction == action) {
+            captureDoneAction = null;
+        }
+    }
+
+    static void notifyCaptureDone() {
+        Runnable action = captureDoneAction;
+        if (action == null) {
+            return;
+        }
+        captureDoneAction = null;
+        action.run();
     }
 
     private static void cancelPendingEnd() {

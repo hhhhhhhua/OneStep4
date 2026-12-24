@@ -3,9 +3,6 @@ package com.sangluo.onestep.feature.embedding;
 import android.view.OrientationEventListener;
 import android.view.Surface;
 
-import com.sangluo.onestep.system.root.PersistentRootShell;
-import com.sangluo.onestep.system.root.ShellCommandResult;
-
 /** Converts physical sensor angles into the landscape rotations used by hosted displays. */
 public final class DeviceOrientationMapper {
     private static final int LANDSCAPE_MIN_DEGREES = 60;
@@ -15,17 +12,16 @@ public final class DeviceOrientationMapper {
     private static final int PORTRAIT_EDGE_DEGREES = 30;
     private static final int UPSIDE_DOWN_MIN_DEGREES = 150;
     private static final int UPSIDE_DOWN_MAX_DEGREES = 210;
-    private static final PersistentRootShell persistentRootShell = new PersistentRootShell();
     private DeviceOrientationMapper() {
     }
 
     public static int mapLandscapeRotation(int orientation) {
-        String rotation_flag = "0";
-        String shellCmd = "settings get system accelerometer_rotation";
-        ShellCommandResult res = persistentRootShell.run(shellCmd, 10);
-        rotation_flag = res.output;
-        // console.log("shellCmd: " + shellCmd + " res: " + res.output.value)
-        if ("1".equals(rotation_flag)){
+        return mapLandscapeRotation(orientation, true);
+    }
+
+    /** Pure mapping: callers read the auto-rotate setting without spawning a root shell. */
+    public static int mapLandscapeRotation(int orientation, boolean autoRotateEnabled) {
+        if (autoRotateEnabled) {
             if (orientation <= 30 || orientation >= 330) {
                 return 0;
             }

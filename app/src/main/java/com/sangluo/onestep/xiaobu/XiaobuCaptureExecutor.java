@@ -60,9 +60,13 @@ final class XiaobuCaptureExecutor {
         }
         String quoted = quote(path);
         String temp = quote(path + ".tmp");
+        // New readers ask for .raw to skip the slow PNG compression. Keep answering
+        // legacy .png requests (an already-running module process from the previous
+        // install) with PNG so the capture file remains decodable for them.
+        String formatFlag = path.endsWith(".raw") ? "" : "-p ";
         XiaobuShell.Result result = XiaobuShell.run(
-                "rm -f " + PREFIX + "*.png " + PREFIX + "*.tmp; "
-                        + "screencap -p -d " + token + " " + temp + "; "
+                "rm -f " + PREFIX + "*.png " + PREFIX + "*.raw " + PREFIX + "*.tmp; "
+                        + "screencap " + formatFlag + "-d " + token + " " + temp + "; "
                         + "chmod 0666 " + temp + " 2>/dev/null; "
                         + "mv -f " + temp + " " + quoted + "; "
                         + "chmod 0666 " + quoted + " 2>/dev/null");

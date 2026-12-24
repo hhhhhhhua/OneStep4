@@ -2,7 +2,6 @@ package com.sangluo.onestep.feature.screenshot;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
 import android.os.SystemClock;
 import android.util.Log;
@@ -13,9 +12,10 @@ import com.sangluo.onestep.system.root.ShellCommandResult;
 import java.io.File;
 
 /**
- * Captures a display through the privileged shell. The PNG is written into the app's
- * external files directory, which both the shell user and the app can access, then decoded
- * and deleted immediately.
+ * Captures a display through the privileged shell. The raw RGBA frame is written into the
+ * app's external files directory, which both the shell user and the app can access, then
+ * decoded and deleted immediately. Raw output avoids the multi-second PNG compression
+ * screencap performs on large displays; the editor only needs the pixels.
  */
 public final class ScreenshotCaptureClient {
     private static final String TAG = "OneStepScreenshot";
@@ -44,7 +44,7 @@ public final class ScreenshotCaptureClient {
         }
         //noinspection ResultOfMethodCallIgnored
         directory.mkdirs();
-        File file = new File(directory, "shot-" + SystemClock.elapsedRealtime() + ".png");
+        File file = new File(directory, "shot-" + SystemClock.elapsedRealtime() + ".raw");
         String command = buildCommand(context, displayId, runner, file);
         if (command == null) {
             Log.w(TAG, "No SurfaceFlinger token for display " + displayId);
@@ -57,9 +57,7 @@ public final class ScreenshotCaptureClient {
             ShellCommandResult result = runner.run(command, CAPTURE_TIMEOUT_SECONDS);
             exitCode = result == null ? -1 : result.exitCode;
             if (file.isFile() && file.length() > 0L) {
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+                bitmap = RawScreenshotDecoder.decode(file);
             }
         } catch (RuntimeException error) {
             Log.w(TAG, "Capture command failed", error);
@@ -79,13 +77,13 @@ public final class ScreenshotCaptureClient {
         String quoted = quote(file.getAbsolutePath());
         String action;
         if (displayId == Display.DEFAULT_DISPLAY) {
-            action = "screencap -p " + quoted;
+            action = "screencap " + quoted;
         } else {
             String token = resolveToken(context, displayId, runner);
             if (token == null) {
                 return null;
             }
-            action = "screencap -p -d " + token + " " + quoted;
+            action = "screencap -d " + token + " " + quoted;
         }
         return "rm -f " + quoted + "; " + action + "; chmod 0666 " + quoted;
     }

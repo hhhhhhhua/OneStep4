@@ -3,6 +3,7 @@ package com.sangluo.onestep.feature.embedding;
 import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.OrientationEventListener;
 
@@ -16,6 +17,7 @@ public final class HostedDisplayRotationController implements AutoCloseable {
         void onPhysicalLandscapeRotationChanged(int rotation);
     }
 
+    private final Context context;
     private final DisplayManager displayManager;
     private final Handler handler;
     private final Listener listener;
@@ -40,6 +42,7 @@ public final class HostedDisplayRotationController implements AutoCloseable {
     private int latestLandscapeRotation = -1;
 
     public HostedDisplayRotationController(Context context, Handler handler, Listener listener) {
+        this.context = context;
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         this.handler = handler;
         this.listener = listener;
@@ -103,8 +106,18 @@ public final class HostedDisplayRotationController implements AutoCloseable {
         latestLandscapeRotation = -1;
     }
 
+    private boolean isAutoRotateEnabled() {
+        try {
+            return Settings.System.getInt(context.getContentResolver(),
+                    Settings.System.ACCELEROMETER_ROTATION, 0) == 1;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
     private void handleOrientationChanged(int orientation) {
-        int landscapeRotation = DeviceOrientationMapper.mapLandscapeRotation(orientation);
+        int landscapeRotation = DeviceOrientationMapper.mapLandscapeRotation(
+                orientation, isAutoRotateEnabled());
         if (landscapeRotation < 0) {
             return;
         }

@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,7 +21,9 @@ import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** Asks the OneStep app to capture the virtual display and reads the PNG back from shared storage. */
+import com.sangluo.onestep.feature.screenshot.RawScreenshotDecoder;
+
+/** Asks the OneStep app to capture the virtual display and reads the raw frame back from shared storage. */
 final class XiaobuCaptureBridge {
     private static final String MODULE = "com.sangluo.onestepc16";
     private static final String SERVICE = "com.sangluo.onestep.xiaobu.XiaobuCaptureService";
@@ -30,6 +31,7 @@ final class XiaobuCaptureBridge {
     private static final String ACTION = "com.sangluo.onestep.xiaobu.CAPTURE_DISPLAY";
     private static final String PREFIX = "/sdcard/onestep_xiaobu_capture_";
     private static final long TIMEOUT_MS = 8000;
+    private static final long POLL_INTERVAL_MS = 10;
     private static final int MSG_CAPTURE = 1;
     private static final int MSG_DONE = 2;
     private static final String TAG = "OneStepXiaobu";
@@ -42,7 +44,7 @@ final class XiaobuCaptureBridge {
                 Log.w(TAG, "capture needs all-files access");
                 return null;
             }
-            String path = PREFIX + display + "_" + SystemClock.elapsedRealtime() + ".png";
+            String path = PREFIX + display + "_" + SystemClock.elapsedRealtime() + ".raw";
             String name = displayName(context, display);
             boolean requested = bindCapture(context, display, name, path);
             if (!requested) {
@@ -72,13 +74,13 @@ final class XiaobuCaptureBridge {
             long deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS;
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (file.exists() && file.length() > 0) {
-                    Bitmap bitmap = BitmapFactory.decodeFile(path);
+                    Bitmap bitmap = RawScreenshotDecoder.decode(file);
                     //noinspection ResultOfMethodCallIgnored
                     file.delete();
                     if (bitmap == null) Log.w(TAG, "screenshot decode failed " + path);
                     return bitmap;
                 }
-                Thread.sleep(50);
+                Thread.sleep(POLL_INTERVAL_MS);
             }
             Log.w(TAG, "screenshot timeout display " + display);
             //noinspection ResultOfMethodCallIgnored
