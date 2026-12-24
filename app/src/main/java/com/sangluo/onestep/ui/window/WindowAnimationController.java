@@ -46,6 +46,10 @@ public final class WindowAnimationController {
     private static final int WINDOW_FRAME_SWITCH_ANIMATION_MS = 200;
     private static final int WINDOW_SURFACE_ANIMATION_LAYER_BASE = 10_000;
     private static final long POST_ANIMATION_ROLE_REFRESH_DELAY_MS = 48L;
+    /** Hard limit for a switch animation; a stalled frame callback must never freeze the UI. */
+    private static final long ANIMATION_WATCHDOG_SLACK_MS = 450L;
+    /** Time allowed for the final surface transaction commit callback after animator end. */
+    private static final long SURFACE_COMMIT_TIMEOUT_MS = 120L;
 
     private final Callbacks callbacks;
     private ValueAnimator windowSurfaceAnimator;
@@ -54,6 +58,8 @@ public final class WindowAnimationController {
     private boolean running;
     private int generation;
     private long lastAnimationEndUptime;
+    private Runnable animationWatchdog;
+    private Runnable surfaceCommitWatchdog;
 
     public WindowAnimationController(Callbacks callbacks) {
         this.callbacks = callbacks;
@@ -66,6 +72,15 @@ public final class WindowAnimationController {
     public void animate(Rect[] targetRects, Runnable onAnimationFinished,
                         boolean allowSurfaceLayerAnimation) {
         int animationGeneration = ++generation;
+        // Cancel any in-flight animation first and restore its transforms. A new
+        // animation must never inherit a frame frozen by a superseded one.
+        cancel();
+        for (int slot = 0; slot < MAX_WINDOWS; slot++) {
+            OneStepWindowView windowView = windowViews()[slot];
+            if (windowView != null) {
+                resetWindowTransform(windowView);
+            }
+        }
         running = true;
         int changingWindowCount = 0;
         for (int slot = 0; slot < MAX_WINDOWS; slot++) {
@@ -80,6 +95,7 @@ public final class WindowAnimationController {
             return;
         }
         callbacks.beginCriticalSection();
+        scheduleAnimationWatchdog(animationGeneration, targetRects, onAnimationFinished);
         if (allowSurfaceLayerAnimation
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             List<WindowSurfaceAnimationTarget> surfaceTargets =
@@ -147,6 +163,72 @@ public final class WindowAnimationController {
         }
     }
 
+    private void scheduleAnimationWatchdog(int animationGeneration, Rect[] targetRects,
+                                           Runnable onAnimationFinished) {
+        clearAnimationWatchdogs();
+        Runnable watchdog = () -> {
+            if (animationGeneration != generation || !running) {
+                return;
+            }
+            Log.w(TAG, "Window switch animation timed out; forcing completion");
+            completeTimedOutSurfaceAnimation(animationGeneration, targetRects,
+                    onAnimationFinished);
+        };
+        animationWatchdog = watchdog;
+        mainHandler().postDelayed(watchdog,
+                WINDOW_FRAME_SWITCH_ANIMATION_MS + ANIMATION_WATCHDOG_SLACK_MS);
+    }
+
+    private void scheduleSurfaceCommitWatchdog(int animationGeneration, Animator animation,
+                                               Rect[] targetRects,
+                                               List<WindowSurfaceAnimationTarget> targets,
+                                               Runnable onAnimationFinished) {
+        Runnable watchdog = () -> {
+            if (animationGeneration != generation
+                    || windowSurfaceAnimator != animation) {
+                return;
+            }
+            Log.w(TAG, "Surface switch commit callback timed out; forcing completion");
+            windowSurfaceAnimator = null;
+            windowSurfaceAnimationTargets = Collections.emptyList();
+            clearAnimationWatchdogs();
+            finishWindowFrameAnimation(targetRects, onAnimationFinished, targets);
+        };
+        surfaceCommitWatchdog = watchdog;
+        mainHandler().postDelayed(watchdog, SURFACE_COMMIT_TIMEOUT_MS);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private void completeTimedOutSurfaceAnimation(int animationGeneration, Rect[] targetRects,
+                                                  Runnable onAnimationFinished) {
+        if (animationGeneration != generation) {
+            return;
+        }
+        ValueAnimator animator = windowSurfaceAnimator;
+        List<WindowSurfaceAnimationTarget> targets = windowSurfaceAnimationTargets;
+        windowSurfaceAnimator = null;
+        windowSurfaceAnimationTargets = Collections.emptyList();
+        clearAnimationWatchdogs();
+        if (animator != null) {
+            animator.cancel();
+        }
+        finishWindowFrameAnimation(targetRects, onAnimationFinished, targets);
+    }
+
+    private void clearAnimationWatchdogs() {
+        Runnable animationWatchdog = this.animationWatchdog;
+        Runnable surfaceCommitWatchdog = this.surfaceCommitWatchdog;
+        this.animationWatchdog = null;
+        this.surfaceCommitWatchdog = null;
+        Handler handler = callbacks.mainHandler();
+        if (animationWatchdog != null) {
+            handler.removeCallbacks(animationWatchdog);
+        }
+        if (surfaceCommitWatchdog != null) {
+            handler.removeCallbacks(surfaceCommitWatchdog);
+        }
+    }
+
     private List<WindowSurfaceAnimationTarget> collectWindowSurfaceAnimationTargets(
             Rect[] targetRects, int changingWindowCount) {
         if (changingWindowCount < 2) {
@@ -183,7 +265,6 @@ public final class WindowAnimationController {
     private void animateWindowSurfaceLayers(int animationGeneration, Rect[] targetRects,
                                             List<WindowSurfaceAnimationTarget> targets,
                                             Runnable onAnimationFinished) {
-        cancel();
         SurfaceControl.Transaction transaction = new SurfaceControl.Transaction();
         for (WindowSurfaceAnimationTarget target : targets) {
             int layer = WINDOW_SURFACE_ANIMATION_LAYER_BASE + target.slot;
@@ -256,6 +337,8 @@ public final class WindowAnimationController {
                 // previously applied from this UI thread.
                 transaction.apply();
                 transaction.close();
+                scheduleSurfaceCommitWatchdog(animationGeneration, animation, targetRects,
+                        targets, onAnimationFinished);
             }
         });
         animator.start();
@@ -294,6 +377,7 @@ public final class WindowAnimationController {
     }
 
     public void cancel() {
+        clearAnimationWatchdogs();
         ValueAnimator animator = windowSurfaceAnimator;
         List<WindowSurfaceAnimationTarget> targets = windowSurfaceAnimationTargets;
         windowSurfaceAnimator = null;
@@ -323,6 +407,7 @@ public final class WindowAnimationController {
 
     private void finishWindowFrameAnimation(Rect[] targetRects, Runnable onAnimationFinished,
                                             List<WindowSurfaceAnimationTarget> surfaceTargets) {
+        clearAnimationWatchdogs();
         running = false;
         lastAnimationEndUptime = SystemClock.uptimeMillis();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
