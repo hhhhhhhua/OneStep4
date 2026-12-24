@@ -19,6 +19,8 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 
+import com.sangluo.onestep.utils.DeviceUtil;
+
 /**
  * Keeps the OneStep process alive while it is in the background. The host activity stays
  * stopped (not destroyed) when the user switches to another app, so embedded apps in the
@@ -131,6 +133,12 @@ public final class KeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        DeviceUtil.releaseDevicesToDefaultDisplay();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

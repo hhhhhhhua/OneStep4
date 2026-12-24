@@ -11,6 +11,7 @@ import android.hardware.input.InputManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
@@ -25,6 +26,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -37,38 +39,104 @@ public class DeviceUtil {
     /** WindowManager display IME policy that hosts the IME on this display. */
     private static final int DISPLAY_IME_POLICY_LOCAL = 0;
 
-    public static void bindDeviceToVirtualDisplay(IInputManager inputManager, int type , int displayId){
-        List<InputDevice> keyboradDevices = getKeyboradDevices(inputManager);
-        List<InputDevice> mouseDevices = getMouseDevices(inputManager);
-        ArrayList<InputDevice> inputDevices = new ArrayList<>();
-        switch (type){
-            case 0: // 所有设备
-                inputDevices.addAll(keyboradDevices);
-                inputDevices.addAll(mouseDevices);
-                break;
-            case 1: // 键盘
-                inputDevices.addAll(keyboradDevices);
-                break;
-            case 2: // 鼠标
-                inputDevices.addAll(mouseDevices);
-                break;
-            default:
+    private static Method associatedDisplayIdMethod;
+    private static boolean associatedDisplayIdResolved;
+
+    public static void bindDeviceToVirtualDisplay(IInputManager inputManager, int type, int displayId) {
+        if (inputManager == null) {
+            return;
         }
-        for (InputDevice inputDevice : inputDevices) {
+        final boolean bindKeyboards = type == 0 || type == 1;
+        final boolean bindMice = type == 0 || type == 2;
+        if (!bindKeyboards && !bindMice) {
+            return;
+        }
+        String targetUniqueId = resolveDisplayUniqueId(displayId);
+        if (TextUtils.isEmpty(targetUniqueId)) {
+            Log.w(TAG, "无法解析显示器 " + displayId + " 的 uniqueId，跳过外设绑定");
+            return;
+        }
+        int[] deviceIds;
+        try {
+            deviceIds = inputManager.getInputDeviceIds();
+        } catch (RemoteException | RuntimeException error) {
+            Log.w(TAG, "获取输入设备列表失败: " + error.getMessage());
+            return;
+        }
+        if (deviceIds == null) {
+            return;
+        }
+        for (int deviceId : deviceIds) {
+            InputDevice inputDevice;
             try {
-                int associatedDisplayId = getAssociatedDisplayId(inputDevice);
-                if (associatedDisplayId == displayId){
-                    Log.d(TAG, "设备：" + inputDevice.getName() + "已经绑定到displayid: " + displayId);
+                inputDevice = inputManager.getInputDevice(deviceId);
+            } catch (RemoteException | RuntimeException error) {
+                continue;
+            }
+            if (inputDevice == null || !inputDevice.isExternal()) {
+                continue;
+            }
+            boolean keyboard = bindKeyboards && isKeyboardDevice(inputDevice);
+            boolean mouse = !keyboard && bindMice && isMouseDevice(inputDevice);
+            if (!keyboard && !mouse) {
+                continue;
+            }
+            String descriptor = inputDevice.getDescriptor();
+            if (TextUtils.isEmpty(descriptor)) {
+                continue;
+            }
+            try {
+                if (getAssociatedDisplayId(inputDevice) == displayId) {
                     continue;
                 }
-                inputManager.removeUniqueIdAssociationByDescriptor(inputDevice.getDescriptor());
-                Display displayObj = ExtDisplayUtil.getDisplayObj(SysServiceObjUtil.getCurrentContext(), displayId);
-                inputManager.addUniqueIdAssociationByDescriptor(inputDevice.getDescriptor(), ExtDisplayUtil.getDisplayUniqueId(displayObj));
-                Log.d(TAG, "绑定设备：" + inputDevice.getName() + "到displayid: " + displayId + "成功");
-            } catch (RemoteException e) {
-                Log.d(TAG, "绑定设备：" + inputDevice + "到displayid: " + displayId + "失败");
-//                throw new RuntimeException(e);
+                // Assigning a new unique id replaces the old mapping. Do not remove the
+                // association first: the transient "keyboard unplugged/plugged" config
+                // change can cancel an IME show request pending on the target display.
+                inputManager.addUniqueIdAssociationByDescriptor(descriptor, targetUniqueId);
+                boolean rebound = false;
+                try {
+                    InputDevice updated = inputManager.getInputDevice(deviceId);
+                    if (updated != null && getAssociatedDisplayId(updated) == displayId) {
+                        rebound = true;
+                    }
+                } catch (RemoteException | RuntimeException ignored) {
+                }
+                if (!rebound) {
+                    inputManager.removeUniqueIdAssociationByDescriptor(descriptor);
+                    inputManager.addUniqueIdAssociationByDescriptor(descriptor, targetUniqueId);
+                }
+                Log.d(TAG, "绑定设备：" + inputDevice.getName() + "到displayid: "
+                        + displayId + "成功");
+            } catch (RemoteException | RuntimeException error) {
+                Log.d(TAG, "绑定设备：" + inputDevice.getName() + "到displayid: "
+                        + displayId + "失败: " + error.getMessage());
             }
+        }
+    }
+
+    private static String resolveDisplayUniqueId(int displayId) {
+        Context context = SysServiceObjUtil.getCurrentContext();
+        if (context == null) {
+            context = AweSomeUtil.getAnyContext();
+        }
+        if (context == null) {
+            return null;
+        }
+        Display display = ExtDisplayUtil.getDisplayObj(context, displayId);
+        return display == null ? null : ExtDisplayUtil.getDisplayUniqueId(display);
+    }
+
+    /**
+     * Moves external keyboards/mice back to the default display. Called when OneStep is
+     * swiped away, crashes, or its activity is destroyed so the phone's own screen keeps
+     * working after the hosted display disappears.
+     */
+    public static void releaseDevicesToDefaultDisplay() {
+        try {
+            IInputManager inputManager = SysServiceObjUtil.getInputManager();
+            bindDeviceToVirtualDisplay(inputManager, 0, Display.DEFAULT_DISPLAY);
+        } catch (Throwable error) {
+            Log.w(TAG, "恢复外设到默认屏幕失败: " + error.getMessage());
         }
     }
 
@@ -166,16 +234,30 @@ public class DeviceUtil {
      * @param inputDevice
      * @return
      */
+    private static synchronized Method getAssociatedDisplayIdMethod() {
+        if (!associatedDisplayIdResolved) {
+            associatedDisplayIdResolved = true;
+            try {
+                Method method = InputDevice.class.getDeclaredMethod(
+                        "getAssociatedDisplayId");
+                method.setAccessible(true);
+                associatedDisplayIdMethod = method;
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                Log.w(TAG, "getAssociatedDisplayId unavailable: " + error.getMessage());
+            }
+        }
+        return associatedDisplayIdMethod;
+    }
+
     private static int getAssociatedDisplayId(InputDevice inputDevice) {
         try {
-            Method method = InputDevice.class.getDeclaredMethod(
-                    "getAssociatedDisplayId"
-            );
-            method.setAccessible(true);
+            Method method = getAssociatedDisplayIdMethod();
+            if (method == null) {
+                return -1;
+            }
             return (int) method.invoke(inputDevice);
         } catch (Exception e) {
-            e.printStackTrace();
-            return Display.DEFAULT_DISPLAY;
+            return -1;
         }
     }
 
@@ -221,30 +303,36 @@ public class DeviceUtil {
         if (device == null) {
             return false;
         }
-
         int sources = device.getSources();
-
-        boolean hasKeyboard =
-                (sources & InputDevice.SOURCE_KEYBOARD) != 0;
-
+        boolean hasKeyboard = (sources & InputDevice.SOURCE_KEYBOARD) != 0;
+        if (!hasKeyboard) {
+            return false;
+        }
         String name = device.getName();
-
-        return name != null && name.toLowerCase().contains("keyboard") && hasKeyboard;
+        String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        // Gaming mice also expose KEYBOARD source and sometimes an alphabetic
+        // KeyboardType; their device name identifies them as a mouse.
+        if (lowerName.contains("mouse")) {
+            return false;
+        }
+        if (device.getKeyboardType() == KEYBOARD_TYPE_ALPHABETIC) {
+            return true;
+        }
+        return lowerName.contains("keyboard");
     }
 
     private static boolean isMouseDevice(InputDevice device) {
         if (device == null) {
             return false;
         }
-
         int sources = device.getSources();
-
-        boolean hasMouse =
-                (sources & InputDevice.SOURCE_MOUSE) != 0;
-
+        boolean hasMouse = (sources & InputDevice.SOURCE_MOUSE) != 0;
+        if (!hasMouse) {
+            return false;
+        }
         String name = device.getName();
-
-        return name != null && name.toLowerCase().contains("mouse") && hasMouse;
+        return name != null
+                && name.toLowerCase(Locale.ROOT).contains("mouse");
     }
 
     public static void wakePointerHardware() {

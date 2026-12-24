@@ -195,6 +195,15 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 if (!isAppProcessAlive(CommonConstant.APP_PACKAGE_NAME)) {
                     // 发现 App 进程消失了，立即干净地结束 Service 进程
 //                    Log.e(TAG, "app死亡");
+                    try {
+                        DeviceUtil.bindDeviceToVirtualDisplay(
+                                SysServiceObjUtil.getInputManagerByShizukuService(),
+                                0, Display.DEFAULT_DISPLAY);
+                        Log.i(TAG, "Restored external input devices to default display");
+                    } catch (Throwable error) {
+                        Log.w(TAG, "Restore external input devices failed: "
+                                + error.getMessage());
+                    }
                     scheduler.shutdown();
                     try{
                         RemotePreferences prefs = new RemotePreferences(AweSomeUtil.getAnyContext(), SharedConfig.AUTHORITY, CommonConstant.MODULE_PREFS_NAME, true);

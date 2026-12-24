@@ -11,6 +11,7 @@ import android.util.Log;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.feature.audio.AudioOutputController;
 import com.sangluo.onestep.system.root.PersistentRootShell;
+import com.sangluo.onestep.utils.DeviceUtil;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 
 import java.io.File;
@@ -87,6 +88,7 @@ public final class OneStepApplication extends Application {
                     // 结束那一个线程：一个偶发失败不能把整个 OneStep（以及正在其中
                     // 运行的其它应用）一起带走。
                     if (isMainThread(thread)) {
+                        DeviceUtil.releaseDevicesToDefaultDisplay();
                         System.exit(0);
                     }
                 }

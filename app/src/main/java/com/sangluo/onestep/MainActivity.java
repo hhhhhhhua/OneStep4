@@ -2055,6 +2055,12 @@ public class MainActivity extends Activity {
     private void resumeFullHome() {
         boolean returningToForeground = !activityResumed;
         activityResumed = true;
+        int imeDisplayId = getActivityDisplayId();
+        if (imeDisplayId > Display.DEFAULT_DISPLAY) {
+            // Keep OneStep's own display able to host the IME (settings search,
+            // dialogs, note window) after resuming from another app/page.
+            DeviceUtil.ensureLocalImePolicy(imeDisplayId);
+        }
         restoreFloatingWindowsAfterOcrPage();
         startRunningTaskMonitoring();
         suppressEmbeddedStarts = false;
@@ -3203,6 +3209,9 @@ public class MainActivity extends Activity {
                     SUPERSEDED_DISPLAY_RELEASE_GRACE_MS);
         } else {
             releaseEmbeddedResources();
+            if (!supersededOnDefaultDisplay) {
+                DeviceUtil.releaseDevicesToDefaultDisplay();
+            }
         }
         unregisterSystemBackCallback();
         super.onDestroy();
@@ -6356,6 +6365,9 @@ public class MainActivity extends Activity {
         Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
         Integer displayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
         DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
+        if (displayId != null && displayId > Display.DEFAULT_DISPLAY) {
+            DeviceUtil.ensureLocalImePolicy(displayId);
+        }
         Log.i(TAG, "2Focused hosted display=" + displayId);
         if (settingsPanelController == null || activeMainSlot < 0
                 || activeMainSlot >= MAX_WINDOWS || isWindowAnimationRunning()
