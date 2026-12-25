@@ -313,8 +313,17 @@ public class DeviceUtil {
      * the port reporting data_role=host while the host controller never enumerated the
      * dock, so the touch device never appears. Runs through the root shell.
      */
+    public static final String USB_ROLE_RESET_SKIPPED = "usb_role skip";
+
     public static String buildUsbHostRoleResetCommand() {
-        return "for r in /sys/class/usb_role/*/role; do "
+        return "present=0; "
+                + "for d in /sys/bus/usb/devices/*-*; do "
+                + "[ -f \"$d/idVendor\" ] && present=1 && break; "
+                + "done; "
+                + "if [ \"$present\" = \"1\" ]; then "
+                + "echo \"" + USB_ROLE_RESET_SKIPPED + ": usb devices present\"; "
+                + "else "
+                + "for r in /sys/class/usb_role/*/role; do "
                 + "[ -f \"$r\" ] && [ -w \"$r\" ] || continue; "
                 + "cur=$(cat \"$r\" 2>/dev/null); "
                 + "if [ \"$cur\" = \"host\" ]; then "
@@ -324,7 +333,8 @@ public class DeviceUtil {
                 + "echo host > \"$r\" 2>/dev/null; "
                 + "fi; "
                 + "echo \"usb_role $r $cur -> $(cat \"$r\" 2>/dev/null)\"; "
-                + "done";
+                + "done; "
+                + "fi";
     }
 
     /**
