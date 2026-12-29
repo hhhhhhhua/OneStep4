@@ -1526,6 +1526,7 @@ public class MainActivity extends Activity {
         lastActivityDisplayId = getActivityDisplayId();
         fullHomeInitialized = true;
         KeepAliveService.start(this);
+        restoreNotificationListenerAfterTaskExit();
         requestLauncherAppLoad("initial HOME load", LAUNCHER_APP_LOAD_CACHED);
         // Keeps ball slots that point at icon-less app pages resolvable after a restart.
         loadUnlistedEntryAppsAsync(false);
@@ -14889,6 +14890,26 @@ public class MainActivity extends Activity {
         }
         List<LauncherApp> apps = launcherAppRepository.loadLauncherAppsForPackage(packageName);
         return apps.isEmpty() ? null : apps.get(0);
+    }
+
+    /** Re-allows notification listener access after a swipe-away full exit. */
+    private void restoreNotificationListenerAfterTaskExit() {
+        if (!MediaNotificationListenerService.isRestoreListenerPending(this)) {
+            return;
+        }
+        ComponentName component = MediaNotificationListenerService.getComponentName(this);
+        mediaRootExecutor.execute(() -> {
+            boolean restored = enableNotificationListenerWithShell(component);
+            if (restored) {
+                MediaNotificationListenerService.setRestoreListenerOnLaunch(this, false);
+            }
+            final boolean result = restored;
+            mainHandler.post(() -> {
+                if (!activityDestroyed && result) {
+                    rebindNotificationListener(component);
+                }
+            });
+        });
     }
 
     private void requestNotificationAccessForPanel() {

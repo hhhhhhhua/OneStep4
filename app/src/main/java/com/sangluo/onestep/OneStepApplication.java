@@ -1,8 +1,11 @@
 package com.sangluo.onestep;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.UserManager;
@@ -26,7 +29,9 @@ import rikka.shizuku.Shizuku;
 /** Warms the shared launcher catalog when another OneStep component starts first. */
 public final class OneStepApplication extends Application {
     private static final String TAG = "OneStep40";
+    private static final long BACKGROUND_ONLY_EXIT_DELAY_MS = 1000L;
     private static OneStepApplication sInstance;
+    private static volatile boolean activityCreatedInProcess;
 
     private static PersistentRootShell persistentRootShell = new PersistentRootShell();
 
@@ -66,6 +71,28 @@ public final class OneStepApplication extends Application {
         }
 
         this.sInstance = this;
+        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity activity, Bundle state) {
+                activityCreatedInProcess = true;
+            }
+            @Override public void onActivityStarted(Activity activity) {
+                activityCreatedInProcess = true;
+            }
+            @Override public void onActivityResumed(Activity activity) {
+            }
+            @Override public void onActivityPaused(Activity activity) {
+            }
+            @Override public void onActivityStopped(Activity activity) {
+            }
+            @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {
+            }
+            @Override public void onActivityDestroyed(Activity activity) {
+            }
+        });
+        if (getPackageName().equals(getProcessName())) {
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    this::exitIfBackgroundOnlyRestart, BACKGROUND_ONLY_EXIT_DELAY_MS);
+        }
 
         // Re-apply the pinned sound output as soon as OneStep's process starts. Skip
         // Shizuku's user-service processes, which share this class but not the binder.
@@ -95,6 +122,26 @@ public final class OneStepApplication extends Application {
                     }
                 }
         );
+    }
+
+    /**
+     * A process created only for the bound notification listener (for example by the
+     * system immediately after a Settings force-stop) has no Activity. Exit it again
+     * and detach the listener so force-stop sticks and the app does not restart itself.
+     */
+    private void exitIfBackgroundOnlyRestart() {
+        if (activityCreatedInProcess) {
+            return;
+        }
+        Log.i(TAG, "Background-only process restart; exiting OneStep");
+        DeviceUtil.releaseDevicesToDefaultDisplay();
+        BaiduImeSwitcher.restoreOnExit(this);
+        if (!MediaNotificationListenerService.disallowListenerAccessForExit(this)) {
+            Log.w(TAG, "Unable to detach notification listener; keeping process");
+            return;
+        }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(0);
     }
 
     private static boolean isMainThread(Thread thread) {

@@ -133,13 +133,34 @@ public final class KeepAliveService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_STICKY;
+        // Swiping OneStep out of recents must exit completely; never let the system
+        // recreate this service (and with it the process) on its own.
+        return START_NOT_STICKY;
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         DeviceUtil.releaseDevicesToDefaultDisplay();
         BaiduImeSwitcher.restoreOnExit(this);
+        MediaNotificationListenerService.disallowListenerAccessForExit(this);
+        // Remove the foreground notification and stop the keep-alive service; without
+        // a sticky restart the app can stay fully exited after the task is swiped away.
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException ignored) {
+        }
+        stopSelf();
+        Thread exitThread = new Thread(() -> {
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+        }, "OneStep-task-removed-exit");
+        exitThread.setDaemon(true);
+        exitThread.start();
         super.onTaskRemoved(rootIntent);
     }
 

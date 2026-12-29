@@ -51,6 +51,8 @@ public class MediaNotificationListenerService extends NotificationListenerServic
     private static final Map<String, String> APP_LABEL_CACHE = new HashMap<>();
     private static final String PREFS_NAME = "onestep_notification_prefs";
     private static final String KEY_IGNORED_PACKAGES = "ignored_packages";
+    private static final String KEY_RESTORE_LISTENER_ON_LAUNCH =
+            "restore_listener_on_launch";
     private static final Set<String> IGNORED_PACKAGES = new HashSet<>();
     private static boolean ignoredPackagesLoaded;
     private static final CopyOnWriteArrayList<NotificationUpdateListener>
@@ -213,6 +215,103 @@ public class MediaNotificationListenerService extends NotificationListenerServic
 
     public static boolean isConnected() {
         return connectedService != null;
+    }
+
+    /**
+     * The listener access was temporarily removed on task removal so the system would
+     * not restart the process; OneStep restores it automatically on the next launch.
+     */
+    public static boolean isRestoreListenerPending(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            return context.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_RESTORE_LISTENER_ON_LAUNCH, false);
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    public static void setRestoreListenerOnLaunch(Context context, boolean pending) {
+        if (context == null) {
+            return;
+        }
+        try {
+            context.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_RESTORE_LISTENER_ON_LAUNCH, pending).apply();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Persist listener restore flag failed: "
+                    + error.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Temporarily removes this app's notification-listener access so
+     * NotificationManagerService stops rebinding it (which would otherwise restart the
+     * process right after a swipe-away or force-stop). The access is granted again the
+     * next time OneStep is opened. Returns true when the listener is detached.
+     */
+    public static boolean disallowListenerAccessForExit(Context context) {
+        if (context == null) {
+            return true;
+        }
+        Context app = context.getApplicationContext();
+        if (!isAccessGranted(app)) {
+            return true;
+        }
+        setRestoreListenerOnLaunch(app, true);
+        ComponentName component = getComponentName(app);
+        String command = "cmd notification disallow_listener "
+                + component.flattenToString();
+        boolean executed = false;
+        try {
+            com.sangluo.onestep.IShizukuCommonService service =
+                    com.sangluo.onestep.utils.ShizukuServiceUtil
+                            .getShizukuCommonService();
+            if (service != null) {
+                executed = service.run(command, 5).exitCode == 0;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "disallow listener via Shizuku failed: "
+                    + error.getClass().getSimpleName());
+        }
+        if (!executed) {
+            Process process = null;
+            try {
+                process = new ProcessBuilder("su", "-c", command)
+                        .redirectErrorStream(true).start();
+                if (!process.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroy();
+                } else {
+                    executed = process.exitValue() == 0;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "disallow listener via su failed: "
+                        + error.getClass().getSimpleName());
+            } finally {
+                if (process != null) {
+                    process.destroy();
+                }
+            }
+        }
+        long deadline = android.os.SystemClock.uptimeMillis() + 2000L;
+        while (isAccessGranted(app) && android.os.SystemClock.uptimeMillis() < deadline) {
+            try {
+                Thread.sleep(30L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        boolean disallowed = !isAccessGranted(app);
+        if (!disallowed) {
+            Log.w(TAG, "Unable to disallow notification listener before exit"
+                    + " (executed=" + executed + ")");
+        }
+        return disallowed;
     }
 
     /** Clears the unread badge: everything currently listed counts as seen. */
