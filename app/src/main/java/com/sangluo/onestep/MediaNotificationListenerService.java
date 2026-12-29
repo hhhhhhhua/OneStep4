@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -48,6 +49,10 @@ public class MediaNotificationListenerService extends NotificationListenerServic
     private static final List<NotificationSnapshot> NOTIFICATIONS = new ArrayList<>();
     private static final Map<String, String> SEEN_SIGNATURES = new HashMap<>();
     private static final Map<String, String> APP_LABEL_CACHE = new HashMap<>();
+    private static final String PREFS_NAME = "onestep_notification_prefs";
+    private static final String KEY_IGNORED_PACKAGES = "ignored_packages";
+    private static final Set<String> IGNORED_PACKAGES = new HashSet<>();
+    private static boolean ignoredPackagesLoaded;
     private static final CopyOnWriteArrayList<NotificationUpdateListener>
             NOTIFICATION_LISTENERS = new CopyOnWriteArrayList<>();
     private static volatile int unreadCount;
@@ -95,6 +100,115 @@ public class MediaNotificationListenerService extends NotificationListenerServic
 
     public static int getUnreadCount() {
         return unreadCount;
+    }
+
+    /** Packages whose notifications stay listed but are excluded from the red badge. */
+    public static Set<String> getIgnoredPackages() {
+        synchronized (LOCK) {
+            ensureIgnoredPackagesLoadedLocked();
+            return new HashSet<>(IGNORED_PACKAGES);
+        }
+    }
+
+    public static boolean isPackageIgnored(String packageName) {
+        if (TextUtils.isEmpty(packageName)) {
+            return false;
+        }
+        synchronized (LOCK) {
+            ensureIgnoredPackagesLoadedLocked();
+            return IGNORED_PACKAGES.contains(packageName);
+        }
+    }
+
+    public static void setPackageIgnored(Context context, String packageName,
+                                         boolean ignored) {
+        if (TextUtils.isEmpty(packageName)) {
+            return;
+        }
+        boolean changed;
+        synchronized (LOCK) {
+            ensureIgnoredPackagesLoadedLocked();
+            changed = ignored
+                    ? IGNORED_PACKAGES.add(packageName)
+                    : IGNORED_PACKAGES.remove(packageName);
+            if (ignored) {
+                for (NotificationSnapshot snapshot : NOTIFICATIONS) {
+                    if (TextUtils.equals(packageName, snapshot.packageName)) {
+                        SEEN_SIGNATURES.put(snapshot.key, snapshot.signature());
+                    }
+                }
+            }
+            persistIgnoredPackagesLocked(context);
+            int previous = unreadCount;
+            unreadCount = computeUnreadCountLocked();
+            changed = changed || previous != unreadCount;
+        }
+        if (changed) {
+            notifyNotificationListeners();
+        }
+    }
+
+    private static void ensureIgnoredPackagesLoadedLocked() {
+        if (ignoredPackagesLoaded) {
+            return;
+        }
+        ignoredPackagesLoaded = true;
+        Context context = getPrefsContext();
+        if (context == null) {
+            ignoredPackagesLoaded = false;
+            return;
+        }
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(
+                    PREFS_NAME, Context.MODE_PRIVATE);
+            Set<String> saved = prefs.getStringSet(KEY_IGNORED_PACKAGES, null);
+            if (saved != null) {
+                IGNORED_PACKAGES.addAll(saved);
+            }
+            ignoredPackagesLoaded = true;
+        } catch (RuntimeException e) {
+            ignoredPackagesLoaded = false;
+            Log.w(TAG, "Load ignored notification packages failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    private static void persistIgnoredPackagesLocked(Context context) {
+        Context target = context == null ? getPrefsContext() : context.getApplicationContext();
+        if (target == null) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = target.getSharedPreferences(
+                    PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putStringSet(KEY_IGNORED_PACKAGES,
+                    new HashSet<>(IGNORED_PACKAGES)).apply();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Persist ignored notification packages failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    private static Context getPrefsContext() {
+        if (connectedService != null) {
+            return connectedService.getApplicationContext();
+        }
+        return OneStepApplication.getContext();
+    }
+
+    private static int computeUnreadCountLocked() {
+        ensureIgnoredPackagesLoadedLocked();
+        int nextUnread = 0;
+        for (NotificationSnapshot snapshot : NOTIFICATIONS) {
+            if (snapshot.ongoing
+                    || IGNORED_PACKAGES.contains(snapshot.packageName)) {
+                continue;
+            }
+            if (!snapshot.signature().equals(SEEN_SIGNATURES.get(snapshot.key))) {
+                nextUnread += snapshot.unreadWeight();
+            }
+        }
+        return nextUnread;
     }
 
     public static boolean isConnected() {
@@ -305,14 +419,7 @@ public class MediaNotificationListenerService extends NotificationListenerServic
                 activeKeys.add(snapshot.key);
             }
             SEEN_SIGNATURES.keySet().retainAll(activeKeys);
-            int nextUnread = 0;
-            for (NotificationSnapshot snapshot : NOTIFICATIONS) {
-                if (!snapshot.ongoing
-                        && !snapshot.signature().equals(SEEN_SIGNATURES.get(snapshot.key))) {
-                    nextUnread += snapshot.unreadWeight();
-                }
-            }
-            unreadCount = nextUnread;
+            unreadCount = computeUnreadCountLocked();
         }
         notifyListeners();
         notifyNotificationListeners();

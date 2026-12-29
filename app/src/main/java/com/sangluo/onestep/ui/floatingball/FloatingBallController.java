@@ -771,6 +771,12 @@ public final class FloatingBallController {
                 }
 
                 @Override
+                public void onSetAppIgnored(String packageName, boolean ignored) {
+                    MediaNotificationListenerService.setPackageIgnored(
+                            activity, packageName, ignored);
+                }
+
+                @Override
                 public void onDismissAll() {
                     MediaNotificationListenerService.dismissAllNotifications();
                 }
@@ -788,7 +794,8 @@ public final class FloatingBallController {
             notificationPanelParams = createNotificationPanelParams();
         }
         notificationPanel.setContent(MediaNotificationListenerService.getNotifications(),
-                callbacks.hasNotificationAccess());
+                callbacks.hasNotificationAccess(),
+                MediaNotificationListenerService.getIgnoredPackages());
         if (!notificationPanelAttached) {
             IBinder token = activity.getWindow().getDecorView().getWindowToken();
             if (token == null) {
@@ -842,7 +849,8 @@ public final class FloatingBallController {
             return;
         }
         notificationPanel.setContent(MediaNotificationListenerService.getNotifications(),
-                callbacks.hasNotificationAccess());
+                callbacks.hasNotificationAccess(),
+                MediaNotificationListenerService.getIgnoredPackages());
     }
 
     private void onNotificationsChanged() {

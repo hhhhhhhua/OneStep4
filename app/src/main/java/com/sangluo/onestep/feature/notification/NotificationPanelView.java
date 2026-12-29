@@ -46,6 +46,8 @@ public final class NotificationPanelView extends FrameLayout {
 
         void onDismissApp(String packageName);
 
+        void onSetAppIgnored(String packageName, boolean ignored);
+
         void onDismissAll();
 
         void onRequestAccess();
@@ -73,6 +75,7 @@ public final class NotificationPanelView extends FrameLayout {
     private final Set<String> expandedPackages = new HashSet<>();
     private List<MediaNotificationListenerService.NotificationSnapshot> currentItems =
             new ArrayList<>();
+    private Set<String> currentIgnoredPackages = new HashSet<>();
     private boolean currentAccessGranted;
     private Callbacks callbacks;
     private float swipeDownX;
@@ -205,7 +208,8 @@ public final class NotificationPanelView extends FrameLayout {
         body.addView(accessCard, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        setContent(new ArrayList<MediaNotificationListenerService.NotificationSnapshot>(), false);
+        setContent(new ArrayList<MediaNotificationListenerService.NotificationSnapshot>(),
+                false, new HashSet<>());
     }
 
     public void setCallbacks(Callbacks callbacks) {
@@ -214,12 +218,15 @@ public final class NotificationPanelView extends FrameLayout {
 
     public void setContent(
             List<MediaNotificationListenerService.NotificationSnapshot> notifications,
-            boolean accessGranted) {
+            boolean accessGranted,
+            Set<String> ignoredPackages) {
         List<MediaNotificationListenerService.NotificationSnapshot> items = notifications == null
                 ? new ArrayList<MediaNotificationListenerService.NotificationSnapshot>()
                 : new ArrayList<>(notifications);
         currentItems = items;
         currentAccessGranted = accessGranted;
+        currentIgnoredPackages = ignoredPackages == null
+                ? new HashSet<>() : new HashSet<>(ignoredPackages);
         int previousScroll = scrollView.getScrollY();
         list.removeAllViews();
 
@@ -235,7 +242,7 @@ public final class NotificationPanelView extends FrameLayout {
         accessCard.setVisibility(GONE);
         int unreadTotal = 0;
         for (MediaNotificationListenerService.NotificationSnapshot item : items) {
-            if (item != null) {
+            if (item != null && !currentIgnoredPackages.contains(item.packageName)) {
                 unreadTotal += item.unreadWeight();
             }
         }
@@ -271,7 +278,8 @@ public final class NotificationPanelView extends FrameLayout {
             List<MediaNotificationListenerService.NotificationSnapshot> group = entry.getValue();
             boolean collapsible = group.size() > 1;
             boolean expanded = !collapsible || expandedPackages.contains(packageName);
-            list.addView(buildGroupHeader(packageName, group, collapsible, expanded),
+            list.addView(buildGroupHeader(packageName, group, collapsible, expanded,
+                            currentIgnoredPackages.contains(packageName)),
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -450,14 +458,15 @@ public final class NotificationPanelView extends FrameLayout {
         if (!expandedPackages.remove(packageName)) {
             expandedPackages.add(packageName);
         }
-        setContent(currentItems, currentAccessGranted);
+        setContent(currentItems, currentAccessGranted, currentIgnoredPackages);
     }
 
     private View buildGroupHeader(
             String packageName,
             List<MediaNotificationListenerService.NotificationSnapshot> group,
             boolean collapsible,
-            boolean expanded) {
+            boolean expanded,
+            boolean ignored) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -487,9 +496,15 @@ public final class NotificationPanelView extends FrameLayout {
             unreadCount += item.unreadWeight();
         }
         TextView count = new TextView(getContext());
-        count.setText(String.valueOf(unreadCount));
-        count.setTextColor(TEXT_SECONDARY);
-        count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        if (ignored) {
+            count.setText("已忽略");
+            count.setTextColor(TEXT_TERTIARY);
+            count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        } else {
+            count.setText(String.valueOf(unreadCount));
+            count.setTextColor(TEXT_SECONDARY);
+            count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        }
         count.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -512,6 +527,24 @@ public final class NotificationPanelView extends FrameLayout {
             row.setClickable(true);
             row.setOnClickListener(v -> list.post(() -> toggleGroup(packageName)));
         }
+
+        TextView ignore = new TextView(getContext());
+        ignore.setText(ignored ? "恢复" : "忽略");
+        ignore.setTextColor(ignored ? ACCENT_COLOR : TEXT_TERTIARY);
+        ignore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ignore.setPadding(dp(8), dp(4), dp(8), dp(4));
+        ignore.setContentDescription(ignored
+                ? "恢复 " + appLabel(group) + " 的通知并计入红点"
+                : "忽略 " + appLabel(group) + " 的通知，不计入红点");
+        ignore.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onSetAppIgnored(packageName, !ignored);
+            }
+        });
+        LinearLayout.LayoutParams ignoreLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ignoreLp.leftMargin = dp(4);
+        row.addView(ignore, ignoreLp);
 
         boolean hasClearable = false;
         for (MediaNotificationListenerService.NotificationSnapshot item : group) {
