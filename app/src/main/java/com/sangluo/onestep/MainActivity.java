@@ -2150,6 +2150,9 @@ public class MainActivity extends Activity {
         Log.d(TAG + "_LIFECYCLE", "onConfigurationChanged");
         super.onConfigurationChanged(newConfig);
         publishHostDisplayId();
+        if (deviceBindingRepairActive) {
+            publishBaiduImeEnhanceState(true);
+        }
         if (directBootHome || !fullHomeInitialized) {
             return;
         }
@@ -4025,11 +4028,11 @@ public class MainActivity extends Activity {
     }
 
     private void startDeviceBindingRepair() {
+        publishBaiduImeEnhanceState(true);
         if (deviceBindingRepairActive) {
             return;
         }
         deviceBindingRepairActive = true;
-        publishBaiduImeEnhanceState(true);
         BaiduImeSwitcher.activateOnStart(this);
         registerInputDeviceListener();
         mainHandler.removeCallbacks(deviceBindingRepairRunnable);
@@ -4043,9 +4046,30 @@ public class MainActivity extends Activity {
         unregisterInputDeviceListener();
     }
 
+    private boolean isHostDisplayPortrait() {
+        try {
+            android.view.Display display = getWindowManager().getDefaultDisplay();
+            if (display == null) {
+                return false;
+            }
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            display.getRealMetrics(dm);
+            return dm.heightPixels > dm.widthPixels;
+        } catch (RuntimeException error) {
+            android.content.res.Configuration config = getResources().getConfiguration();
+            return config.screenHeightDp > config.screenWidthDp;
+        }
+    }
+
     private void publishBaiduImeEnhanceState(boolean active) {
+        final int hostDisplayId = active ? getActivityDisplayId() : -1;
+        final boolean hostPortrait = active && isHostDisplayPortrait();
         final String command = "settings put global "
-                + BaiduImeHook.ACTIVE_GLOBAL_KEY + " " + (active ? 1 : 0);
+                + BaiduImeHook.ACTIVE_GLOBAL_KEY + " " + (active ? 1 : 0)
+                + "; settings put global " + BaiduImeHook.HOST_DISPLAY_GLOBAL_KEY
+                + " " + hostDisplayId
+                + "; settings put global " + BaiduImeHook.HOST_PORTRAIT_GLOBAL_KEY
+                + " " + (hostPortrait ? 1 : 0);
         Thread thread = new Thread(() -> {
             try {
                 persistentRootShell.run(command, 5);

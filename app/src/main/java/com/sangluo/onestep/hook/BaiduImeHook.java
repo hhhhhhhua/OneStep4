@@ -42,6 +42,11 @@ public final class BaiduImeHook {
 
     /** Mirrored by OneStep MainActivity while it is resumed. */
     public static final String ACTIVE_GLOBAL_KEY = "onestep_baidu_ime_enhance_active";
+    /** Host display showing OneStep; phone display 0 stays a normal IME when this is another display. */
+    public static final String HOST_DISPLAY_GLOBAL_KEY = "onestep_baidu_ime_host_display";
+    /** 1 when OneStep's host display is taller than wide (portrait). */
+    public static final String HOST_PORTRAIT_GLOBAL_KEY =
+            "onestep_baidu_ime_host_portrait";
     /** Broadcast sent to OneStep to show the current input method hint. */
     public static final String ACTION_MODE_HINT = "com.sangluo.onestep.action.IME_MODE_HINT";
     public static final String EXTRA_MODE = "mode";
@@ -71,10 +76,17 @@ public final class BaiduImeHook {
     private static boolean lastKeyboardConnected;
     private static long lastReapplyUptime;
     private static long lastHardEnforceUptime;
+    private static final int SESSION_MODE_NONE = 0;
+    private static final int SESSION_MODE_ONE_STEP = 1;
+    private static final int SESSION_MODE_PHONE_FULL = 2;
     private static Object activeService;
+    private static volatile boolean sessionEnhanced;
+    private static volatile int sessionMode = SESSION_MODE_NONE;
     private static InputManager.InputDeviceListener inputDeviceListener;
+    private static final java.util.List<java.lang.ref.WeakReference<Object>>
+            hardCandidatePopups = new java.util.ArrayList<>();
 
-    private static final ThreadLocal<Boolean> SHOW_ENABLED = new ThreadLocal<>();
+    private static final ThreadLocal<Integer> SHOW_MODE = new ThreadLocal<>();
 
     private BaiduImeHook() {
     }
@@ -134,6 +146,7 @@ public final class BaiduImeHook {
             hookInputViewMutation(imeService);
             hookHardKeyboardEntry(imeService);
             hookHardKeyConfig();
+            hookHardCandidatePopup();
             registerInputDeviceListener();
             installed = true;
             XposedBridge.log(TAG + ": hooks installed for " + TARGET_VERSION_NAME
@@ -182,8 +195,15 @@ public final class BaiduImeHook {
 
     private static void handleKeyboardModeTransition() {
         Object service = activeService;
-        if (service == null || mainHandler == null || !isOneStepActive()
-                || !isInputViewShown(service)) {
+        if (service == null || mainHandler == null) {
+            return;
+        }
+        int mode = refreshSessionMode(service);
+        if (mode == SESSION_MODE_NONE || !isInputViewShown(service)) {
+            return;
+        }
+        if (mode == SESSION_MODE_PHONE_FULL) {
+            schedulePhoneFullKeyboard(service, 0);
             return;
         }
         if (hasExternalKeyboard(appContext)) {
@@ -215,16 +235,75 @@ public final class BaiduImeHook {
         }
     }
 
+    private static void hookHardCandidatePopup() {
+        try {
+            Class<?> ivA = XposedHelpers.findClass("iv.a", appClassLoader);
+            XposedBridge.hookAllConstructors(ivA, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    synchronized (hardCandidatePopups) {
+                        hardCandidatePopups.add(
+                                new java.lang.ref.WeakReference<>(param.thisObject));
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(ivA, "m", android.view.View.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sessionMode == SESSION_MODE_PHONE_FULL) {
+                                dismissHardCandidatePopup(param.thisObject);
+                                param.setResult(null);
+                            }
+                        }
+                    });
+        } catch (Throwable error) {
+            Log.w(TAG, "hook hard candidate popup failed", error);
+        }
+    }
+
+    private static void dismissHardCandidatePopup(Object manager) {
+        if (manager == null) {
+            return;
+        }
+        try {
+            XposedHelpers.callMethod(manager, "dismiss");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void dismissAllHardCandidatePopups() {
+        java.util.List<java.lang.ref.WeakReference<Object>> snapshot;
+        synchronized (hardCandidatePopups) {
+            if (hardCandidatePopups.isEmpty()) {
+                return;
+            }
+            snapshot = new java.util.ArrayList<>(hardCandidatePopups);
+        }
+        for (java.lang.ref.WeakReference<Object> ref : snapshot) {
+            Object manager = ref == null ? null : ref.get();
+            if (manager != null) {
+                dismissHardCandidatePopup(manager);
+            }
+        }
+    }
+
     private static void hookStartInputView(Class<?> imeService) {
         XposedHelpers.findAndHookMethod(imeService, "onStartInputView",
                 android.view.inputmethod.EditorInfo.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         activeService = param.thisObject;
-                        boolean active = isOneStepActive();
-                        SHOW_ENABLED.set(active);
                         resetKeyState();
-                        if (active) {
+                        int previousMode = sessionMode;
+                        int mode = refreshSessionMode(param.thisObject);
+                        SHOW_MODE.set(mode);
+                        if (mode == SESSION_MODE_PHONE_FULL
+                                || (mode == SESSION_MODE_NONE
+                                && previousMode != SESSION_MODE_NONE)) {
+                            dismissAllHardCandidatePopups();
+                        }
+                        if (mode == SESSION_MODE_ONE_STEP) {
                             currentChineseIndex = INDEX_WUBI;
                             englishMode = false;
                             if (hasExternalKeyboard(appContext)) {
@@ -234,6 +313,9 @@ public final class BaiduImeHook {
                                 applyFloatPreference(true);
                                 setFloatFlag(true);
                             }
+                        } else if (mode == SESSION_MODE_PHONE_FULL) {
+                            applyFloatPreference(false);
+                            setFloatFlag(false);
                         } else {
                             restoreFloatPreference();
                             restoreFloatFlag();
@@ -244,13 +326,16 @@ public final class BaiduImeHook {
                     protected void afterHookedMethod(MethodHookParam param) {
                         final Object service = param.thisObject;
                         activeService = service;
-                        Boolean flag = SHOW_ENABLED.get();
-                        SHOW_ENABLED.remove();
-                        boolean active = Boolean.TRUE.equals(flag);
+                        Integer modeBox = SHOW_MODE.get();
+                        SHOW_MODE.remove();
+                        int mode = modeBox == null ? SESSION_MODE_NONE : modeBox;
                         if (mainHandler == null) {
                             return;
                         }
-                        if (active) {
+                        if (mode == SESSION_MODE_PHONE_FULL) {
+                            dismissAllHardCandidatePopups();
+                        }
+                        if (mode == SESSION_MODE_ONE_STEP) {
                             if (hasExternalKeyboard(appContext)) {
                                 mainHandler.postDelayed(
                                         () -> scheduleHardKeyboardReady(service, 0), 50L);
@@ -258,6 +343,11 @@ public final class BaiduImeHook {
                                 mainHandler.postDelayed(
                                         () -> scheduleWindowReady(service, 0), 50L);
                             }
+                        } else if (mode == SESSION_MODE_PHONE_FULL) {
+                            applyFloatPreference(false);
+                            setFloatFlag(false);
+                            mainHandler.postDelayed(
+                                    () -> schedulePhoneFullKeyboard(service, 0), 50L);
                         } else {
                             restoreFloatPreference();
                             restoreFloatFlag();
@@ -312,7 +402,7 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleHardKeyboardReady(final Object service, final int attempt) {
-        if (mainHandler == null || !isEnhanceEnabled()) {
+        if (mainHandler == null || !isEnhanceActive(service)) {
             return;
         }
         if (!isServiceReady(service)) {
@@ -343,7 +433,8 @@ public final class BaiduImeHook {
     }
 
     private static void verifyHardKeyboard(final Object service, final int attempt) {
-        if (mainHandler == null || !isHardKeyboardMode() || !isInputViewShown(service)) {
+        if (mainHandler == null || !isHardKeyboardMode(service)
+                || !isInputViewShown(service)) {
             return;
         }
         setFloatFlag(false);
@@ -463,7 +554,7 @@ public final class BaiduImeHook {
             }
             if (mainHandler != null) {
                 mainHandler.postDelayed(() -> {
-                    if (isOneStepActive()) {
+                    if (isEnhanceActive(service)) {
                         nudgeFloatUi(service);
                     }
                 }, 100L);
@@ -490,7 +581,8 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleWindowReady(final Object service, final int attempt) {
-        if (mainHandler == null || !isOneStepActive() || hasExternalKeyboard(appContext)) {
+        if (mainHandler == null || !isEnhanceActive(service)
+                || hasExternalKeyboard(appContext)) {
             return;
         }
         if (!isServiceReady(service)) {
@@ -530,7 +622,8 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleAfterFloatShown(final Object service, final int attempt) {
-        if (mainHandler == null || !isOneStepActive() || hasExternalKeyboard(appContext)) {
+        if (mainHandler == null || !isEnhanceActive(service)
+                || hasExternalKeyboard(appContext)) {
             return;
         }
         applyFloatPreference(true);
@@ -554,7 +647,8 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleWindowWubi(final Object service, final int attempt) {
-        if (mainHandler == null || !isOneStepActive() || hasExternalKeyboard(appContext)) {
+        if (mainHandler == null || !isEnhanceActive(service)
+                || hasExternalKeyboard(appContext)) {
             return;
         }
         setFloatFlag(true);
@@ -579,7 +673,8 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleWindowHealthCheck(final Object service, final int attempt) {
-        if (mainHandler == null || !isOneStepActive() || hasExternalKeyboard(appContext)
+        if (mainHandler == null || !isEnhanceActive(service)
+                || hasExternalKeyboard(appContext)
                 || attempt > 10 || !isInputViewShown(service)) {
             return;
         }
@@ -606,7 +701,7 @@ public final class BaiduImeHook {
     }
 
     private static void enforceHardKeyboardState(Object service) {
-        if (!isHardKeyboardMode() || isHardState(service)) {
+        if (!isHardKeyboardMode(service) || isHardState(service)) {
             return;
         }
         try {
@@ -617,7 +712,7 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleHardEnforce(final Object service) {
-        if (mainHandler == null || !isHardKeyboardMode()) {
+        if (mainHandler == null || !isHardKeyboardMode(service)) {
             return;
         }
         long now = SystemClock.uptimeMillis();
@@ -626,7 +721,7 @@ public final class BaiduImeHook {
         }
         lastHardEnforceUptime = now;
         mainHandler.postDelayed(() -> {
-            if (!isHardKeyboardMode()) {
+            if (!isHardKeyboardMode(service)) {
                 return;
             }
             if (!isHardState(service)) {
@@ -646,7 +741,7 @@ public final class BaiduImeHook {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             Object v = param.args[0];
-                            if (v != null && isEnhanceEnabled()) {
+                            if (v != null && isEnhanceActive(param.thisObject)) {
                                 String cn = v.getClass().getName();
                                 if ("l30.b".equals(cn) || "l30.a".equals(cn)) {
                                     scheduleReapply(param.thisObject, 300L);
@@ -663,8 +758,14 @@ public final class BaiduImeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (isHardKeyboardMode()) {
+                            int mode = refreshSessionMode(param.thisObject);
+                            if (mode == SESSION_MODE_ONE_STEP
+                                    && hasExternalKeyboard(appContext)) {
                                 scheduleHardEnforce(param.thisObject);
+                            } else if (mode == SESSION_MODE_PHONE_FULL
+                                    && (isFloatState(param.thisObject)
+                                    || !"l20.i".equals(stateClassName(param.thisObject)))) {
+                                schedulePhoneFullKeyboard(param.thisObject, 0);
                             }
                         }
                     });
@@ -676,7 +777,7 @@ public final class BaiduImeHook {
                     android.view.View.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isHardKeyboardMode()) {
+                            if (!isHardKeyboardMode(param.thisObject)) {
                                 return;
                             }
                             Object v = param.args[0];
@@ -695,7 +796,8 @@ public final class BaiduImeHook {
     }
 
     private static void scheduleReapply(final Object service, final long delayMs) {
-        if (mainHandler == null || service == null || !isInputViewShown(service)) {
+        if (mainHandler == null || service == null || !isEnhanceActive(service)
+                || !isInputViewShown(service)) {
             return;
         }
         long now = SystemClock.uptimeMillis();
@@ -720,7 +822,7 @@ public final class BaiduImeHook {
                     android.content.res.Resources.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!isEnhanceEnabled()) {
+                            if (!isOneStepGlobalActive()) {
                                 return;
                             }
                             try {
@@ -743,7 +845,7 @@ public final class BaiduImeHook {
                     KeyEvent.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isEnhanceEnabled()) {
+                            if (isOneStepGlobalActive()) {
                                 ensureHardKeyAdapter(param.thisObject);
                             }
                         }
@@ -795,7 +897,7 @@ public final class BaiduImeHook {
                     boolean.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (isEnhanceEnabled()) {
+                            if (isEnhanceActive(param.thisObject)) {
                                 scheduleReapply(param.thisObject, 50L);
                             }
                         }
@@ -811,7 +913,12 @@ public final class BaiduImeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isOneStepActive()) {
+                            int mode = refreshSessionMode(param.thisObject);
+                            if (mode == SESSION_MODE_PHONE_FULL) {
+                                param.setResult(true);
+                                return;
+                            }
+                            if (mode != SESSION_MODE_ONE_STEP) {
                                 return;
                             }
                             if (hasExternalKeyboard(appContext)) {
@@ -825,7 +932,11 @@ public final class BaiduImeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isHardKeyboardMode()) {
+                            int mode = refreshSessionMode(param.thisObject);
+                            if (mode == SESSION_MODE_PHONE_FULL) {
+                                param.setResult(true);
+                            } else if (mode == SESSION_MODE_ONE_STEP
+                                    && hasExternalKeyboard(appContext)) {
                                 param.setResult(false);
                             }
                         }
@@ -841,7 +952,7 @@ public final class BaiduImeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isEnhanceEnabled()) {
+                            if (isEnhanceActive(param.thisObject)) {
                                 param.setResult(false);
                             }
                         }
@@ -869,17 +980,22 @@ public final class BaiduImeHook {
             XposedHelpers.findAndHookMethod(mxO, "l", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (isOneStepActive()) {
+                    int mode = sessionMode;
+                    if (mode == SESSION_MODE_ONE_STEP) {
                         param.setResult(!hasExternalKeyboard(appContext));
+                    } else if (mode == SESSION_MODE_PHONE_FULL) {
+                        param.setResult(false);
                     }
                 }
             });
             XposedHelpers.findAndHookMethod(mxO, "n", boolean.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (isOneStepActive()) {
-                        boolean want = !hasExternalKeyboard(appContext);
-                        param.args[0] = want;
+                    int mode = sessionMode;
+                    if (mode == SESSION_MODE_ONE_STEP) {
+                        param.args[0] = !hasExternalKeyboard(appContext);
+                    } else if (mode == SESSION_MODE_PHONE_FULL) {
+                        param.args[0] = false;
                     }
                 }
             });
@@ -907,7 +1023,8 @@ public final class BaiduImeHook {
                 KeyEvent.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!isEnhanceEnabled()) {
+                        if (!isEnhanceActive(param.thisObject)) {
+                            resetKeyState();
                             return;
                         }
                         int keyCode = (Integer) param.args[0];
@@ -924,7 +1041,7 @@ public final class BaiduImeHook {
                 KeyEvent.class, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!isEnhanceEnabled()) {
+                        if (!isEnhanceActive(param.thisObject)) {
                             resetKeyState();
                             return;
                         }
@@ -1187,19 +1304,15 @@ public final class BaiduImeHook {
 
     private static synchronized void applyFloatPreference(boolean enable) {
         try {
-            if (enable) {
-                Object impl = settingsImpl();
-                if (impl == null) {
-                    return;
-                }
-                if (savedFloatPref == null) {
-                    savedFloatPref = Boolean.TRUE.equals(XposedHelpers.callMethod(impl, "v"));
-                }
-                if (!Boolean.TRUE.equals(savedFloatPref)) {
-                    writeFloatPref(true);
-                }
-            } else {
-                restoreFloatPreference();
+            Object impl = settingsImpl();
+            if (impl == null) {
+                return;
+            }
+            if (savedFloatPref == null) {
+                savedFloatPref = Boolean.TRUE.equals(XposedHelpers.callMethod(impl, "v"));
+            }
+            if (!Boolean.valueOf(enable).equals(savedFloatPref)) {
+                writeFloatPref(enable);
             }
         } catch (Throwable error) {
             Log.w(TAG, "apply float preference failed", error);
@@ -1217,7 +1330,7 @@ public final class BaiduImeHook {
         savedFloatPref = null;
     }
 
-    private static boolean isOneStepActive() {
+    private static boolean isOneStepGlobalActive() {
         Context context = appContext;
         if (context == null) {
             return false;
@@ -1230,12 +1343,181 @@ public final class BaiduImeHook {
         }
     }
 
+    private static int readHostDisplayId() {
+        Context context = appContext;
+        if (context == null) {
+            return android.view.Display.DEFAULT_DISPLAY;
+        }
+        try {
+            int id = Settings.Global.getInt(context.getContentResolver(),
+                    HOST_DISPLAY_GLOBAL_KEY, android.view.Display.DEFAULT_DISPLAY);
+            return id < 0 ? android.view.Display.DEFAULT_DISPLAY : id;
+        } catch (Throwable error) {
+            return android.view.Display.DEFAULT_DISPLAY;
+        }
+    }
+
+    private static boolean readHostPortrait() {
+        Context context = appContext;
+        if (context == null) {
+            return false;
+        }
+        try {
+            return Settings.Global.getInt(context.getContentResolver(),
+                    HOST_PORTRAIT_GLOBAL_KEY, 0) == 1;
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    /**
+     * Decides how the current IME session should behave:
+     * ONE_STEP for displays owned by OneStep, PHONE_FULL for the phone's display 0
+     * while OneStep lives on another display (standard full soft keyboard, even with
+     * a hardware keyboard connected), or NONE while OneStep is inactive.
+     */
+    private static int resolveSessionMode(Object service) {
+        if (!isOneStepGlobalActive()) {
+            return SESSION_MODE_NONE;
+        }
+        if (readHostPortrait()) {
+            // A portrait OneStep display always uses the standard full soft keyboard,
+            // never the floating keyboard window or the hard-keyboard-only state.
+            return SESSION_MODE_PHONE_FULL;
+        }
+        int inputDisplay = resolveInputDisplayId(service);
+        if (inputDisplay < 0) {
+            return SESSION_MODE_ONE_STEP;
+        }
+        int hostDisplay = readHostDisplayId();
+        if (hostDisplay != android.view.Display.DEFAULT_DISPLAY
+                && inputDisplay == android.view.Display.DEFAULT_DISPLAY) {
+            return SESSION_MODE_PHONE_FULL;
+        }
+        return SESSION_MODE_ONE_STEP;
+    }
+
+    private static int resolveInputDisplayId(Object service) {
+        if (service == null) {
+            return -1;
+        }
+        try {
+            android.view.View iv = actualInputView(service);
+            if (iv != null) {
+                android.view.Display display = iv.getDisplay();
+                if (display != null) {
+                    return display.getDisplayId();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object window = XposedHelpers.callMethod(service, "getWindow");
+            if (window instanceof android.app.Dialog) {
+                android.view.Window w = ((android.app.Dialog) window).getWindow();
+                if (w != null) {
+                    android.view.View decor = w.getDecorView();
+                    android.view.Display display = decor == null ? null : decor.getDisplay();
+                    if (display != null) {
+                        return display.getDisplayId();
+                    }
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT
+                                >= android.os.Build.VERSION_CODES.R) {
+                            display = w.getContext().getDisplay();
+                            if (display != null) {
+                                return display.getDisplayId();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    display = w.getWindowManager().getDefaultDisplay();
+                    if (display != null) {
+                        return display.getDisplayId();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    /** Refreshes and caches the session mode for the current input view. */
+    private static int refreshSessionMode(Object service) {
+        int mode = service == null ? sessionMode : resolveSessionMode(service);
+        sessionMode = mode;
+        sessionEnhanced = mode == SESSION_MODE_ONE_STEP;
+        return mode;
+    }
+
+    private static boolean isEnhanceActive(Object service) {
+        if (service == null) {
+            return sessionMode == SESSION_MODE_ONE_STEP;
+        }
+        return refreshSessionMode(service) == SESSION_MODE_ONE_STEP;
+    }
+
     private static boolean isHardKeyboardMode() {
-        return isOneStepActive() && hasExternalKeyboard(appContext);
+        return sessionMode == SESSION_MODE_ONE_STEP && hasExternalKeyboard(appContext);
+    }
+
+    private static boolean isHardKeyboardMode(Object service) {
+        return service == null ? isHardKeyboardMode()
+                : isEnhanceActive(service) && hasExternalKeyboard(appContext);
     }
 
     private static boolean isEnhanceEnabled() {
-        return isOneStepActive();
+        return sessionMode == SESSION_MODE_ONE_STEP;
+    }
+
+    /** Forces Baidu back to the standard full-width soft keyboard. */
+    private static void schedulePhoneFullKeyboard(final Object service, final int attempt) {
+        if (mainHandler == null
+                || refreshSessionMode(service) != SESSION_MODE_PHONE_FULL) {
+            return;
+        }
+        if (!isServiceReady(service)) {
+            if (attempt < 80) {
+                mainHandler.postDelayed(
+                        () -> schedulePhoneFullKeyboard(service, attempt + 1), 100L);
+            }
+            return;
+        }
+        applyFloatPreference(false);
+        setFloatFlag(false);
+        dismissAllHardCandidatePopups();
+        String state = stateClassName(service);
+        if ("l20.c".equals(state)) {
+            try {
+                XposedHelpers.callMethod(service, "exitPadHardKeyboardToSoft");
+            } catch (Throwable error) {
+                Log.w(TAG, "phone full exit pad hard failed", error);
+            }
+        }
+        if (isFloatState(service) || !"l20.i".equals(stateClassName(service))) {
+            switchToStandardState(service);
+        }
+        try {
+            XposedHelpers.callMethod(service, "updateInputViewShown");
+        } catch (Throwable ignored) {
+        }
+        boolean standard = "l20.i".equals(stateClassName(service))
+                && !isFloatState(service);
+        if (!standard && attempt < 50) {
+            mainHandler.postDelayed(
+                    () -> schedulePhoneFullKeyboard(service, attempt + 1), 100L);
+        }
+    }
+
+    private static void switchToStandardState(Object service) {
+        try {
+            Object target = XposedHelpers.callMethod(service, "getStandardCandState");
+            XposedHelpers.callMethod(service, "changeCandState", target);
+            XposedHelpers.callMethod(service, "reloadSkin", (byte) 3);
+            XposedHelpers.callMethod(service, "updateInputViewShown");
+        } catch (Throwable error) {
+            Log.w(TAG, "switch to standard state failed", error);
+        }
     }
 
     private static boolean hasExternalKeyboard(Context context) {

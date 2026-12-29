@@ -154,7 +154,9 @@ public final class BaiduImeSwitcher {
                 return;
             }
             String flagCommand = "settings put global "
-                    + BaiduImeHook.ACTIVE_GLOBAL_KEY + " 0";
+                    + BaiduImeHook.ACTIVE_GLOBAL_KEY + " 0; settings put global "
+                    + BaiduImeHook.HOST_DISPLAY_GLOBAL_KEY + " -1; settings put global "
+                    + BaiduImeHook.HOST_PORTRAIT_GLOBAL_KEY + " 0";
             boolean restored = runRootCommand(app,
                     "settings put secure default_input_method " + original
                             + "; ime set " + original + "; " + flagCommand);
@@ -168,7 +170,8 @@ public final class BaiduImeSwitcher {
 
     private static void disableEnhanceFlag(Context app) {
         runRootCommand(app, "settings put global "
-                + BaiduImeHook.ACTIVE_GLOBAL_KEY + " 0");
+                + BaiduImeHook.ACTIVE_GLOBAL_KEY + " 0; settings put global "
+                + BaiduImeHook.HOST_DISPLAY_GLOBAL_KEY + " -1");
     }
 
     private static void startWatchdog(Context app, String original) {
@@ -190,6 +193,10 @@ public final class BaiduImeSwitcher {
                 + "    ime set \"$orig\" >/dev/null 2>&1;\n"
                 + "  fi;\n"
                 + "  settings put global " + BaiduImeHook.ACTIVE_GLOBAL_KEY
+                + " 0 >/dev/null 2>&1;\n"
+                + "  settings put global " + BaiduImeHook.HOST_DISPLAY_GLOBAL_KEY
+                + " -1 >/dev/null 2>&1;\n"
+                + "  settings put global " + BaiduImeHook.HOST_PORTRAIT_GLOBAL_KEY
                 + " 0 >/dev/null 2>&1;\n"
                 + "  rm -f $session;\n"
                 + "fi\n";
