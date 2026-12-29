@@ -37,14 +37,19 @@ import com.sangluo.onestep.model.LauncherApp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * Task-manager dialog: running apps with fuzzy search and per-row open / kill actions.
+ * Task-manager dialog: running apps with fuzzy search, expandable activity lists and
+ * per-row open / kill actions.
  */
 public final class TaskManagerDialog {
     public interface Listener {
         void onOpen(Entry entry);
+
+        void onOpenActivity(Entry entry, ActivityEntry activity);
 
         void onKill(Entry entry, KillCallback callback);
     }
@@ -53,15 +58,49 @@ public final class TaskManagerDialog {
         void onFinished(boolean success);
     }
 
+    /** One activity belonging to a running app, offered for opening in a slot. */
+    public static final class ActivityEntry {
+        public final String className;
+        public final String label;
+        /** Existing system task id for the activity, or -1 when unknown. */
+        public final int taskId;
+        /** Display the existing task currently lives on. */
+        public final int displayId;
+
+        public ActivityEntry(String className, String label) {
+            this(className, label, -1, 0);
+        }
+
+        public ActivityEntry(String className, String label, int taskId, int displayId) {
+            this.className = className == null ? "" : className;
+            this.label = label == null ? "" : label;
+            this.taskId = taskId;
+            this.displayId = displayId;
+        }
+    }
+
     public static final class Entry {
         public final LauncherApp app;
         final String pinyin;
         final String initials;
+        final List<ActivityEntry> activities;
+        final boolean inSlot;
+        final boolean running;
 
         public Entry(LauncherApp app) {
+            this(app, Collections.<ActivityEntry>emptyList(), false, true);
+        }
+
+        public Entry(LauncherApp app, List<ActivityEntry> activities,
+                     boolean inSlot, boolean running) {
             this.app = app;
             this.pinyin = PinyinTransliterator.toPinyin(app.label);
             this.initials = PinyinTransliterator.initials(app.label);
+            this.activities = activities == null
+                    ? Collections.<ActivityEntry>emptyList()
+                    : new ArrayList<>(activities);
+            this.inSlot = inSlot;
+            this.running = running;
         }
     }
 
@@ -76,7 +115,9 @@ public final class TaskManagerDialog {
     private static final int SEARCH_FILL = 0x14ffffff;
     private static final int SEARCH_STROKE = 0x33ffffff;
     private static final int ROW_FILL = 0x12ffffff;
+    private static final int ACTIVITY_ROW_FILL = 0x0dffffff;
     private static final int OPEN_COLOR = 0xff3b82f6;
+    private static final int ACTIVITY_ACTION_COLOR = 0xff60a5fa;
     private static final int KILL_COLOR = 0xffef4444;
 
     private static final Typeface BOLD_TYPEFACE =
@@ -85,6 +126,7 @@ public final class TaskManagerDialog {
     private final Context context;
     private final List<Entry> entries = new ArrayList<>();
     private final List<Entry> visibleEntries = new ArrayList<>();
+    private final Set<String> expandedKeys = new HashSet<>();
     private final Listener listener;
     private final Runnable onDismissed;
     private final EntryAdapter adapter = new EntryAdapter();
@@ -353,6 +395,132 @@ public final class TaskManagerDialog {
         }
     }
 
+    private void toggleExpanded(Entry entry) {
+        if (entry == null || entry.app == null) {
+            return;
+        }
+        String key = entry.app.instanceKey();
+        if (!expandedKeys.add(key)) {
+            expandedKeys.remove(key);
+        }
+        int index = visibleEntries.indexOf(entry);
+        if (index >= 0) {
+            adapter.notifyItemChanged(index);
+        }
+    }
+
+    private String buildSubtitle(Entry entry) {
+        StringBuilder builder = new StringBuilder();
+        if (entry.running) {
+            builder.append("运行中");
+        }
+        if (entry.inSlot) {
+            if (builder.length() > 0) {
+                builder.append(" · ");
+            }
+            builder.append("已在 slot");
+        }
+        if (builder.length() == 0) {
+            builder.append("运行中");
+        }
+        builder.append(" · ").append(entry.activities.size()).append(" 个 Activity");
+        return builder.toString();
+    }
+
+    private void bindCardClick(View card, Entry entry) {
+        card.setOnClickListener(view -> toggleExpanded(entry));
+    }
+
+    private void populateActivityRows(LinearLayout container, Entry entry) {
+        container.removeAllViews();
+        if (entry.activities.isEmpty()) {
+            TextView empty = new TextView(context);
+            empty.setText("未读取到该应用已打开的 Activity");
+            empty.setTextColor(TEXT_TERTIARY);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            empty.setPadding(dp(10), dp(8), dp(10), dp(8));
+            container.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        for (ActivityEntry activity : entry.activities) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+            row.setClickable(true);
+            row.setFocusable(true);
+            GradientDrawable rowBackground = new GradientDrawable();
+            rowBackground.setColor(ACTIVITY_ROW_FILL);
+            rowBackground.setCornerRadius(dp(10));
+            row.setBackground(rowBackground);
+
+            LinearLayout textColumn = new LinearLayout(context);
+            textColumn.setOrientation(LinearLayout.VERTICAL);
+            row.addView(textColumn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String simpleName = simpleClassName(activity.className);
+            TextView title = new TextView(context);
+            title.setText(TextUtils.isEmpty(activity.label) ? simpleName : activity.label);
+            title.setTextColor(TEXT_PRIMARY);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            textColumn.addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView detail = new TextView(context);
+            detail.setText(shortClassName(entry.app.packageName, activity.className));
+            detail.setTextColor(TEXT_TERTIARY);
+            detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            detail.setSingleLine(true);
+            detail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            detailLp.topMargin = dp(2);
+            textColumn.addView(detail, detailLp);
+
+            TextView action = new TextView(context);
+            action.setText("转入");
+            action.setTextColor(ACTIVITY_ACTION_COLOR);
+            action.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            action.setTypeface(BOLD_TYPEFACE);
+            LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            actionLp.setMarginStart(dp(8));
+            row.addView(action, actionLp);
+
+            row.setContentDescription("在 slot 中打开 " + detail.getText());
+            row.setOnClickListener(view -> {
+                dismiss();
+                if (listener != null) {
+                    listener.onOpenActivity(entry, activity);
+                }
+            });
+
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.bottomMargin = dp(4);
+            container.addView(row, rowLp);
+        }
+    }
+
+    private static String simpleClassName(String className) {
+        if (TextUtils.isEmpty(className)) {
+            return "";
+        }
+        int separator = className.lastIndexOf('.');
+        return separator >= 0 && separator + 1 < className.length()
+                ? className.substring(separator + 1) : className;
+    }
+
+    private static String shortClassName(String packageName, String className) {
+        if (!TextUtils.isEmpty(packageName) && className.startsWith(packageName + ".")) {
+            return className.substring(packageName.length());
+        }
+        return className;
+    }
 
     private void hideKeyboard() {
         View view = dialog == null ? null : dialog.getCurrentFocus();
@@ -384,6 +552,8 @@ public final class TaskManagerDialog {
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(dp(10), dp(10), dp(10), dp(10));
+            card.setClickable(true);
+            card.setFocusable(true);
             GradientDrawable cardBackground = new GradientDrawable();
             cardBackground.setColor(ROW_FILL);
             cardBackground.setCornerRadius(dp(12));
@@ -415,10 +585,21 @@ public final class TaskManagerDialog {
             subtitle.setText("运行中");
             subtitle.setTextColor(TEXT_TERTIARY);
             subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            subtitle.setSingleLine(true);
             LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             subtitleLp.topMargin = dp(2);
             textColumn.addView(subtitle, subtitleLp);
+
+            TextView arrow = new TextView(context);
+            arrow.setText("▸");
+            arrow.setTextColor(TEXT_SECONDARY);
+            arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            arrow.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(
+                    dp(22), dp(32));
+            arrowLp.setMarginEnd(dp(4));
+            card.addView(arrow, arrowLp);
 
             TextView open = createActionButton("打开", OPEN_COLOR);
             open.setContentDescription("打开应用");
@@ -432,7 +613,17 @@ public final class TaskManagerDialog {
             card.addView(kill, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            return new EntryHolder(wrapper, icon, label, open, kill);
+            LinearLayout activitiesContainer = new LinearLayout(context);
+            activitiesContainer.setOrientation(LinearLayout.VERTICAL);
+            activitiesContainer.setVisibility(View.GONE);
+            LinearLayout.LayoutParams activitiesLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            activitiesLp.topMargin = dp(6);
+            activitiesLp.setMarginStart(dp(54));
+            wrapper.addView(activitiesContainer, activitiesLp);
+
+            return new EntryHolder(wrapper, card, icon, label, subtitle, arrow,
+                    activitiesContainer, open, kill);
         }
 
         @Override
@@ -440,6 +631,21 @@ public final class TaskManagerDialog {
             Entry entry = visibleEntries.get(position);
             holder.icon.setImageDrawable(entry.app.icon);
             holder.label.setText(entry.app.label);
+            holder.subtitle.setText(buildSubtitle(entry));
+            boolean expanded = expandedKeys.contains(entry.app.instanceKey());
+            holder.arrow.setText(expanded ? "▾" : "▸");
+            holder.arrow.setContentDescription(expanded ? "收起 Activity 列表"
+                    : "展开 Activity 列表");
+            bindCardClick(holder.card, entry);
+            holder.card.setContentDescription(entry.app.label + "，"
+                    + (expanded ? "收起" : "展开") + " Activity 列表");
+            if (expanded) {
+                holder.activitiesContainer.setVisibility(View.VISIBLE);
+                populateActivityRows(holder.activitiesContainer, entry);
+            } else {
+                holder.activitiesContainer.removeAllViews();
+                holder.activitiesContainer.setVisibility(View.GONE);
+            }
             holder.kill.setEnabled(true);
             holder.kill.setAlpha(1f);
             holder.open.setOnClickListener(view -> {
@@ -455,6 +661,7 @@ public final class TaskManagerDialog {
                     listener.onKill(entry, success -> {
                         if (success) {
                             entries.remove(entry);
+                            expandedKeys.remove(entry.app.instanceKey());
                             rebuildVisibleEntries();
                         } else {
                             holder.kill.setEnabled(true);
@@ -489,16 +696,25 @@ public final class TaskManagerDialog {
     }
 
     private static final class EntryHolder extends RecyclerView.ViewHolder {
+        final LinearLayout card;
         final ImageView icon;
         final TextView label;
+        final TextView subtitle;
+        final TextView arrow;
+        final LinearLayout activitiesContainer;
         final TextView open;
         final TextView kill;
 
-        EntryHolder(@NonNull View itemView, ImageView icon, TextView label,
+        EntryHolder(@NonNull View itemView, LinearLayout card, ImageView icon, TextView label,
+                    TextView subtitle, TextView arrow, LinearLayout activitiesContainer,
                     TextView open, TextView kill) {
             super(itemView);
+            this.card = card;
             this.icon = icon;
             this.label = label;
+            this.subtitle = subtitle;
+            this.arrow = arrow;
+            this.activitiesContainer = activitiesContainer;
             this.open = open;
             this.kill = kill;
         }

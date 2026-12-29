@@ -132,6 +132,7 @@ import com.sangluo.onestep.feature.screenshot.ScreenshotEditorActivity;
 import com.sangluo.onestep.feature.screenrecord.RecordingDisplayOption;
 import com.sangluo.onestep.feature.screenrecord.ScreenRecordingController;
 import com.sangluo.onestep.feature.screenrecord.ScreenRecordingPickerDialog;
+import com.sangluo.onestep.feature.tasks.RunningActivityCatalog;
 import com.sangluo.onestep.feature.tasks.RunningTaskAppResolver;
 import com.sangluo.onestep.feature.tasks.RunningTaskCatalog;
 import com.sangluo.onestep.frida.FridaBridge;
@@ -13536,19 +13537,25 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Floating-ball 任务管理: list live background tasks that are not in a slot. */
+    /** Floating-ball 任务管理: live background apps plus apps currently hosted in slots. */
     private void showTaskManager() {
         if (activityDestroyed || exitOneStepPending) {
             return;
         }
         final List<LauncherApp> launcherSnapshot = new ArrayList<>(launcherApps);
         final Set<String> excludedPackages = new HashSet<>();
-        for (LauncherApp app : windowApps) {
-            if (app != null) {
-                excludedPackages.add(app.packageName);
-            }
-        }
         excludedPackages.add(getPackageName());
+        final List<LauncherApp> slotApps = new ArrayList<>();
+        final Set<String> slotPackages = new HashSet<>();
+        for (LauncherApp app : windowApps) {
+            if (app == null || app.isHomeEntry() || app.isUnlistedEntry()
+                    || app.isShortcutEntry()
+                    || excludedPackages.contains(app.packageName)) {
+                continue;
+            }
+            slotApps.add(app);
+            slotPackages.add(app.packageName);
+        }
         if (floatingBallController != null) {
             floatingBallController.setSuppressed(true);
         }
@@ -13557,6 +13564,12 @@ public class MainActivity extends Activity {
                     @Override
                     public void onOpen(TaskManagerDialog.Entry entry) {
                         openTaskManagerApp(entry);
+                    }
+
+                    @Override
+                    public void onOpenActivity(TaskManagerDialog.Entry entry,
+                                               TaskManagerDialog.ActivityEntry activity) {
+                        openTaskManagerActivity(entry, activity);
                     }
 
                     @Override
@@ -13578,11 +13591,21 @@ public class MainActivity extends Activity {
                     "dumpsys activity recents | grep -E 'Recent #|mRootProcess|affinity='",
                     "query running apps", false);
             boolean queryFailed = !result.isSuccess();
+            ShellCommandResult activitiesResult = runMainPrivilegedCommand(
+                    "dumpsys activity activities | grep -E 'Display #|ActivityRecord\\{'",
+                    "query running activities", false);
+            Map<String, List<RunningActivityCatalog.ActivityEntry>> activitiesByPackage =
+                    activitiesResult.isSuccess()
+                            ? RunningActivityCatalog.activitiesByPackage(
+                                    activitiesResult.output)
+                            : Collections.<String, List<RunningActivityCatalog.ActivityEntry>>
+                                    emptyMap();
             List<TaskManagerDialog.Entry> entries = queryFailed
                     ? new ArrayList<TaskManagerDialog.Entry>()
                     : resolveRunningTaskEntries(
                     RunningTaskCatalog.packagesFromRecentsDump(result.output),
-                    launcherSnapshot, excludedPackages);
+                    launcherSnapshot, excludedPackages, slotApps, slotPackages,
+                    activitiesByPackage);
             final List<TaskManagerDialog.Entry> ready = entries;
             final boolean failed = queryFailed;
             mainHandler.post(() -> {
@@ -14676,7 +14699,9 @@ public class MainActivity extends Activity {
 
     private List<TaskManagerDialog.Entry> resolveRunningTaskEntries(
             List<String> packages, List<LauncherApp> launcherSnapshot,
-            Set<String> excludedPackages) {
+            Set<String> excludedPackages, List<LauncherApp> slotApps,
+            Set<String> slotPackages,
+            Map<String, List<RunningActivityCatalog.ActivityEntry>> activitiesByPackage) {
         List<TaskManagerDialog.Entry> entries = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String packageName : packages) {
@@ -14688,9 +14713,54 @@ public class MainActivity extends Activity {
             if (app == null || app.isHomeEntry() || app.isUnlistedEntry()) {
                 continue;
             }
-            entries.add(new TaskManagerDialog.Entry(app));
+            entries.add(new TaskManagerDialog.Entry(app,
+                    resolveTaskManagerActivities(packageName, activitiesByPackage),
+                    slotPackages.contains(packageName), true));
+        }
+        for (LauncherApp slotApp : slotApps) {
+            if (slotApp == null || TextUtils.isEmpty(slotApp.packageName)
+                    || excludedPackages.contains(slotApp.packageName)
+                    || !seen.add(slotApp.packageName)) {
+                continue;
+            }
+            entries.add(new TaskManagerDialog.Entry(slotApp,
+                    resolveTaskManagerActivities(slotApp.packageName, activitiesByPackage),
+                    true, false));
         }
         return entries;
+    }
+
+    private List<TaskManagerDialog.ActivityEntry> resolveTaskManagerActivities(
+            String packageName,
+            Map<String, List<RunningActivityCatalog.ActivityEntry>> activitiesByPackage) {
+        List<TaskManagerDialog.ActivityEntry> result = new ArrayList<>();
+        if (TextUtils.isEmpty(packageName) || activitiesByPackage == null
+                || activitiesByPackage.isEmpty()) {
+            return result;
+        }
+        List<RunningActivityCatalog.ActivityEntry> activities =
+                activitiesByPackage.get(packageName);
+        if (activities == null) {
+            return result;
+        }
+        PackageManager packageManager = getPackageManager();
+        for (RunningActivityCatalog.ActivityEntry activity : activities) {
+            String label = "";
+            try {
+                ActivityInfo info = packageManager.getActivityInfo(
+                        new ComponentName(packageName, activity.className),
+                        PackageManager.MATCH_DISABLED_COMPONENTS);
+                CharSequence loaded = info.loadLabel(packageManager);
+                if (loaded != null) {
+                    label = loaded.toString().trim();
+                }
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                // Fall back to the class name in the dialog.
+            }
+            result.add(new TaskManagerDialog.ActivityEntry(activity.className, label,
+                    activity.taskId, activity.displayId));
+        }
+        return result;
     }
 
     private LauncherApp findLauncherAppByPackage(String packageName,
@@ -14726,6 +14796,92 @@ public class MainActivity extends Activity {
             return;
         }
         openAppFromUser(entry.app);
+    }
+
+    /**
+     * Opens one activity of a running app inside a OneStep slot. Apps already hosted in a
+     * slot reuse that slot and start the requested activity there; other apps go through
+     * normal slot placement with the activity routed to the embedded host.
+     */
+    private void openTaskManagerActivity(TaskManagerDialog.Entry entry,
+                                         TaskManagerDialog.ActivityEntry activity) {
+        if (activityDestroyed || entry == null || activity == null || entry.app == null
+                || TextUtils.isEmpty(activity.className)) {
+            return;
+        }
+        LauncherApp app = entry.app;
+        if (!hasRootAccessForAppLaunch()) {
+            showRootAuthorizationHintIfNeeded();
+            return;
+        }
+        int existingSlot = findSlot(app);
+        if (existingSlot >= 0) {
+            if (embeddedSlotClosing[existingSlot]) {
+                return;
+            }
+            // The activity already lives in this slot's own task; just bring the slot
+            // forward instead of relaunching it standalone (which can make inner
+            // activities finish immediately when their parent task is missing).
+            int hostDisplayId = taskManagerSlotDisplayId(existingSlot);
+            if (activity.displayId > 0 && hostDisplayId > 0
+                    && activity.displayId == hostDisplayId) {
+                if (existingSlot != activeMainSlot) {
+                    switchMainSlot(existingSlot, true);
+                } else {
+                    renderWindows();
+                }
+                return;
+            }
+            if (isWindowAnimationRunning() || mainSlotSwitchPendingSlot >= 0
+                    || mainContentReplacementPendingSlot >= 0
+                    || pendingMainAppStartSlot >= 0 || pendingInternalSettingsSlot >= 0
+                    || pendingDesktopHomeSlot >= 0) {
+                return;
+            }
+            routedLaunchIntents.put(app.instanceKey(),
+                    createTaskManagerActivityIntent(app, activity));
+            if (existingSlot != activeMainSlot) {
+                switchMainSlot(existingSlot, true);
+            }
+            startAppInSlot(existingSlot, app);
+            return;
+        }
+        if (checkSlotOpenConflict(app)) {
+            return;
+        }
+        routedLaunchIntents.put(app.instanceKey(),
+                createTaskManagerActivityIntent(app, activity));
+        addOrFocusApp(app);
+    }
+
+    private int taskManagerSlotDisplayId(int slot) {
+        if (slot < 0 || slot >= MAX_WINDOWS) {
+            return -1;
+        }
+        EmbeddedAppHost host = embeddedHosts[slot];
+        return host instanceof RootVirtualDisplayHost
+                ? ((RootVirtualDisplayHost) host).getDisplayId() : -1;
+    }
+
+    /**
+     * Adopts the activity's existing task when its id is known so the whole back stack
+     * moves into the slot intact. Launching a non-launcher activity directly starts it
+     * without its parent state and many inner activities finish immediately; only fall
+     * back to an explicit component launch when no task id is available.
+     */
+    private Intent createTaskManagerActivityIntent(LauncherApp app,
+                                                   TaskManagerDialog.ActivityEntry activity) {
+        if (activity.taskId > 0) {
+            Intent adoptIntent = new Intent();
+            adoptIntent.putExtra(CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_EXISTING_TASK,
+                    activity.taskId);
+            return adoptIntent;
+        }
+        return new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(app.packageName, activity.className))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
     }
 
     private void killTaskManagerApp(TaskManagerDialog.Entry entry,
