@@ -269,8 +269,8 @@ public class MainActivity extends Activity {
     private static final long SUPERSEDED_DISPLAY_RELEASE_GRACE_MS = 5000L;
     private static final int TOP_NAV_VERTICAL_SPACING_DEFAULT_DP = 20;
     private static final int TOP_BAR_HEIGHT_DEFAULT_DP = 74;
-    private static final int TOP_NAV_BUTTON_SIZE_DP = 26;
-    private static final int TOP_NAV_BUTTON_SPACING_DP = 8;
+    private static final int TOP_NAV_BUTTON_SIZE_DP = 24;
+    private static final int TOP_NAV_BUTTON_SPACING_DP = 2;
     private static final int TOP_NAV_ICON_SIZE_DP = 20;
     private static final int MAIN_PANE_SWAP_BUTTON_WIDTH_DP = 40;
     private static final int MAIN_PANE_SWAP_BUTTON_HEIGHT_DP = 64;
@@ -1183,9 +1183,14 @@ public class MainActivity extends Activity {
         }
     };
     private ImageView topNavSettingsControl;
+    private ImageView topNavBluetoothControl;
+    private ImageView topNavWifiControl;
     private ImageView topNavAudioOutputControl;
+    private ImageView topNavCloseControl;
     private ImageView topNavExpandLeftControl;
     private ImageView topNavExpandRightControl;
+    private LauncherApp quickSettingsApp;
+    private boolean quickSettingsActive;
     private ImageView mainPaneSwapControl;
     private WindowManager mainPaneSwapWindowManager;
     private WindowManager.LayoutParams mainPaneSwapWindowLayoutParams;
@@ -4671,9 +4676,9 @@ public class MainActivity extends Activity {
 
         topNavLeftControls = new LinearLayout(this);
         topNavLeftControls.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        topNavLeftControls.setPadding(dp(16), 0, 0, 0);
+        topNavLeftControls.setPadding(dp(8), 0, 0, 0);
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
-                dp(122), ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(138), ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.START | Gravity.CENTER_VERTICAL);
         navRoot.addView(topNavLeftControls, leftLp);
 
@@ -4690,9 +4695,20 @@ public class MainActivity extends Activity {
         topNavSettingsControl = createTopNavImageControl(
                 R.drawable.top_nav_settings, "设置");
         topNavSettingsControl.setOnClickListener(v -> showInternalSettingsPage());
+        topNavBluetoothControl = createTopNavImageControl(
+                R.drawable.top_nav_bluetooth, "蓝牙管理");
+        topNavBluetoothControl.setOnClickListener(v ->
+                openSystemSettingsPage(Settings.ACTION_BLUETOOTH_SETTINGS));
+        topNavWifiControl = createTopNavImageControl(
+                R.drawable.top_nav_wifi, "WLAN管理");
+        topNavWifiControl.setOnClickListener(v ->
+                openSystemSettingsPage(Settings.ACTION_WIFI_SETTINGS));
         topNavAudioOutputControl = createTopNavImageControl(
                 R.drawable.top_nav_audio_output, "声音输出");
         topNavAudioOutputControl.setOnClickListener(v -> showAudioOutputPicker());
+        topNavCloseControl = createTopNavImageControl(
+                R.drawable.top_nav_close, "关闭设置页面");
+        topNavCloseControl.setOnClickListener(v -> closeQuickSettingsPage());
         topNavExpandLeftControl = createTopNavImageControl(
                 R.drawable.top_nav_expand_left, "展开");
         topNavExpandLeftControl.setOnClickListener(v -> exitOneStepMode());
@@ -4811,7 +4827,8 @@ public class MainActivity extends Activity {
     private void updateTopNavigationControls() {
         if (topNavLeftControls == null || topNavRightControls == null
                 || topNavClockView == null || topNavSettingsControl == null
-                || topNavAudioOutputControl == null
+                || topNavBluetoothControl == null || topNavWifiControl == null
+                || topNavAudioOutputControl == null || topNavCloseControl == null
                 || topNavExpandLeftControl == null
                 || topNavExpandRightControl == null) {
             return;
@@ -4819,17 +4836,28 @@ public class MainActivity extends Activity {
         updateTopNavClockFormat();
         topNavLeftControls.removeAllViews();
         topNavRightControls.removeAllViews();
+        boolean quickSettingsOpen = isQuickSettingsPageOpen();
         if (verticalWindowLayout || mainOnLeft) {
             addTopNavControl(topNavLeftControls, topNavExpandLeftControl);
             addTopNavControl(topNavLeftControls, topNavSettingsControl);
+            addTopNavControl(topNavLeftControls, topNavBluetoothControl);
+            addTopNavControl(topNavLeftControls, topNavWifiControl);
             addTopNavControl(topNavLeftControls, topNavAudioOutputControl);
             addTopNavClock(topNavRightControls, topNavClockView);
+            if (quickSettingsOpen) {
+                addTopNavControl(topNavRightControls, topNavCloseControl);
+            }
             return;
         }
         addTopNavControl(topNavLeftControls, topNavExpandLeftControl);
         addTopNavControl(topNavLeftControls, topNavSettingsControl);
+        addTopNavControl(topNavLeftControls, topNavBluetoothControl);
+        addTopNavControl(topNavLeftControls, topNavWifiControl);
         addTopNavControl(topNavLeftControls, topNavAudioOutputControl);
         addTopNavClock(topNavRightControls, topNavClockView);
+        if (quickSettingsOpen) {
+            addTopNavControl(topNavRightControls, topNavCloseControl);
+        }
     }
 
     private void addTopNavControl(LinearLayout container, View control) {
@@ -9536,20 +9564,115 @@ public class MainActivity extends Activity {
     }
 
     private void openSettingsInMain() {
-        LauncherApp settingsApp = createLauncherAppForPackage("com.android.settings");
+        openSystemSettingsPage(Settings.ACTION_SETTINGS);
+    }
+
+    private void openSystemSettingsPage(String action) {
+        if (TextUtils.isEmpty(action)) {
+            return;
+        }
+        Intent intent = new Intent(action);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ResolveInfo resolveInfo = null;
+        try {
+            resolveInfo = getPackageManager().resolveActivity(intent,
+                    PackageManager.MATCH_DEFAULT_ONLY);
+        } catch (RuntimeException ignored) {
+        }
+        ComponentName componentName = resolveInfo != null && resolveInfo.activityInfo != null
+                ? new ComponentName(resolveInfo.activityInfo.packageName,
+                resolveInfo.activityInfo.name) : null;
+        if (componentName != null) {
+            intent.setComponent(componentName);
+        }
+        String packageName = componentName != null
+                ? componentName.getPackageName() : "com.android.settings";
+        LauncherApp settingsApp = createSettingsRouteApp(
+                action, componentName, resolveInfo, packageName);
         if (settingsApp == null) {
-            Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
-            ComponentName componentName = settingsIntent.resolveActivity(getPackageManager());
-            if (componentName != null) {
-                settingsApp = createLauncherAppForPackage(componentName.getPackageName());
-            }
+            settingsApp = createLauncherAppForPackage(packageName);
+        }
+        if (settingsApp == null && !"com.android.settings".equals(packageName)) {
+            settingsApp = createLauncherAppForPackage("com.android.settings");
         }
         if (settingsApp == null) {
             OneStepToast.makeText(this, "找不到系统设置", Toast.LENGTH_SHORT).show();
             return;
         }
+        VirtualWindowController existingFloating = findFloatingWindow(settingsApp);
+        if (existingFloating != null) {
+            existingFloating.closeWindow(true, false);
+        }
+        quickSettingsApp = settingsApp;
+        quickSettingsActive = true;
+        routedLaunchIntents.put(settingsApp.instanceKey(), intent);
         hideInternalSettingsPage();
-        addOrFocusApp(settingsApp);
+        if (!showFloatingApp(settingsApp, true, 0.5f, 0.8f)) {
+            quickSettingsActive = false;
+            quickSettingsApp = null;
+            routedLaunchIntents.remove(settingsApp.instanceKey());
+        }
+        updateTopNavigationControls();
+        mainHandler.postDelayed(this::updateTopNavigationControls, 200L);
+        mainHandler.postDelayed(this::updateTopNavigationControls, 700L);
+    }
+
+    /**
+     * Builds an entry whose package matches the component actually started. On ColorOS
+     * the Bluetooth/WLAN pages live in com.oplus.wirelesssettings while the Settings
+     * launcher entry belongs to com.android.settings; hosted task resolution keys on
+     * the component package, so the floating window would otherwise never reveal.
+     */
+    private LauncherApp createSettingsRouteApp(String action, ComponentName componentName,
+                                               ResolveInfo resolveInfo, String packageName) {
+        if (componentName == null || resolveInfo == null
+                || resolveInfo.activityInfo == null) {
+            return null;
+        }
+        Drawable icon = null;
+        try {
+            icon = resolveInfo.loadIcon(getPackageManager());
+        } catch (RuntimeException ignored) {
+        }
+        String label = null;
+        try {
+            CharSequence text = resolveInfo.loadLabel(getPackageManager());
+            if (!TextUtils.isEmpty(text)) {
+                label = text.toString();
+            }
+        } catch (RuntimeException ignored) {
+        }
+        Intent launchIntent = new Intent(action);
+        launchIntent.setComponent(componentName);
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return LauncherApp.createUnlistedEntry(
+                TextUtils.isEmpty(label) ? "设置" : label,
+                packageName, icon, launchIntent);
+    }
+
+    private boolean isQuickSettingsPageOpen() {
+        if (!quickSettingsActive || quickSettingsApp == null) {
+            return false;
+        }
+        if (findFloatingWindow(quickSettingsApp) != null) {
+            return true;
+        }
+        quickSettingsActive = false;
+        quickSettingsApp = null;
+        return false;
+    }
+
+    private void closeQuickSettingsPage() {
+        LauncherApp closingQuickSettingsApp = quickSettingsApp;
+        quickSettingsActive = false;
+        quickSettingsApp = null;
+        if (closingQuickSettingsApp != null) {
+            VirtualWindowController floating = findFloatingWindow(closingQuickSettingsApp);
+            if (floating != null) {
+                floating.closeWindow(true, true);
+            }
+        }
+        updateTopNavigationControls();
     }
 
     private LauncherApp createLauncherAppForPackage(String packageName) {
@@ -13445,6 +13568,7 @@ public class MainActivity extends Activity {
                                 if (visibleFloatingWindows == 0) {
                                     scheduleSideInputProtectionSync();
                                 }
+                                mainHandler.post(MainActivity.this::updateTopNavigationControls);
                             }
                         }
 
@@ -13621,6 +13745,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean showFloatingApp(LauncherApp target, boolean restartApp) {
+        return showFloatingApp(target, restartApp, -1f, -1f);
+    }
+
+    private boolean showFloatingApp(LauncherApp target, boolean restartApp,
+                                    float forcedWidthRatio, float forcedHeightRatio) {
         if (activityDestroyed || target == null
                 || TextUtils.isEmpty(target.packageName)) {
             return false;
@@ -13629,7 +13758,8 @@ public class MainActivity extends Activity {
         String instanceKey = target.instanceKey();
         VirtualWindowController existing = findFloatingWindow(target);
         if (existing != null) {
-            boolean shown = existing.showApp(target, restartApp);
+            boolean shown = existing.showApp(target, restartApp,
+                    forcedWidthRatio, forcedHeightRatio);
             if (shown) {
                 noteFloatingWindowUsed(instanceKey);
             }
@@ -13659,7 +13789,8 @@ public class MainActivity extends Activity {
         if (controller != null) {
             controller.clearWindowStateScope();
         }
-        boolean shown = controller != null && controller.showApp(target, restartApp);
+        boolean shown = controller != null && controller.showApp(target, restartApp,
+                forcedWidthRatio, forcedHeightRatio);
         if (shown) {
             noteFloatingWindowUsed(instanceKey);
         }
