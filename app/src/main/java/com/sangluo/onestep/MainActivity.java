@@ -1,5 +1,6 @@
 package com.sangluo.onestep;
 
+import com.sangluo.onestep.ui.widget.BatteryIndicatorView;
 import com.sangluo.onestep.ui.widget.OneStepEditText;
 import com.sangluo.onestep.xiaobu.ScreenTranslateRefresh;
 import android.annotation.SuppressLint;
@@ -148,6 +149,7 @@ import com.sangluo.onestep.ui.background.BlurredBackgroundView;
 import com.sangluo.onestep.ui.floatingball.FloatingBallController;
 import com.sangluo.onestep.ui.floatingball.FloatingBallItem;
 import com.sangluo.onestep.ui.gesture.CornerTriggerGesturePolicy;
+import com.sangluo.onestep.ui.performance.PerformanceMonitorController;
 import com.sangluo.onestep.ui.settings.AppSearchPickerDialog;
 import com.sangluo.onestep.ui.settings.SettingsPanelController;
 import com.sangluo.onestep.ui.settings.ShortcutKeyCapture;
@@ -1192,6 +1194,7 @@ public class MainActivity extends Activity {
     private LinearLayout topNavLeftControls;
     private LinearLayout topNavRightControls;
     private TextClock topNavClockView;
+    private BatteryIndicatorView topNavBatteryView;
     private TextView topNavTitleView;
     private View screenRecordingFloatingView;
     private TextView screenRecordingFloatingTimeView;
@@ -1207,6 +1210,7 @@ public class MainActivity extends Activity {
         }
     };
     private ImageView topNavSettingsControl;
+    private ImageView topNavPerformanceControl;
     private ImageView topNavBluetoothControl;
     private ImageView topNavWifiControl;
     private ImageView topNavAudioOutputControl;
@@ -1350,6 +1354,7 @@ public class MainActivity extends Activity {
     private SystemUiController systemUiController;
     private SessionLogRecorder sessionLogRecorder;
     private SettingsPanelController settingsPanelController;
+    private PerformanceMonitorController performanceMonitorController;
     private TopPanelController topPanelController;
     private SideWindowInputShieldController sideInputShieldController;
     private ImageDragSessionController imageDragSessionController;
@@ -1466,6 +1471,22 @@ public class MainActivity extends Activity {
         efficientLayoutStore = new EfficientLayoutStore(this);
         slotLayoutStore = new SlotLayoutStore(this);
         settingsPanelController = createSettingsPanelController();
+        performanceMonitorController = new PerformanceMonitorController(this,
+                new PerformanceMonitorController.Callbacks() {
+                    @Override public OneStepWindowView activeMainWindowView() {
+                        return activeMainSlot >= 0 && activeMainSlot < windowViews.length
+                                ? windowViews[activeMainSlot] : null;
+                    }
+
+                    @Override public ShellCommandResult runPrivilegedCommand(
+                            String command, String description, boolean logOutput) {
+                        return runMainPrivilegedCommand(command, description, logOutput);
+                    }
+
+                    @Override public String shellQuote(String value) {
+                        return mainShellQuote(value);
+                    }
+                });
         screenRecordingController = new ScreenRecordingController(this, persistentRootShell,
                 new ScreenRecordingController.Listener() {
                     @Override public void onRecordingStateChanged(boolean recording) {
@@ -3201,6 +3222,10 @@ public class MainActivity extends Activity {
             return;
         }
         releaseDirectBootBridgePrewarmHost();
+        if (performanceMonitorController != null) {
+            performanceMonitorController.release();
+            performanceMonitorController = null;
+        }
         if (efficientLayoutController != null) {
             efficientLayoutController.dismissPage();
             efficientLayoutController = null;
@@ -4757,6 +4782,11 @@ public class MainActivity extends Activity {
         setDpTextSize(topNavClockView, 15);
         topNavClockView.setContentDescription("时间");
 
+        topNavBatteryView = new BatteryIndicatorView(this);
+        topNavPerformanceControl = createTopNavImageControl(
+                R.drawable.top_nav_performance, "性能监控");
+        topNavPerformanceControl.setOnClickListener(v -> showPerformanceMonitorPage());
+
         topNavSettingsControl = createTopNavImageControl(
                 R.drawable.top_nav_settings, "设置");
         topNavSettingsControl.setOnClickListener(v -> showInternalSettingsPage());
@@ -4846,7 +4876,7 @@ public class MainActivity extends Activity {
         topNavRightControls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         topNavRightControls.setPadding(0, 0, dp(16), 0);
         FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
-                dp(122), ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.END | Gravity.CENTER_VERTICAL);
         navRoot.addView(topNavRightControls, rightLp);
         updateTopNavigationControls();
@@ -4892,6 +4922,7 @@ public class MainActivity extends Activity {
     private void updateTopNavigationControls() {
         if (topNavLeftControls == null || topNavRightControls == null
                 || topNavClockView == null || topNavSettingsControl == null
+                || topNavPerformanceControl == null
                 || topNavBluetoothControl == null || topNavWifiControl == null
                 || topNavAudioOutputControl == null || topNavCloseControl == null
                 || topNavExpandLeftControl == null
@@ -4908,6 +4939,8 @@ public class MainActivity extends Activity {
             addTopNavControl(topNavLeftControls, topNavBluetoothControl);
             addTopNavControl(topNavLeftControls, topNavWifiControl);
             addTopNavControl(topNavLeftControls, topNavAudioOutputControl);
+            addTopNavControl(topNavRightControls, topNavPerformanceControl);
+            addTopNavBattery(topNavRightControls, topNavBatteryView);
             addTopNavClock(topNavRightControls, topNavClockView);
             if (quickSettingsOpen) {
                 addTopNavControl(topNavRightControls, topNavCloseControl);
@@ -4919,6 +4952,8 @@ public class MainActivity extends Activity {
         addTopNavControl(topNavLeftControls, topNavBluetoothControl);
         addTopNavControl(topNavLeftControls, topNavWifiControl);
         addTopNavControl(topNavLeftControls, topNavAudioOutputControl);
+        addTopNavControl(topNavRightControls, topNavPerformanceControl);
+        addTopNavBattery(topNavRightControls, topNavBatteryView);
         addTopNavClock(topNavRightControls, topNavClockView);
         if (quickSettingsOpen) {
             addTopNavControl(topNavRightControls, topNavCloseControl);
@@ -4934,12 +4969,32 @@ public class MainActivity extends Activity {
         container.addView(control, layoutParams);
     }
 
+    /** Battery icon sits immediately to the left of the clock, vertically centred. */
+    private void addTopNavBattery(LinearLayout container, View control) {
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOP_NAV_BUTTON_SIZE_DP));
+        layoutParams.gravity = Gravity.CENTER_VERTICAL;
+        if (container.getChildCount() > 0) {
+            // Previous control is a 24dp icon slot with a 20dp glyph; match the visual
+            // gap used between the left-side icon buttons.
+            layoutParams.leftMargin = dp(TOP_NAV_BUTTON_SPACING_DP
+                    + (TOP_NAV_BUTTON_SIZE_DP - TOP_NAV_ICON_SIZE_DP) / 2);
+        }
+        container.addView(control, layoutParams);
+    }
+
     /** The clock needs its natural width; a square button slot would clip "17:30". */
     private void addTopNavClock(LinearLayout container, View control) {
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOP_NAV_BUTTON_SIZE_DP));
         if (container.getChildCount() > 0) {
-            layoutParams.leftMargin = dp(TOP_NAV_BUTTON_SPACING_DP);
+            // Match the visual gap between the left-side icon buttons: their 20dp icons
+            // sit centred in 24dp slots with 2dp spacing (2 + 2 + 2 = 6dp total).
+            View previous = container.getChildAt(container.getChildCount() - 1);
+            layoutParams.leftMargin = previous instanceof BatteryIndicatorView
+                    ? dp(TOP_NAV_BUTTON_SPACING_DP
+                            + TOP_NAV_BUTTON_SIZE_DP - TOP_NAV_ICON_SIZE_DP)
+                    : dp(TOP_NAV_BUTTON_SPACING_DP);
         }
         container.addView(control, layoutParams);
     }
@@ -6766,6 +6821,17 @@ public class MainActivity extends Activity {
             }
         }
         return -1;
+    }
+
+    private void showPerformanceMonitorPage() {
+        if (activityDestroyed || performanceMonitorController == null) {
+            return;
+        }
+        if (performanceMonitorController.isVisible()) {
+            performanceMonitorController.hide();
+        } else {
+            performanceMonitorController.show();
+        }
     }
 
     private void showInternalSettingsPage() {
@@ -9689,6 +9755,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleOverlayBack() {
+        if (performanceMonitorController != null
+                && performanceMonitorController.isVisible()) {
+            performanceMonitorController.hide();
+            return true;
+        }
         if (isInternalSettingsVisible()) {
             closeInternalSettingsAndRestoreSlot();
             return true;
