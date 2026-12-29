@@ -1,8 +1,9 @@
 package com.sangluo.onestep.hook;
 
 import android.util.Log;
-import android.view.Display;
 import android.view.WindowManager;
+
+import com.sangluo.onestep.constant.CommonConstant;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -18,7 +19,7 @@ import de.robv.android.xposed.XposedBridge;
 /** Installs the system_server-only secure-window policy used by OneStep displays. */
 public final class OneStepSecureWindowHook {
     private static final String TAG = "OneStepSecureHook";
-    private static final String ONE_STEP_PACKAGE = "com.sangluo.onestep";
+    private static final String ONE_STEP_PACKAGE = CommonConstant.APP_PACKAGE_NAME;
     private static final String DISPLAY_NAME_PREFIX = "OneStepSlot-";
     private static final long CLASS_WAIT_TIMEOUT_MS = 120_000L;
     private static final long CLASS_WAIT_INTERVAL_MS = 100L;
@@ -37,6 +38,7 @@ public final class OneStepSecureWindowHook {
             Log.e(TAG, "system_server class loader unavailable");
             return;
         }
+        XposedBridge.log(TAG + ": bootstrap requested");
         Thread installer = new Thread(
                 () -> awaitAndInstall(systemServerClassLoader),
                 "OneStepSecureHookInstaller");
@@ -59,10 +61,12 @@ public final class OneStepSecureWindowHook {
                 android.os.SystemClock.sleep(CLASS_WAIT_INTERVAL_MS);
             } catch (Throwable t) {
                 Log.e(TAG, "secure-window hook installation failed", t);
+                XposedBridge.log(TAG + ": hook installation failed: " + t);
                 return;
             }
         }
         Log.e(TAG, "timed out waiting for WindowManager classes", lastFailure);
+        XposedBridge.log(TAG + ": timed out waiting for WindowManager classes");
     }
 
     private static ResolvedWindowManagerClasses resolveWindowManagerClasses(
@@ -172,6 +176,7 @@ public final class OneStepSecureWindowHook {
 
         installed = true;
         Log.i(TAG, "installed for displays named " + DISPLAY_NAME_PREFIX + "*");
+        XposedBridge.log(TAG + ": installed for displays named " + DISPLAY_NAME_PREFIX + "*");
     }
 
     private static void deoptimizeCallers(ClassLoader classLoader, String className,
@@ -292,10 +297,10 @@ public final class OneStepSecureWindowHook {
     private static boolean isOneStepHostWindow(Object windowState) {
         try {
             Object packageName = invokeNoArgs(windowState, "getOwningPackage");
-            Object displayId = invokeNoArgs(windowState, "getDisplayId");
+            // The host can live on the built-in screen, an external screen or a
+            // mirroring/scrcpy display; only OneStep slot displays are excluded.
             return ONE_STEP_PACKAGE.equals(packageName)
-                    && displayId instanceof Integer
-                    && ((Integer) displayId) == Display.DEFAULT_DISPLAY;
+                    && !isOneStepDisplayWindow(windowState);
         } catch (Throwable t) {
             return false;
         }
