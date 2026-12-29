@@ -1,5 +1,6 @@
 package com.sangluo.onestep.feature.screenshot;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -222,7 +223,7 @@ public final class ScreenshotController implements ScreenshotEditorView.Listener
         background.setStroke(Math.round(dp(1)), 0x33ffffff);
         inputPanel.setBackground(background);
 
-        inputField = new EditText(activity);
+        inputField = new OneStepEditText(activity);
         inputField.setHint("输入文字");
         inputField.setHintTextColor(0x80ffffff);
         inputField.setTextColor(Color.WHITE);

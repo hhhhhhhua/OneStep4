@@ -1,5 +1,6 @@
 package com.sangluo.onestep.ui.settings;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import static android.content.Context.MODE_PRIVATE;
 import static com.sangluo.onestep.data.settings.OneStepSettings.CORNER_TRIGGER_SENSITIVITY_MAX;
 import static com.sangluo.onestep.data.settings.OneStepSettings.CORNER_TRIGGER_SENSITIVITY_MIN;
@@ -365,7 +366,7 @@ public final class SettingsPanelController {
     }
 
     private void showWhiteListDialog() {
-        final EditText editText = new EditText(activity);
+        final EditText editText = new OneStepEditText(activity);
 
         editText.setGravity(Gravity.TOP | Gravity.START);
         editText.setTextSize(14);
@@ -1039,7 +1040,7 @@ public final class SettingsPanelController {
     }
 
     private void showHdmiDensityDialog() {
-        final EditText editText = new EditText(activity);
+        final EditText editText = new OneStepEditText(activity);
         editText.setSingleLine(true);
         editText.setInputType(InputType.TYPE_CLASS_NUMBER);
         editText.setText(String.valueOf(hdmiDensity));

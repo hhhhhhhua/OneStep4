@@ -1,5 +1,6 @@
 package com.sangluo.onestep.ui.tasks;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -238,7 +239,7 @@ public final class TaskManagerDialog {
         close.setOnClickListener(view -> dismiss());
         header.addView(close, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-        search = new EditText(context);
+        search = new OneStepEditText(context);
         search.setSingleLine(true);
         search.setInputType(InputType.TYPE_CLASS_TEXT);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH

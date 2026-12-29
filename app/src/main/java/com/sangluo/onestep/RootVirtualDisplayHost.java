@@ -3095,6 +3095,17 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         final int targetDisplayId = displayId;
         final int requestGeneration = ++focusRequestGeneration;
         syncLaunchRoutingSource();
+        if (isFirstRun) {
+            // Bind external devices to the host display before the asynchronous focus
+            // below rebinds the keyboard to the touched hosted display; otherwise the
+            // first run can overwrite that focus binding.
+            Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(
+                    OneStepApplication.getContext());
+            Integer hdmiDisplayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
+            DeviceUtil.bindDeviceToVirtualDisplay(
+                    SysServiceObjUtil.getInputManager(), 0, hdmiDisplayId);
+            isFirstRun = false;
+        }
         try {
             displayImePolicyExecutor.execute(() -> {
                 boolean currentRequest = requestGeneration == focusRequestGeneration
@@ -3121,18 +3132,6 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
             if (onFinished != null) {
                 mainHandler.post(onFinished);
             }
-        }
-        /*lastDisplayId = curDisplayId;
-        curDisplayId = displayId;
-        if (curDisplayId != lastDisplayId){
-            FridaBridge.startFixedPollingMonitorSyncBridge(this.getDisplayId());
-        }*/
-        if (isFirstRun){
-            Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(OneStepApplication.getContext());
-            Integer hdmiDisplayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
-//            FridaBridge.startFixedPollingMonitorSyncBridge(hdmiDisplayId);
-            DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, hdmiDisplayId);
-            isFirstRun = false;
         }
     }
 

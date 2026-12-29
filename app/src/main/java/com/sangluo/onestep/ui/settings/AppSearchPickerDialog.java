@@ -1,5 +1,6 @@
 package com.sangluo.onestep.ui.settings;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -240,7 +241,7 @@ public final class AppSearchPickerDialog {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        EditText search = new EditText(context);
+        EditText search = new OneStepEditText(context);
         search.setSingleLine(true);
         search.setHint("搜索应用名 / 拼音 / 首字母");
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);

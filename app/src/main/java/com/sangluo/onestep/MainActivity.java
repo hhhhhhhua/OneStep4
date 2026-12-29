@@ -1,5 +1,6 @@
 package com.sangluo.onestep;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import com.sangluo.onestep.xiaobu.ScreenTranslateRefresh;
 import android.annotation.SuppressLint;
 import android.Manifest;
@@ -4099,18 +4100,22 @@ public class MainActivity extends Activity {
             return;
         }
         final int displayId = getActivityDisplayId();
-        if (displayId > Display.DEFAULT_DISPLAY) {
-            final int keyboardTarget = DeviceUtil.getExpectedKeyboardDisplayId();
-            final int expectedMouseTarget = DeviceUtil.getExpectedMouseDisplayId();
-            final boolean forceMouseBinding = expectedMouseTarget >= 0;
-            final int mouseTarget = forceMouseBinding
-                    ? expectedMouseTarget : displayId;
+        final int keyboardTarget = DeviceUtil.getExpectedKeyboardDisplayId();
+        final int expectedMouseTarget = DeviceUtil.getExpectedMouseDisplayId();
+        final boolean forceMouseBinding = expectedMouseTarget >= 0;
+        final int mouseTarget = forceMouseBinding
+                ? expectedMouseTarget
+                : (displayId > Display.DEFAULT_DISPLAY ? displayId : -1);
+        if (keyboardTarget > Display.DEFAULT_DISPLAY
+                || mouseTarget > Display.DEFAULT_DISPLAY) {
             try {
                 deviceBindingExecutor.execute(() ->
                         DeviceUtil.repairDevicesIfOnDefaultDisplay(
                                 keyboardTarget, mouseTarget, forceMouseBinding));
             } catch (RuntimeException ignored) {
             }
+        }
+        if (displayId > Display.DEFAULT_DISPLAY) {
             if (DeviceUtil.isPhysicalExternalDisplayId(displayId)) {
                 scheduleExternalTouchRecovery(displayId);
             }
@@ -9607,7 +9612,7 @@ public class MainActivity extends Activity {
         quickSettingsActive = true;
         routedLaunchIntents.put(settingsApp.instanceKey(), intent);
         hideInternalSettingsPage();
-        if (!showFloatingApp(settingsApp, true, 0.5f, 0.8f)) {
+        if (!showFloatingApp(settingsApp, true, 800, 0.8f)) {
             quickSettingsActive = false;
             quickSettingsApp = null;
             routedLaunchIntents.remove(settingsApp.instanceKey());
@@ -11909,7 +11914,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void showNoteDialog(String currentNote,
                                                    EfficientLayoutController.NoteCallback callback) {
-                            android.widget.EditText input = new android.widget.EditText(
+                            android.widget.EditText input = new OneStepEditText(
                                     MainActivity.this);
                             input.setText(currentNote == null ? "" : currentNote);
                             input.setSingleLine(true);
@@ -11932,13 +11937,13 @@ public class MainActivity extends Activity {
                                                                   int defaultHeight,
                                                                   EfficientLayoutController.ResolutionCallback callback) {
                             final android.widget.EditText widthInput =
-                                    new android.widget.EditText(MainActivity.this);
+                                    new OneStepEditText(MainActivity.this);
                             widthInput.setSingleLine(true);
                             widthInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
                             widthInput.setText(String.valueOf(Math.max(1, defaultWidth)));
                             widthInput.setSelectAllOnFocus(true);
                             final android.widget.EditText heightInput =
-                                    new android.widget.EditText(MainActivity.this);
+                                    new OneStepEditText(MainActivity.this);
                             heightInput.setSingleLine(true);
                             heightInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
                             heightInput.setText(String.valueOf(Math.max(1, defaultHeight)));
@@ -13745,11 +13750,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean showFloatingApp(LauncherApp target, boolean restartApp) {
-        return showFloatingApp(target, restartApp, -1f, -1f);
+        return showFloatingApp(target, restartApp, 0, -1f);
     }
 
     private boolean showFloatingApp(LauncherApp target, boolean restartApp,
-                                    float forcedWidthRatio, float forcedHeightRatio) {
+                                    int forcedWidthPx, float forcedHeightRatio) {
         if (activityDestroyed || target == null
                 || TextUtils.isEmpty(target.packageName)) {
             return false;
@@ -13759,7 +13764,7 @@ public class MainActivity extends Activity {
         VirtualWindowController existing = findFloatingWindow(target);
         if (existing != null) {
             boolean shown = existing.showApp(target, restartApp,
-                    forcedWidthRatio, forcedHeightRatio);
+                    forcedWidthPx, forcedHeightRatio);
             if (shown) {
                 noteFloatingWindowUsed(instanceKey);
             }
@@ -13790,7 +13795,7 @@ public class MainActivity extends Activity {
             controller.clearWindowStateScope();
         }
         boolean shown = controller != null && controller.showApp(target, restartApp,
-                forcedWidthRatio, forcedHeightRatio);
+                forcedWidthPx, forcedHeightRatio);
         if (shown) {
             noteFloatingWindowUsed(instanceKey);
         }

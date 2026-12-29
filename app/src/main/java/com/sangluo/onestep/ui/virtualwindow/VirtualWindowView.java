@@ -1,5 +1,6 @@
 package com.sangluo.onestep.ui.virtualwindow;
 
+import com.sangluo.onestep.ui.widget.OneStepEditText;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -1245,7 +1246,7 @@ public final class VirtualWindowView extends FrameLayout {
     }
 
     private EditText createSizeField(int value) {
-        EditText field = new EditText(getContext());
+        EditText field = new OneStepEditText(getContext());
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setImeOptions(EditorInfo.IME_ACTION_DONE);

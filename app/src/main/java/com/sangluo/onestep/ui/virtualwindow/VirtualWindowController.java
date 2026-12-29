@@ -566,25 +566,25 @@ public final class VirtualWindowController {
      * user so a clone/app-twin entry never opens the primary-user app.
      */
     public boolean showApp(LauncherApp target, boolean restartApp) {
-        return showApp(target, restartApp, -1f, -1f);
+        return showApp(target, restartApp, 0, -1f);
     }
 
     /**
-     * Opens the app in the floating window. When forcedWidthRatio/forcedHeightRatio are
-     * positive the window is centered at those fractions of the host area.
+     * Opens the app in the floating window. When forcedWidthPx is positive the window is
+     * centered with that pixel width and a height of forcedHeightRatio of the host area.
      */
     public boolean showApp(LauncherApp target, boolean restartApp,
-                           float forcedWidthRatio, float forcedHeightRatio) {
+                           int forcedWidthPx, float forcedHeightRatio) {
         if (target == null || TextUtils.isEmpty(target.packageName)) {
             return false;
         }
         String packageName = target.packageName;
-        boolean forceBounds = forcedWidthRatio > 0f && forcedHeightRatio > 0f;
+        boolean forceBounds = forcedWidthPx > 0 && forcedHeightRatio > 0f;
         if (windowView != null) {
             if (TextUtils.equals(target.instanceKey(), instanceKey)) {
                 raise();
                 restoreFromMinimizedIfNeeded();
-                if (forceBounds && applyForcedBoundsState(forcedWidthRatio, forcedHeightRatio)) {
+                if (forceBounds && applyForcedBoundsState(forcedWidthPx, forcedHeightRatio)) {
                     applyBounds();
                     saveState();
                     host.onWindowStateChanged();
@@ -622,7 +622,7 @@ public final class VirtualWindowController {
                 : layoutWindowState != null ? layoutWindowState.copy()
                 : loadState(packageName);
         this.boundsRetryCount = 0;
-        if (forceBounds && applyForcedBoundsState(forcedWidthRatio, forcedHeightRatio)) {
+        if (forceBounds && applyForcedBoundsState(forcedWidthPx, forcedHeightRatio)) {
             view.setAspectLabel(state.aspectLabel());
         }
         if (state.densityDpi > 0) {
@@ -652,11 +652,15 @@ public final class VirtualWindowController {
         return true;
     }
 
-    private boolean applyForcedBoundsState(float widthRatio, float heightRatio) {
+    private boolean applyForcedBoundsState(int widthPx, float heightRatio) {
         if (state == null) {
             return false;
         }
-        float width = Math.min(1f, Math.max(0.05f, widthRatio));
+        int areaW = areaWidth();
+        if (areaW <= 0) {
+            return false;
+        }
+        float width = Math.min(1f, Math.max(0.05f, widthPx / (float) areaW));
         float height = Math.min(1f, Math.max(0.05f, heightRatio));
         state.maximized = false;
         state.minimized = false;

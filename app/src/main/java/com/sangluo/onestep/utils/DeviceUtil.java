@@ -142,6 +142,62 @@ public class DeviceUtil {
         return expectedKeyboardDisplayId;
     }
 
+    /**
+     * Focus moved to a text field rendered by OneStep's own UI (activity, dialog or
+     * overlay). The external keyboard may still be associated with the virtual display
+     * of a hosted app that was touched last, so point it back at the display this field
+     * lives on. Works for display 0 (phone screen) as well as external displays.
+     */
+    public static void bindKeyboardToHostDisplay(android.view.View view) {
+        int displayId = resolveHostDisplayId(view);
+        noteExpectedKeyboardDisplay(displayId);
+        try {
+            bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 1, displayId);
+        } catch (Throwable error) {
+            Log.w(TAG, "绑定键盘到宿主屏幕失败 display=" + displayId + ": "
+                    + error.getMessage());
+        }
+    }
+
+    private static int resolveHostDisplayId(android.view.View view) {
+        if (view != null) {
+            try {
+                Display display = view.getDisplay();
+                if (display != null) {
+                    return display.getDisplayId();
+                }
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                Context context = view.getContext();
+                while (context instanceof android.content.ContextWrapper
+                        && !(context instanceof android.app.Activity)) {
+                    Context base = ((android.content.ContextWrapper) context).getBaseContext();
+                    if (base == null || base == context) {
+                        break;
+                    }
+                    context = base;
+                }
+                if (context instanceof android.app.Activity) {
+                    Display display = ((android.app.Activity) context)
+                            .getWindowManager().getDefaultDisplay();
+                    if (display != null) {
+                        return display.getDisplayId();
+                    }
+                }
+                if (context != null && android.os.Build.VERSION.SDK_INT
+                        >= android.os.Build.VERSION_CODES.R) {
+                    Display display = context.getDisplay();
+                    if (display != null) {
+                        return display.getDisplayId();
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return Display.DEFAULT_DISPLAY;
+    }
+
     public static void noteExpectedMouseDisplay(int displayId) {
         expectedMouseDisplayId = displayId;
     }
