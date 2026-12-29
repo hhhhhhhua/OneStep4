@@ -132,6 +132,7 @@ public class DeviceUtil {
      * display are left alone so explicit settings/toggle bindings are preserved.
      */
     private static volatile int expectedKeyboardDisplayId = -1;
+    private static volatile int expectedMouseDisplayId = -1;
 
     public static void noteExpectedKeyboardDisplay(int displayId) {
         expectedKeyboardDisplayId = displayId;
@@ -141,8 +142,27 @@ public class DeviceUtil {
         return expectedKeyboardDisplayId;
     }
 
+    public static void noteExpectedMouseDisplay(int displayId) {
+        expectedMouseDisplayId = displayId;
+    }
+
+    public static int getExpectedMouseDisplayId() {
+        return expectedMouseDisplayId;
+    }
+
     public static void repairDevicesIfOnDefaultDisplay(int keyboardDisplayId,
                                                        int mouseDisplayId) {
+        repairDevicesIfOnDefaultDisplay(keyboardDisplayId, mouseDisplayId, false);
+    }
+
+    /**
+     * @param forceMouseBinding when true (an explicit toggle binding target is recorded),
+     *                          re-apply the mouse target even if the mouse woke up with a
+     *                          stale association to another non-default display.
+     */
+    public static void repairDevicesIfOnDefaultDisplay(int keyboardDisplayId,
+                                                       int mouseDisplayId,
+                                                       boolean forceMouseBinding) {
         if (keyboardDisplayId <= Display.DEFAULT_DISPLAY
                 && mouseDisplayId <= Display.DEFAULT_DISPLAY) {
             return;
@@ -193,7 +213,12 @@ public class DeviceUtil {
                     || TextUtils.isEmpty(targetUniqueId)) {
                 continue;
             }
-            if (getAssociatedDisplayId(inputDevice) > Display.DEFAULT_DISPLAY) {
+            int associatedDisplayId = getAssociatedDisplayId(inputDevice);
+            if (associatedDisplayId == targetDisplayId) {
+                continue;
+            }
+            if (associatedDisplayId > Display.DEFAULT_DISPLAY
+                    && (keyboard || !forceMouseBinding)) {
                 continue;
             }
             String descriptor = inputDevice.getDescriptor();
@@ -230,6 +255,7 @@ public class DeviceUtil {
      */
     public static void releaseDevicesToDefaultDisplay() {
         expectedKeyboardDisplayId = Display.DEFAULT_DISPLAY;
+        expectedMouseDisplayId = -1;
         try {
             IInputManager inputManager = SysServiceObjUtil.getInputManager();
             bindDeviceToVirtualDisplay(inputManager, 0, Display.DEFAULT_DISPLAY);

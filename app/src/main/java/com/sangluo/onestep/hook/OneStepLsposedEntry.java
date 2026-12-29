@@ -65,6 +65,10 @@ public final class OneStepLsposedEntry implements IXposedHookLoadPackage {
                     });
             return;
         }
+        if (BaiduImeHook.PACKAGE.equals(loadPackageParam.packageName)) {
+            BaiduImeHook.handleLoadPackage(loadPackageParam);
+            return;
+        }
         if (!loadPackageParam.packageName.equals("android")) {
             return;
         }

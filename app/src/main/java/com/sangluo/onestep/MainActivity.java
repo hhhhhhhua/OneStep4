@@ -38,6 +38,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.hardware.display.DisplayManager;
+import android.hardware.input.InputManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -90,6 +91,8 @@ import androidx.core.content.FileProvider;
 
 import com.sangluo.onestep.constant.CommonConstant;
 import com.sangluo.onestep.ui.OneStepToast;
+import com.sangluo.onestep.hook.BaiduImeHook;
+import com.sangluo.onestep.utils.BaiduImeSwitcher;
 import com.sangluo.onestep.ui.format.DurationFormatter;
 import com.sangluo.onestep.data.settings.FloatingBallAppListPolicy;
 import com.sangluo.onestep.data.settings.KeyShortcutAction;
@@ -414,6 +417,22 @@ public class MainActivity extends Activity {
     private ScreenRecordingController screenRecordingController;
     private boolean screenshotEditorOpen;
     private boolean deviceBindingRepairActive;
+    private boolean inputDeviceListenerRegistered;
+    private final InputManager.InputDeviceListener inputDeviceListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {
+                    scheduleImmediateDeviceBindingRepair();
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                }
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {
+                }
+            };
     private final ExecutorService deviceBindingExecutor =
             Executors.newSingleThreadExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "OneStep-device-binding");
@@ -639,6 +658,13 @@ public class MainActivity extends Activity {
         }
         Log.i(TAG, "切换外设绑定: display=" + displayId + ", focusFlag=" + focusFlag);
         DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
+        DeviceUtil.noteExpectedKeyboardDisplay(displayId);
+        if (focusFlag) {
+            // Turning the manual binding off: mice follow the current OneStep screen.
+            DeviceUtil.noteExpectedMouseDisplay(getActivityDisplayId());
+        } else {
+            DeviceUtil.noteExpectedMouseDisplay(displayId);
+        }
         focusFlag = !focusFlag;
     }
 
@@ -785,6 +811,22 @@ public class MainActivity extends Activity {
             handleHostedFloatingOrientationRequest(displayId, requestedOrientation);
         }
     };
+
+    private final BroadcastReceiver imeModeHintReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !BaiduImeHook.ACTION_MODE_HINT.equals(intent.getAction())) {
+                return;
+            }
+            String mode = intent.getStringExtra(BaiduImeHook.EXTRA_MODE);
+            if (mode == null || mode.isEmpty()) {
+                return;
+            }
+            OneStepToast.makeText(MainActivity.this, "输入法：" + mode,
+                    Toast.LENGTH_SHORT).show();
+        }
+    };
+    private boolean imeModeHintReceiverRegistered;
 
     private final BroadcastReceiver launcherIconChangeReceiver = new BroadcastReceiver() {
         @Override
@@ -1437,6 +1479,7 @@ public class MainActivity extends Activity {
         }
         registerLauncherIconChangeReceiver();
         registerHostedOrientationRequestReceiver();
+        registerImeModeHintReceiver();
         sideInputShieldController = new SideWindowInputShieldController(
                 this, MAX_WINDOWS, new SideWindowInputShieldController.Callbacks() {
             @Override
@@ -3181,6 +3224,7 @@ public class MainActivity extends Activity {
         cancelScheduledHostedDisplayFocus();
         unregisterLauncherIconChangeReceiver();
         unregisterHostedOrientationRequestReceiver();
+        unregisterImeModeHintReceiver();
         cancelWindowSurfaceAnimation();
         if (hostedDisplayRotationController != null) {
             hostedDisplayRotationController.close();
@@ -3235,6 +3279,7 @@ public class MainActivity extends Activity {
             releaseEmbeddedResources();
             if (!supersededOnDefaultDisplay) {
                 DeviceUtil.releaseDevicesToDefaultDisplay();
+                BaiduImeSwitcher.restoreOnExit(this);
             }
         }
         unregisterSystemBackCallback();
@@ -3978,13 +4023,70 @@ public class MainActivity extends Activity {
             return;
         }
         deviceBindingRepairActive = true;
+        publishBaiduImeEnhanceState(true);
+        BaiduImeSwitcher.activateOnStart(this);
+        registerInputDeviceListener();
         mainHandler.removeCallbacks(deviceBindingRepairRunnable);
         mainHandler.postDelayed(deviceBindingRepairRunnable, DEVICE_BINDING_REPAIR_INTERVAL_MS);
     }
 
     private void stopDeviceBindingRepair() {
         deviceBindingRepairActive = false;
+        publishBaiduImeEnhanceState(false);
         mainHandler.removeCallbacks(deviceBindingRepairRunnable);
+        unregisterInputDeviceListener();
+    }
+
+    private void publishBaiduImeEnhanceState(boolean active) {
+        final String command = "settings put global "
+                + BaiduImeHook.ACTIVE_GLOBAL_KEY + " " + (active ? 1 : 0);
+        Thread thread = new Thread(() -> {
+            try {
+                persistentRootShell.run(command, 5);
+            } catch (Throwable error) {
+                Log.w(TAG, "publish Baidu IME enhance state failed", error);
+            }
+        }, "onestep-baidu-ime-state");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void registerInputDeviceListener() {
+        if (inputDeviceListenerRegistered) {
+            return;
+        }
+        try {
+            InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+            if (inputManager == null) {
+                return;
+            }
+            inputManager.registerInputDeviceListener(inputDeviceListener, mainHandler);
+            inputDeviceListenerRegistered = true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "注册输入设备监听失败: " + error.getMessage());
+        }
+    }
+
+    private void unregisterInputDeviceListener() {
+        if (!inputDeviceListenerRegistered) {
+            return;
+        }
+        inputDeviceListenerRegistered = false;
+        try {
+            InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+            if (inputManager != null) {
+                inputManager.unregisterInputDeviceListener(inputDeviceListener);
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void scheduleImmediateDeviceBindingRepair() {
+        if (!deviceBindingRepairActive || activityDestroyed) {
+            return;
+        }
+        mainHandler.removeCallbacks(deviceBindingRepairRunnable);
+        mainHandler.postDelayed(deviceBindingRepairRunnable, 0L);
     }
 
     private void runDeviceBindingRepair() {
@@ -3994,10 +4096,14 @@ public class MainActivity extends Activity {
         final int displayId = getActivityDisplayId();
         if (displayId > Display.DEFAULT_DISPLAY) {
             final int keyboardTarget = DeviceUtil.getExpectedKeyboardDisplayId();
+            final int expectedMouseTarget = DeviceUtil.getExpectedMouseDisplayId();
+            final boolean forceMouseBinding = expectedMouseTarget >= 0;
+            final int mouseTarget = forceMouseBinding
+                    ? expectedMouseTarget : displayId;
             try {
                 deviceBindingExecutor.execute(() ->
                         DeviceUtil.repairDevicesIfOnDefaultDisplay(
-                                keyboardTarget, displayId));
+                                keyboardTarget, mouseTarget, forceMouseBinding));
             } catch (RuntimeException ignored) {
             }
             if (DeviceUtil.isPhysicalExternalDisplayId(displayId)) {
@@ -6510,8 +6616,10 @@ public class MainActivity extends Activity {
         Integer hdmiDisplayIdBridge = ExtDisplayUtil.getHdmiDisplayId(getApplicationContext());
         Integer displayId = hdmiDisplayIdBridge != null ? hdmiDisplayIdBridge : 0;
         DeviceUtil.bindDeviceToVirtualDisplay(SysServiceObjUtil.getInputManager(), 0, displayId);
-        DeviceUtil.noteExpectedKeyboardDisplay(displayId == null
-                ? Display.DEFAULT_DISPLAY : displayId);
+        int expectedDisplayId = displayId == null
+                ? Display.DEFAULT_DISPLAY : displayId;
+        DeviceUtil.noteExpectedKeyboardDisplay(expectedDisplayId);
+        DeviceUtil.noteExpectedMouseDisplay(expectedDisplayId);
         if (displayId != null && displayId > Display.DEFAULT_DISPLAY) {
             DeviceUtil.ensureLocalImePolicy(displayId);
         }
@@ -10143,6 +10251,32 @@ public class MainActivity extends Activity {
             Log.w(TAG, "Unable to unregister hosted orientation receiver", e);
         }
         hostedOrientationReceiverRegistered = false;
+    }
+
+    private void registerImeModeHintReceiver() {
+        if (imeModeHintReceiverRegistered) {
+            return;
+        }
+        IntentFilter filter = new IntentFilter(BaiduImeHook.ACTION_MODE_HINT);
+        try {
+            ContextCompat.registerReceiver(this, imeModeHintReceiver, filter,
+                    ContextCompat.RECEIVER_EXPORTED);
+            imeModeHintReceiverRegistered = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to register IME mode hint receiver", e);
+        }
+    }
+
+    private void unregisterImeModeHintReceiver() {
+        if (!imeModeHintReceiverRegistered) {
+            return;
+        }
+        try {
+            unregisterReceiver(imeModeHintReceiver);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to unregister IME mode hint receiver", e);
+        }
+        imeModeHintReceiverRegistered = false;
     }
 
     /** Resolves the floating window that hosts the given virtual display. */

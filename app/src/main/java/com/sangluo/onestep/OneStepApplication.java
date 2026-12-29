@@ -11,6 +11,7 @@ import android.util.Log;
 import com.sangluo.onestep.data.apps.LauncherAppRepository;
 import com.sangluo.onestep.feature.audio.AudioOutputController;
 import com.sangluo.onestep.system.root.PersistentRootShell;
+import com.sangluo.onestep.utils.BaiduImeSwitcher;
 import com.sangluo.onestep.utils.DeviceUtil;
 import com.sangluo.onestep.utils.ShizukuServiceUtil;
 
@@ -89,6 +90,7 @@ public final class OneStepApplication extends Application {
                     // 运行的其它应用）一起带走。
                     if (isMainThread(thread)) {
                         DeviceUtil.releaseDevicesToDefaultDisplay();
+                        BaiduImeSwitcher.restoreOnExit(sInstance);
                         System.exit(0);
                     }
                 }

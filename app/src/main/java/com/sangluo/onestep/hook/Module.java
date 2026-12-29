@@ -65,6 +65,10 @@ public class Module implements IXposedHookLoadPackage, IXposedHookZygoteInit {
                     });
             return;
         }
+        if (BaiduImeHook.PACKAGE.equals(lpparam.packageName)) {
+            BaiduImeHook.handleLoadPackage(lpparam);
+            return;
+        }
         if (!lpparam.packageName.equals("android")) {
             return;
         }

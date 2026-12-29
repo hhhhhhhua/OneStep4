@@ -19,6 +19,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 
+import com.sangluo.onestep.utils.BaiduImeSwitcher;
 import com.sangluo.onestep.utils.DeviceUtil;
 
 /**
@@ -138,6 +139,7 @@ public final class KeepAliveService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         DeviceUtil.releaseDevicesToDefaultDisplay();
+        BaiduImeSwitcher.restoreOnExit(this);
         super.onTaskRemoved(rootIntent);
     }
 
