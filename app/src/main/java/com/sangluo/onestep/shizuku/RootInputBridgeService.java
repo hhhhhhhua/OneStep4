@@ -7,7 +7,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.hardware.input.IInputManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
@@ -43,6 +46,8 @@ import com.sangluo.onestep.utils.SysServiceObjUtil;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -121,6 +126,14 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
     private long bjAliveTag = 0L;
     private long currentAliveTag = 1L;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final Object audioCaptureLock = new Object();
+    private volatile boolean audioCaptureRequested;
+    private Thread audioCaptureThread;
+    private volatile AudioRecord activeAudioRecord;
+    private volatile long audioCaptureBytes;
+    private Object audioCapturePolicy;
+    private Object audioCaptureMix;
+    private AudioManager audioCapturePolicyManager;
     private static String currentEventDevId = null;
     private static String phoneTouchDevId = null;
     private static HashSet<String> pointerEventDevIds = new HashSet<>();
@@ -378,6 +391,249 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
         }
     }
 
+    /**
+     * Captures system playback audio without rerouting or muting the speaker. A dynamic
+     * AudioPolicy mix with LOOP_BACK_RENDER duplicates matching media to the loopback
+     * sink while the normal output continues playing.
+     */
+    private String startAudioCapture(String[] parts) {
+        final String path = parts[1];
+        final int sampleRate;
+        final int channels;
+        try {
+            sampleRate = Integer.parseInt(parts[2]);
+            channels = Integer.parseInt(parts[3]);
+        } catch (NumberFormatException error) {
+            return "audioCapture failed: invalid arguments";
+        }
+        if (sampleRate <= 0 || channels <= 0) {
+            return "audioCapture failed: invalid arguments";
+        }
+        synchronized (audioCaptureLock) {
+            stopAudioCaptureLocked();
+            FileOutputStream output = null;
+            AudioRecord recorder = null;
+            long callingIdentity = Binder.clearCallingIdentity();
+            try {
+                recorder = createLoopbackAudioRecord(sampleRate, channels);
+                if (recorder == null || recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    throw new IllegalStateException("AudioRecord init failed");
+                }
+                File file = new File(path);
+                File parent = file.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                }
+                output = new FileOutputStream(file, false);
+                activeAudioRecord = recorder;
+                audioCaptureRequested = true;
+                audioCaptureBytes = 0L;
+                recorder.startRecording();
+                Binder.restoreCallingIdentity(callingIdentity);
+                callingIdentity = -1L;
+                final AudioRecord captureRecorder = recorder;
+                final FileOutputStream captureOutput = output;
+                audioCaptureThread = new Thread(
+                        () -> runAudioCapture(captureRecorder, captureOutput),
+                        "OneStepScreenRecordAudio");
+                audioCaptureThread.start();
+                return "audioCapture started";
+            } catch (Throwable error) {
+                audioCaptureRequested = false;
+                if (recorder != null) {
+                    try {
+                        recorder.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (output != null) {
+                    try {
+                        output.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                activeAudioRecord = null;
+                cleanupLoopbackPolicyLocked();
+                Log.w(TAG, "screen record audio capture start failed", error);
+                return "audioCapture failed: " + error.getClass().getSimpleName()
+                        + ": " + error.getMessage();
+            } finally {
+                if (callingIdentity >= 0L) {
+                    Binder.restoreCallingIdentity(callingIdentity);
+                }
+            }
+        }
+    }
+
+    private String stopAudioCapture() {
+        synchronized (audioCaptureLock) {
+            stopAudioCaptureLocked();
+            return "audioCapture stopped bytes=" + audioCaptureBytes;
+        }
+    }
+
+    private void stopAudioCaptureLocked() {
+        audioCaptureRequested = false;
+        AudioRecord recorder = activeAudioRecord;
+        if (recorder != null) {
+            try {
+                recorder.stop();
+            } catch (Throwable ignored) {
+            }
+        }
+        Thread thread = audioCaptureThread;
+        audioCaptureThread = null;
+        if (thread != null && thread != Thread.currentThread()) {
+            try {
+                thread.join(1500L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (recorder != null) {
+            try {
+                recorder.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        activeAudioRecord = null;
+        cleanupLoopbackPolicyLocked();
+    }
+
+    private void runAudioCapture(AudioRecord recorder, FileOutputStream output) {
+        try {
+            byte[] buffer = new byte[Math.max(1024,
+                    AUDIO_SAMPLE_RATE_FALLBACK * 2 * 2 / 50)];
+            while (audioCaptureRequested) {
+                int read = recorder.read(buffer, 0, buffer.length);
+                if (read > 0) {
+                    output.write(buffer, 0, read);
+                    audioCaptureBytes += read;
+                } else if (read < 0) {
+                    break;
+                }
+            }
+            output.flush();
+        } catch (Throwable error) {
+            Log.w(TAG, "screen record audio capture read failed", error);
+        } finally {
+            try {
+                output.flush();
+            } catch (Throwable ignored) {
+            }
+            try {
+                output.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static final int AUDIO_SAMPLE_RATE_FALLBACK = 48000;
+
+    private AudioRecord createLoopbackAudioRecord(int sampleRate, int channels)
+            throws Exception {
+        Context context = systemContext != null ? systemContext : createSystemContext();
+        AudioManager manager = (AudioManager) context.getSystemService(
+                Context.AUDIO_SERVICE);
+        if (manager == null) {
+            throw new IllegalStateException("AudioManager unavailable");
+        }
+        Class<?> mixingRuleCls = Class.forName("android.media.audiopolicy.AudioMixingRule");
+        Class<?> ruleBuilderCls = Class.forName(
+                "android.media.audiopolicy.AudioMixingRule$Builder");
+        Object ruleBuilder = ruleBuilderCls.getDeclaredConstructor().newInstance();
+        int ruleMatchUsage = mixingRuleCls.getField("RULE_MATCH_ATTRIBUTE_USAGE")
+                .getInt(null);
+        java.lang.reflect.Method addRule = ruleBuilderCls.getMethod("addRule",
+                AudioAttributes.class, int.class);
+        addRule.setAccessible(true);
+        int[] usages = {
+                AudioAttributes.USAGE_MEDIA,
+                AudioAttributes.USAGE_GAME,
+                AudioAttributes.USAGE_UNKNOWN
+        };
+        for (int usage : usages) {
+            addRule.invoke(ruleBuilder,
+                    new AudioAttributes.Builder().setUsage(usage).build(),
+                    ruleMatchUsage);
+        }
+        Object rule = ruleBuilderCls.getMethod("build").invoke(ruleBuilder);
+
+        Class<?> mixCls = Class.forName("android.media.audiopolicy.AudioMix");
+        Class<?> mixBuilderCls = Class.forName("android.media.audiopolicy.AudioMix$Builder");
+        Object mixBuilder = mixBuilderCls.getConstructor(mixingRuleCls)
+                .newInstance(rule);
+        AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(channels >= 2
+                        ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO)
+                .build();
+        java.lang.reflect.Method setFormat = mixBuilderCls.getMethod(
+                "setFormat", AudioFormat.class);
+        setFormat.setAccessible(true);
+        setFormat.invoke(mixBuilder, format);
+        int routeFlags = mixCls.getField("ROUTE_FLAG_LOOP_BACK_RENDER").getInt(null);
+        java.lang.reflect.Method setRouteFlags = mixBuilderCls.getMethod(
+                "setRouteFlags", int.class);
+        setRouteFlags.setAccessible(true);
+        setRouteFlags.invoke(mixBuilder, routeFlags);
+        Object mix = mixBuilderCls.getMethod("build").invoke(mixBuilder);
+
+        Class<?> policyCls = Class.forName("android.media.audiopolicy.AudioPolicy");
+        Class<?> policyBuilderCls = Class.forName(
+                "android.media.audiopolicy.AudioPolicy$Builder");
+        Object policyBuilder = policyBuilderCls.getConstructor(Context.class)
+                .newInstance(context);
+        java.lang.reflect.Method addMix = policyBuilderCls.getMethod(
+                "addMix", mixCls);
+        addMix.setAccessible(true);
+        addMix.invoke(policyBuilder, mix);
+        Object policy = policyBuilderCls.getMethod("build").invoke(policyBuilder);
+
+        java.lang.reflect.Method register = AudioManager.class.getMethod(
+                "registerAudioPolicy", policyCls);
+        register.setAccessible(true);
+        Object registerResult = register.invoke(manager, policy);
+        if (registerResult instanceof Integer && ((Integer) registerResult) != 0) {
+            throw new IllegalStateException("registerAudioPolicy failed: "
+                    + registerResult);
+        }
+        java.lang.reflect.Method createSink = policyCls.getMethod(
+                "createAudioRecordSink", mixCls);
+        createSink.setAccessible(true);
+        AudioRecord recorder = (AudioRecord) createSink.invoke(policy, mix);
+        if (recorder == null) {
+            throw new IllegalStateException("createAudioRecordSink returned null");
+        }
+        audioCapturePolicy = policy;
+        audioCaptureMix = mix;
+        audioCapturePolicyManager = manager;
+        return recorder;
+    }
+
+    private void cleanupLoopbackPolicyLocked() {
+        Object policy = audioCapturePolicy;
+        audioCapturePolicy = null;
+        audioCaptureMix = null;
+        AudioManager manager = audioCapturePolicyManager;
+        audioCapturePolicyManager = null;
+        if (policy == null || manager == null) {
+            return;
+        }
+        try {
+            Class<?> policyCls = Class.forName("android.media.audiopolicy.AudioPolicy");
+            java.lang.reflect.Method unregister = AudioManager.class.getMethod(
+                    "unregisterAudioPolicy", policyCls);
+            unregister.setAccessible(true);
+            unregister.invoke(manager, policy);
+        } catch (Throwable error) {
+            Log.w(TAG, "unregister loopback audio policy failed: "
+                    + error.getClass().getSimpleName());
+        }
+    }
+
     @Override
     public String handleCommand(String bridgeToken, String line){
         String[] parts = line.trim().split("\\s+");
@@ -398,6 +654,10 @@ public class RootInputBridgeService  extends IRootInputBridgeService.Stub implem
                 return focusHostedDisplay(parts);
             } else if ("audioParam".equals(parts[0]) && parts.length >= 2) {
                 return setAudioParameter(line.substring(parts[0].length()).trim());
+            } else if ("startAudioCapture".equals(parts[0]) && parts.length == 4) {
+                return startAudioCapture(parts);
+            } else if ("stopAudioCapture".equals(parts[0])) {
+                return stopAudioCapture();
             } else if ("removeTask".equals(parts[0]) && parts.length == 2) {
                 return removeTask(parts);
             } else if ("removeTasksForPackage".equals(parts[0]) && parts.length == 3) {

@@ -3,8 +3,10 @@ package com.sangluo.onestep.feature.screenrecord;
 import android.content.Context;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
+import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.os.Handler;
@@ -16,11 +18,14 @@ import android.util.Range;
 import android.view.Display;
 import android.view.Surface;
 
+import com.sangluo.onestep.IRootInputBridgeService;
 import com.sangluo.onestep.system.display.RootVirtualDisplayBridgeClient;
 import com.sangluo.onestep.system.root.PersistentRootShell;
 import com.sangluo.onestep.system.root.ShellCommandResult;
+import com.sangluo.onestep.utils.ShizukuServiceUtil;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.nio.ByteBuffer;
 import java.lang.reflect.InvocationTargetException;
 import java.text.SimpleDateFormat;
@@ -46,6 +51,13 @@ public final class ScreenRecordingController {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR;
     private static final String MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC;
+    private static final String AUDIO_MIME_TYPE = MediaFormat.MIMETYPE_AUDIO_AAC;
+    private static final String AUDIO_BRIDGE_TOKEN = "onestep-screen-record-audio";
+    private static final int AUDIO_SAMPLE_RATE = 48000;
+    private static final int AUDIO_CHANNELS = 2;
+    private static final int AUDIO_BYTES_PER_SECOND =
+            AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2;
+    private static final int AUDIO_BIT_RATE = 128000;
     private static final long ENCODER_STOP_TIMEOUT_MS = 4000L;
     private static final long ENCODER_IDLE_STOP_TIMEOUT_MS = 2000L;
 
@@ -78,6 +90,8 @@ public final class ScreenRecordingController {
     private Thread encoderThread;
     private String pendingFileName = "";
     private String pendingTempPath = "";
+    private String pendingAudioPcmPath = "";
+    private volatile boolean audioCaptureStarted;
 
     public ScreenRecordingController(Context context, PersistentRootShell rootShell,
                                      Listener listener) {
@@ -147,6 +161,8 @@ public final class ScreenRecordingController {
         File tempFile = null;
         int createdMirrorDisplayId = -1;
         String fileName = "";
+        String audioPcmPath = "";
+        boolean audioStarted = false;
         try {
             DisplayManager displayManager = (DisplayManager) appContext.getSystemService(
                     Context.DISPLAY_SERVICE);
@@ -223,6 +239,15 @@ public final class ScreenRecordingController {
             createdMuxer = new MediaMuxer(tempFile.getAbsolutePath(),
                     MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
+            File audioPcmFile = new File(appContext.getCacheDir(),
+                    "screenrecord-audio-" + SystemClock.elapsedRealtime() + ".pcm");
+            audioPcmPath = audioPcmFile.getAbsolutePath();
+            audioStarted = startRootAudioCapture(audioPcmPath);
+            if (!audioStarted) {
+                Log.w(TAG, "Screen recording audio capture unavailable; recording video only");
+                audioPcmPath = "";
+            }
+
             createdMirrorDisplayId = bridgeClient.createMirrorDisplay(
                     BRIDGE_TOKEN, "OneStepRecord/" + fileName,
                     width, height, densityDpi, surface, displayId, MIRROR_DISPLAY_FLAGS);
@@ -235,6 +260,8 @@ public final class ScreenRecordingController {
             this.muxer = createdMuxer;
             this.pendingFileName = fileName;
             this.pendingTempPath = tempFile.getAbsolutePath();
+            this.pendingAudioPcmPath = audioPcmPath;
+            this.audioCaptureStarted = audioStarted;
             this.mirrorDisplayId = createdMirrorDisplayId;
             this.muxerStarted = false;
             this.muxerTrackIndex = -1;
@@ -249,9 +276,12 @@ public final class ScreenRecordingController {
             createdMuxer = null;
             tempFile = null;
             createdMirrorDisplayId = -1;
+            audioStarted = false;
+            audioPcmPath = "";
             Log.i(TAG, "Screen recording started display=" + displayId
                     + " size=" + width + "x" + height + " fps=" + frameRate
-                    + " bitrate=" + bitrate + " file=" + fileName);
+                    + " bitrate=" + bitrate + " file=" + fileName
+                    + " audio=" + audioCaptureStarted);
             mainHandler.post(() -> {
                 if (recording) {
                     listener.onRecordingStateChanged(true);
@@ -261,6 +291,15 @@ public final class ScreenRecordingController {
             Throwable cause = unwrap(error);
             Log.e(TAG, "Screen recording start failed for display " + displayId, cause);
             starting = false;
+            if (audioStarted) {
+                stopRootAudioCapture();
+            }
+            if (audioPcmPath != null && !audioPcmPath.isEmpty()) {
+                //noinspection ResultOfMethodCallIgnored
+                new File(audioPcmPath).delete();
+            }
+            audioCaptureStarted = false;
+            pendingAudioPcmPath = "";
             int failedMirrorId = createdMirrorDisplayId > 0
                     ? createdMirrorDisplayId : mirrorDisplayId;
             mirrorDisplayId = -1;
@@ -374,6 +413,12 @@ public final class ScreenRecordingController {
 
     private void finishRecording() {
         stopRequested.set(true);
+        String audioPcmPath = pendingAudioPcmPath;
+        pendingAudioPcmPath = "";
+        if (audioCaptureStarted) {
+            stopRootAudioCapture();
+            audioCaptureStarted = false;
+        }
         int mirrorId = mirrorDisplayId;
         mirrorDisplayId = -1;
         if (mirrorId > 0) {
@@ -449,13 +494,39 @@ public final class ScreenRecordingController {
 
         String fileName = pendingFileName;
         File tempFile = new File(pendingTempPath);
+        File finalTemp = tempFile;
+        File pcmFile = audioPcmPath == null || audioPcmPath.isEmpty()
+                ? null : new File(audioPcmPath);
+        if (startedMuxer && tempFile.isFile() && tempFile.length() > 0L
+                && pcmFile != null && pcmFile.isFile() && pcmFile.length() > 0L) {
+            File combinedFile = new File(tempFile.getParentFile(),
+                    tempFile.getName() + ".mux.mp4");
+            boolean muxed = muxAudioIntoVideo(tempFile, pcmFile, combinedFile);
+            if (muxed && combinedFile.isFile() && combinedFile.length() > 0L) {
+                finalTemp = combinedFile;
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                combinedFile.delete();
+                Log.w(TAG, "Screen recording audio mux failed; keeping video only");
+            }
+        }
+        if (pcmFile != null) {
+            //noinspection ResultOfMethodCallIgnored
+            pcmFile.delete();
+        }
         String savedPath = null;
-        if (startedMuxer && tempFile.isFile() && tempFile.length() > 0L) {
-            savedPath = moveToPictures(tempFile, fileName);
+        if (startedMuxer && finalTemp.isFile() && finalTemp.length() > 0L) {
+            savedPath = moveToPictures(finalTemp, fileName);
         }
         if (savedPath == null) {
             //noinspection ResultOfMethodCallIgnored
-            tempFile.delete();
+            finalTemp.delete();
+            if (finalTemp != tempFile) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
         }
         boolean success = savedPath != null;
         String message = success
@@ -464,6 +535,288 @@ public final class ScreenRecordingController {
         Log.i(TAG, "Screen recording finished success=" + success + " path=" + savedPath);
         final String resultPath = savedPath;
         mainHandler.post(() -> listener.onRecordingResult(success, message, resultPath));
+    }
+
+    private boolean startRootAudioCapture(String pcmPath) {
+        try {
+            IRootInputBridgeService service =
+                    ShizukuServiceUtil.getRootInputBridgeService();
+            if (service == null) {
+                Log.w(TAG, "Root input bridge unavailable for audio capture");
+                return false;
+            }
+            String response = service.handleCommand(AUDIO_BRIDGE_TOKEN,
+                    "startAudioCapture " + pcmPath + " "
+                            + AUDIO_SAMPLE_RATE + " " + AUDIO_CHANNELS);
+            Log.i(TAG, "Start root audio capture response=" + response);
+            return response != null && response.startsWith("audioCapture started");
+        } catch (Throwable error) {
+            Log.w(TAG, "Start root audio capture failed: "
+                    + error.getClass().getSimpleName() + " " + error.getMessage());
+            return false;
+        }
+    }
+
+    private void stopRootAudioCapture() {
+        try {
+            IRootInputBridgeService service =
+                    ShizukuServiceUtil.getRootInputBridgeService();
+            if (service == null) {
+                return;
+            }
+            String response = service.handleCommand(AUDIO_BRIDGE_TOKEN, "stopAudioCapture");
+            Log.i(TAG, "Stop root audio capture response=" + response);
+        } catch (Throwable error) {
+            Log.w(TAG, "Stop root audio capture failed: "
+                    + error.getClass().getSimpleName());
+        }
+    }
+
+    private boolean muxAudioIntoVideo(File videoFile, File pcmFile, File combinedFile) {
+        File aacTemp = new File(pcmFile.getParentFile(),
+                pcmFile.getName() + ".aac.mp4");
+        try {
+            if (!encodePcmToAac(pcmFile, aacTemp)) {
+                return false;
+            }
+            return remuxVideoAndAudio(videoFile, aacTemp, combinedFile);
+        } catch (Throwable error) {
+            Log.w(TAG, "Audio mux failed: " + error.getClass().getSimpleName());
+            return false;
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            aacTemp.delete();
+        }
+    }
+
+    private boolean encodePcmToAac(File pcmFile, File aacFile) {
+        long totalAudioBytes = pcmFile.length();
+        int frameBytes = AUDIO_CHANNELS * 2;
+        totalAudioBytes -= totalAudioBytes % frameBytes;
+        if (totalAudioBytes <= 0L) {
+            return false;
+        }
+        MediaCodec codec = null;
+        MediaMuxer audioMuxer = null;
+        FileInputStream input = null;
+        try {
+            codec = MediaCodec.createEncoderByType(AUDIO_MIME_TYPE);
+            MediaFormat format = MediaFormat.createAudioFormat(AUDIO_MIME_TYPE,
+                    AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
+            format.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                    MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BIT_RATE);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768);
+            format.setInteger(MediaFormat.KEY_CHANNEL_MASK, AudioFormat.CHANNEL_IN_STEREO);
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            codec.start();
+            audioMuxer = new MediaMuxer(aacFile.getAbsolutePath(),
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            input = new FileInputStream(pcmFile);
+            byte[] pcm = new byte[8192];
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long bytesRead = 0L;
+            boolean inputDone = false;
+            boolean outputDone = false;
+            boolean muxerStarted = false;
+            int audioTrack = -1;
+            long deadlineMs = SystemClock.elapsedRealtime()
+                    + Math.max(30_000L, totalAudioBytes * 1000L / AUDIO_BYTES_PER_SECOND);
+            while (!outputDone && SystemClock.elapsedRealtime() < deadlineMs) {
+                if (!inputDone) {
+                    int inIndex = codec.dequeueInputBuffer(10_000L);
+                    if (inIndex >= 0) {
+                        ByteBuffer inBuf = codec.getInputBuffer(inIndex);
+                        if (inBuf != null) {
+                            inBuf.clear();
+                            long remaining = totalAudioBytes - bytesRead;
+                            int want = (int) Math.min(Math.min(pcm.length, remaining),
+                                    inBuf.capacity());
+                            want -= want % frameBytes;
+                            if (want > 0) {
+                                int read = input.read(pcm, 0, want);
+                                if (read > 0) {
+                                    inBuf.put(pcm, 0, read);
+                                    long ptsUs = bytesRead * 1_000_000L
+                                            / AUDIO_BYTES_PER_SECOND;
+                                    codec.queueInputBuffer(inIndex, 0, read, ptsUs, 0);
+                                    bytesRead += read;
+                                } else {
+                                    codec.queueInputBuffer(inIndex, 0, 0,
+                                            bytesRead * 1_000_000L
+                                                    / AUDIO_BYTES_PER_SECOND,
+                                            MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                    inputDone = true;
+                                }
+                            } else {
+                                codec.queueInputBuffer(inIndex, 0, 0,
+                                        bytesRead * 1_000_000L
+                                                / AUDIO_BYTES_PER_SECOND,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            }
+                        }
+                    }
+                }
+                int outIndex = codec.dequeueOutputBuffer(info, 10_000L);
+                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (!muxerStarted) {
+                        audioTrack = audioMuxer.addTrack(codec.getOutputFormat());
+                        audioMuxer.start();
+                        muxerStarted = true;
+                    }
+                } else if (outIndex >= 0) {
+                    ByteBuffer outBuf = codec.getOutputBuffer(outIndex);
+                    boolean config =
+                            (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                    if (outBuf != null && info.size > 0 && !config && muxerStarted) {
+                        outBuf.position(info.offset);
+                        outBuf.limit(info.offset + info.size);
+                        audioMuxer.writeSampleData(audioTrack, outBuf, info);
+                    }
+                    codec.releaseOutputBuffer(outIndex, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputDone = true;
+                    }
+                }
+            }
+            if (!muxerStarted) {
+                return false;
+            }
+            audioMuxer.stop();
+            return aacFile.isFile() && aacFile.length() > 0L;
+        } catch (Throwable error) {
+            Log.w(TAG, "Encode PCM to AAC failed: " + error.getClass().getSimpleName());
+            return false;
+        } finally {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (audioMuxer != null) {
+                try {
+                    audioMuxer.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (codec != null) {
+                try {
+                    codec.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    codec.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private boolean remuxVideoAndAudio(File videoFile, File audioFile, File outFile) {
+        MediaExtractor videoExtractor = null;
+        MediaExtractor audioExtractor = null;
+        MediaMuxer muxer = null;
+        try {
+            videoExtractor = new MediaExtractor();
+            videoExtractor.setDataSource(videoFile.getAbsolutePath());
+            int videoTrack = findTrack(videoExtractor, "video/");
+            if (videoTrack < 0) {
+                return false;
+            }
+            videoExtractor.selectTrack(videoTrack);
+            MediaFormat videoFormat = videoExtractor.getTrackFormat(videoTrack);
+
+            audioExtractor = new MediaExtractor();
+            audioExtractor.setDataSource(audioFile.getAbsolutePath());
+            int audioTrack = findTrack(audioExtractor, "audio/");
+            if (audioTrack < 0) {
+                return false;
+            }
+            audioExtractor.selectTrack(audioTrack);
+            MediaFormat audioFormat = audioExtractor.getTrackFormat(audioTrack);
+
+            muxer = new MediaMuxer(outFile.getAbsolutePath(),
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int outVideoTrack = muxer.addTrack(videoFormat);
+            int outAudioTrack = muxer.addTrack(audioFormat);
+            muxer.start();
+
+            ByteBuffer videoBuffer = ByteBuffer.allocateDirect(16 * 1024 * 1024);
+            ByteBuffer audioBuffer = ByteBuffer.allocateDirect(1024 * 1024);
+            MediaCodec.BufferInfo videoInfo = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
+            boolean videoReady = readExtractorSample(videoExtractor, videoTrack,
+                    videoBuffer, videoInfo);
+            boolean audioReady = readExtractorSample(audioExtractor, audioTrack,
+                    audioBuffer, audioInfo);
+            while (videoReady || audioReady) {
+                boolean takeVideo = videoReady
+                        && (!audioReady
+                        || videoInfo.presentationTimeUs <= audioInfo.presentationTimeUs);
+                if (takeVideo) {
+                    videoBuffer.position(videoInfo.offset);
+                    videoBuffer.limit(videoInfo.offset + videoInfo.size);
+                    muxer.writeSampleData(outVideoTrack, videoBuffer, videoInfo);
+                    videoExtractor.advance();
+                    videoReady = readExtractorSample(videoExtractor, videoTrack,
+                            videoBuffer, videoInfo);
+                } else {
+                    audioBuffer.position(audioInfo.offset);
+                    audioBuffer.limit(audioInfo.offset + audioInfo.size);
+                    muxer.writeSampleData(outAudioTrack, audioBuffer, audioInfo);
+                    audioExtractor.advance();
+                    audioReady = readExtractorSample(audioExtractor, audioTrack,
+                            audioBuffer, audioInfo);
+                }
+            }
+            muxer.stop();
+            return outFile.isFile() && outFile.length() > 0L;
+        } catch (Throwable error) {
+            Log.w(TAG, "Remux video and audio failed: "
+                    + error.getClass().getSimpleName() + " " + error.getMessage());
+            return false;
+        } finally {
+            if (muxer != null) {
+                try {
+                    muxer.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (videoExtractor != null) {
+                videoExtractor.release();
+            }
+            if (audioExtractor != null) {
+                audioExtractor.release();
+            }
+        }
+    }
+
+    private static int findTrack(MediaExtractor extractor, String mimePrefix) {
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith(mimePrefix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean readExtractorSample(MediaExtractor extractor, int track,
+                                               ByteBuffer buffer,
+                                               MediaCodec.BufferInfo info) {
+        int size = extractor.readSampleData(buffer, 0);
+        if (size < 0 || extractor.getSampleTime() < 0L) {
+            return false;
+        }
+        info.offset = 0;
+        info.size = size;
+        info.presentationTimeUs = extractor.getSampleTime();
+        int flags = extractor.getSampleFlags();
+        info.flags = (flags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+        return true;
     }
 
     private String moveToPictures(File tempFile, String fileName) {
