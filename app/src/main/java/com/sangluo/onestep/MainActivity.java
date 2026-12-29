@@ -1104,6 +1104,10 @@ public class MainActivity extends Activity {
                     MainActivity.this.onHostedAppExitedAfterBack(
                             slot, app, afterDesktopTakeover);
                 }
+                @Override public void onHostedTaskAdopted(int slot, LauncherApp app,
+                                                          int taskId, boolean success) {
+                    MainActivity.this.onHostedTaskAdopted(slot, app, taskId, success);
+                }
                 @Override public boolean isLayoutHostSlot(int slot) {
                     return false;
                 }
@@ -1123,6 +1127,24 @@ public class MainActivity extends Activity {
     private final Map<Integer, LayoutSlotSession> layoutSessions = new HashMap<>();
     private long floatingWindowsAllowedUntilUptime;
     private final boolean[] layoutAppSlotUsed = new boolean[LAYOUT_APP_SLOT_COUNT];
+
+    /** Pending app handoff between a slot and a floating window via task adoption. */
+    private static final class PendingTaskAdoption {
+        final String instanceKey;
+        final int targetSlot;
+        final Runnable onSuccess;
+        final Runnable onFailure;
+
+        PendingTaskAdoption(String instanceKey, int targetSlot,
+                            Runnable onSuccess, Runnable onFailure) {
+            this.instanceKey = instanceKey == null ? "" : instanceKey;
+            this.targetSlot = targetSlot;
+            this.onSuccess = onSuccess;
+            this.onFailure = onFailure;
+        }
+    }
+
+    private PendingTaskAdoption pendingTaskAdoption;
 
     /** One 高效布局 opened as a whole region inside a slot. */
     private static final class LayoutSlotSession {
@@ -8590,8 +8612,12 @@ public class MainActivity extends Activity {
             if (routedIntent != null) {
                 routedLaunchIntents.put(app.instanceKey(), routedIntent);
             }
+            boolean queuedAdopt = queueExistingTaskAdoption(app);
             if (showFloatingApp(app, true)) {
                 return;
+            }
+            if (queuedAdopt) {
+                routedLaunchIntents.remove(app.instanceKey());
             }
         }
         // Slots may reuse an app that is already hosted in a slot, but an app open
@@ -8692,6 +8718,10 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        // Reopening an app that still has a live task in the background (for example
+        // after 放入后台 or after OneStep restarted) moves that task into the slot so
+        // its page state survives instead of launching the launcher activity again.
+        queueExistingTaskAdoption(app);
 
         suppressEmbeddedStarts = false;
         int emptySideSlot = findEmptySideSlot();
@@ -11247,7 +11277,19 @@ public class MainActivity extends Activity {
         if (target == null) {
             return -1;
         }
-        return findSlot(target.instanceKey());
+        int exact = findSlot(target.instanceKey());
+        if (exact >= 0 || target.isShortcutEntry() || target.isUnlistedEntry()) {
+            return exact;
+        }
+        for (int i = 0; i < MAX_WINDOWS; i++) {
+            LauncherApp app = windowApps[i];
+            if (app != null && !app.isShortcutEntry() && !app.isUnlistedEntry()
+                    && app.userId() == target.userId()
+                    && TextUtils.equals(app.packageName, target.packageName)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private int findSlot(String instanceKey) {
@@ -12919,7 +12961,16 @@ public class MainActivity extends Activity {
                 continue;
             }
             LauncherApp app = windowApps[slot];
-            if (app != null && app.isSameInstance(target)) {
+            if (app == null) {
+                continue;
+            }
+            if (app.isSameInstance(target)) {
+                return true;
+            }
+            if (!app.isShortcutEntry() && !target.isShortcutEntry()
+                    && !app.isUnlistedEntry() && !target.isUnlistedEntry()
+                    && app.userId() == target.userId()
+                    && TextUtils.equals(app.packageName, target.packageName)) {
                 return true;
             }
         }
@@ -14411,7 +14462,7 @@ public class MainActivity extends Activity {
 
     /**
      * Minimised floating-window action: hand the app over to an empty side slot. The
-     * hosted task is removed but the process is kept, so no force-stop is involved.
+     * existing task is moved to the slot display so the app keeps its current page state.
      */
     private void placeFloatingWindowInSideSlot(LauncherApp targetApp) {
         if (activityDestroyed || targetApp == null) {
@@ -14436,6 +14487,61 @@ public class MainActivity extends Activity {
         }
         final LauncherApp movedApp = app;
         final int targetSlot = slot;
+        EmbeddedAppHost floatingHost = floatingSlot >= 0 && floatingSlot < SLOT_CAPACITY
+                ? embeddedHosts[floatingSlot] : null;
+        if (floatingHost instanceof RootVirtualDisplayHost) {
+            ((RootVirtualDisplayHost) floatingHost).requestHostedTaskId(taskId -> {
+                if (activityDestroyed) {
+                    return;
+                }
+                if (taskId > 0 && canMoveFloatingIntoSideSlot(targetSlot, movedApp)
+                        && embeddedHosts[targetSlot] instanceof RootVirtualDisplayHost) {
+                    moveFloatingIntoSideSlotWithTask(controller, movedApp, targetSlot, taskId);
+                } else {
+                    legacyPlaceFloatingWindowInSideSlot(controller, movedApp, targetSlot);
+                }
+            });
+            return;
+        }
+        legacyPlaceFloatingWindowInSideSlot(controller, movedApp, targetSlot);
+    }
+
+    private boolean canMoveFloatingIntoSideSlot(int slot, LauncherApp app) {
+        return app != null && slot >= 0 && slot < MAX_WINDOWS
+                && windowApps[slot] == null && !embeddedSlotClosing[slot]
+                && !isMainPaneSlot(slot) && !isLayoutSlot(slot);
+    }
+
+    private void moveFloatingIntoSideSlotWithTask(VirtualWindowController controller,
+                                                  LauncherApp movedApp, int targetSlot,
+                                                  int taskId) {
+        if (activityDestroyed || controller == null || movedApp == null) {
+            return;
+        }
+        routedLaunchIntents.put(movedApp.instanceKey(),
+                createAdoptTaskIntent(taskId, false));
+        pendingTaskAdoption = new PendingTaskAdoption(movedApp.instanceKey(), targetSlot,
+                () -> {
+                    if (activityDestroyed) {
+                        return;
+                    }
+                    controller.closeWindow(true);
+                    applyWindowLayout(false);
+                    scheduleHostedDisplayFocus("floating window moved to side slot");
+                },
+                () -> {
+                    if (activityDestroyed) {
+                        return;
+                    }
+                    routedLaunchIntents.remove(movedApp.instanceKey());
+                    clearSlotAfterFailedAdopt(targetSlot, movedApp);
+                });
+        startAppInSlot(targetSlot, movedApp);
+        applyWindowLayout(false);
+    }
+
+    private void legacyPlaceFloatingWindowInSideSlot(VirtualWindowController controller,
+                                                     LauncherApp movedApp, int targetSlot) {
         controller.closeWindowForMove(() -> {
             if (activityDestroyed) {
                 return;
@@ -14443,6 +14549,132 @@ public class MainActivity extends Activity {
             startAppInSlot(targetSlot, movedApp);
             applyWindowLayout(false);
             scheduleHostedDisplayFocus("floating window moved to side slot");
+        });
+    }
+
+    private void clearSlotAfterFailedAdopt(int slot, LauncherApp app) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null
+                || windowApps[slot] != app || embeddedSlotClosing[slot]) {
+            return;
+        }
+        windowApps[slot] = null;
+        embeddedSyncGenerations[slot]++;
+        EmbeddedAppHost host = embeddedHosts[slot];
+        if (host instanceof RootVirtualDisplayHost) {
+            ((RootVirtualDisplayHost) host).invalidateTaskResolution();
+        }
+        if (windowViews[slot] != null) {
+            windowViews[slot].setLiveAppVisible(false);
+        }
+        renderWindows();
+        applyWindowLayout(false);
+    }
+
+    private void restoreSlotAfterTaskMoveFailure(int slot, LauncherApp app) {
+        if (activityDestroyed || app == null || slot < 0 || slot >= MAX_WINDOWS) {
+            return;
+        }
+        routedLaunchIntents.remove(app.instanceKey());
+        if (windowApps[slot] == null && !embeddedSlotClosing[slot]) {
+            startAppInSlot(slot, app);
+            applyWindowLayout(false);
+            scheduleHostedDisplayFocus("restored app after failed transfer");
+        }
+    }
+
+    private void onHostedTaskAdopted(int slot, LauncherApp app, int taskId, boolean success) {
+        PendingTaskAdoption pending = pendingTaskAdoption;
+        if (pending == null || app == null
+                || !TextUtils.equals(pending.instanceKey, app.instanceKey())
+                || pending.targetSlot != slot) {
+            return;
+        }
+        pendingTaskAdoption = null;
+        Runnable action = success ? pending.onSuccess : pending.onFailure;
+        if (action != null) {
+            action.run();
+        }
+    }
+
+    /**
+     * Releases the slot window's UI without removing its task: the task is about to be
+     * adopted by another host (the floating window) so it must stay alive on this
+     * display until the move completes.
+     */
+    private void detachSlotForTaskMove(int slot, LauncherApp app, Runnable completion) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null
+                || windowApps[slot] != app || embeddedSlotClosing[slot]) {
+            if (completion != null && !activityDestroyed) {
+                completion.run();
+            }
+            return;
+        }
+        embeddedSlotClosing[slot] = true;
+        embeddedSyncGenerations[slot]++;
+        EmbeddedAppHost host = embeddedHosts[slot];
+        OneStepWindowView windowView = windowViews[slot];
+        int direction = getSideDismissDirection();
+        windowView.animate().cancel();
+        windowView.setElevation(0f);
+        windowView.setTranslationZ(0f);
+        windowView.setZ(0f);
+        if (activeMainSlot >= 0 && activeMainSlot < MAX_WINDOWS
+                && windowViews[activeMainSlot] != null) {
+            windowViews[activeMainSlot].bringToFront();
+        }
+        ViewPropertyAnimator animator = windowView.animate()
+                .alpha(0.18f)
+                .setDuration(SIDE_DISMISS_SETTLE_MS)
+                .setInterpolator(new AccelerateDecelerateInterpolator());
+        if (verticalWindowLayout) {
+            animator.translationY(windowView.getHeight() + dp(24));
+        } else {
+            animator.translationX(direction * (windowView.getWidth() + dp(24)));
+        }
+        animator.start();
+        long dismissStartedUptime = SystemClock.uptimeMillis();
+        finishDismissedSlotAfterAnimation(slot, app, host, windowView,
+                dismissStartedUptime, true, completion);
+    }
+
+    private void convertSlotToFloatingWithTask(int slot, LauncherApp app, int taskId,
+                                               boolean mainSlot) {
+        if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || app == null
+                || windowApps[slot] != app || embeddedSlotClosing[slot]) {
+            return;
+        }
+        detachSlotForTaskMove(slot, app, () -> {
+            if (activityDestroyed) {
+                return;
+            }
+            routedLaunchIntents.put(app.instanceKey(),
+                    createAdoptTaskIntent(taskId, false));
+            if (!showFloatingApp(app, false)) {
+                routedLaunchIntents.remove(app.instanceKey());
+                restoreSlotAfterTaskMoveFailure(slot, app);
+                return;
+            }
+            int targetFloatingSlot = findFloatingWindowSlot(app);
+            pendingTaskAdoption = new PendingTaskAdoption(app.instanceKey(), targetFloatingSlot,
+                    () -> {
+                        if (activityDestroyed) {
+                            return;
+                        }
+                        if (mainSlot) {
+                            placeDesktopAfterMainWindowized(slot);
+                        }
+                    },
+                    () -> {
+                        if (activityDestroyed) {
+                            return;
+                        }
+                        routedLaunchIntents.remove(app.instanceKey());
+                        VirtualWindowController floating = findFloatingWindow(app);
+                        if (floating != null) {
+                            floating.closeWindow(false);
+                        }
+                        restoreSlotAfterTaskMoveFailure(slot, app);
+                    });
         });
     }
 
@@ -14458,8 +14690,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Opposing swipe on a side window: release the slot and re-open its app in the
-     * Windows-style floating window. The hosted task is removed, the process is kept.
+     * Opposing swipe on a side window: release the slot and move its app into the
+     * Windows-style floating window while keeping the same task alive.
      */
     private void openSideWindowAsFloating(int slot) {
         if (activityDestroyed || slot < 0 || slot >= MAX_WINDOWS || isMainPaneSlot(slot)
@@ -14479,6 +14711,21 @@ public class MainActivity extends Activity {
                 || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
             return;
         }
+        RootVirtualDisplayHost sourceHost =
+                (RootVirtualDisplayHost) embeddedHosts[slot];
+        sourceHost.requestHostedTaskId(taskId -> {
+            if (activityDestroyed || windowApps[slot] != app || embeddedSlotClosing[slot]) {
+                return;
+            }
+            if (taskId > 0) {
+                convertSlotToFloatingWithTask(slot, app, taskId, false);
+            } else {
+                legacyOpenSideWindowAsFloating(slot, app);
+            }
+        });
+    }
+
+    private void legacyOpenSideWindowAsFloating(int slot, LauncherApp app) {
         dismissAppWindow(slot, false, false, true, () -> {
             if (activityDestroyed) {
                 return;
@@ -14494,7 +14741,7 @@ public class MainActivity extends Activity {
 
     /**
      * Shortcut 右Ctrl+W: hand the main slot's app over to the Windows-style floating
-     * window. The hosted task is removed (process kept) and the slot is released.
+     * window while moving its existing task to the floating display.
      */
     private void openMainSlotAsFloating() {
         final int slot = activeMainSlot;
@@ -14508,13 +14755,29 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        LauncherApp app = windowApps[slot];
+        final LauncherApp app = windowApps[slot];
         if (app == null || isSelectedBuiltInDesktop(app)
                 || !(embeddedHosts[slot] instanceof RootVirtualDisplayHost)) {
             OneStepToast.makeText(this, "主窗口没有可窗口化的应用",
                     Toast.LENGTH_SHORT).show();
             return;
         }
+        RootVirtualDisplayHost sourceHost =
+                (RootVirtualDisplayHost) embeddedHosts[slot];
+        sourceHost.requestHostedTaskId(taskId -> {
+            if (activityDestroyed || activeMainSlot != slot || windowApps[slot] != app
+                    || embeddedSlotClosing[slot]) {
+                return;
+            }
+            if (taskId > 0) {
+                convertSlotToFloatingWithTask(slot, app, taskId, true);
+            } else {
+                legacyOpenMainSlotAsFloating(slot, app);
+            }
+        });
+    }
+
+    private void legacyOpenMainSlotAsFloating(int slot, LauncherApp app) {
         dismissAppWindow(slot, true, false, true, () -> {
             if (activityDestroyed) {
                 return;
@@ -14795,7 +15058,20 @@ public class MainActivity extends Activity {
         if (activityDestroyed || entry == null) {
             return;
         }
-        openAppFromUser(entry.app);
+        LauncherApp app = entry.app;
+        int existingSlot = findSlot(app);
+        if (existingSlot >= 0 && !embeddedSlotClosing[existingSlot]) {
+            if (existingSlot != activeMainSlot) {
+                switchMainSlot(existingSlot, true);
+            } else {
+                renderWindows();
+                if (embeddedHosts[existingSlot] instanceof RootVirtualDisplayHost) {
+                    syncEmbeddedSlot(existingSlot);
+                }
+            }
+            return;
+        }
+        openAppFromUser(app);
     }
 
     /**
@@ -14882,6 +15158,103 @@ public class MainActivity extends Activity {
                 .setComponent(new ComponentName(app.packageName, activity.className))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    }
+
+    private static Intent createAdoptTaskIntent(int taskId, boolean fallbackLaunch) {
+        Intent intent = new Intent();
+        intent.putExtra(CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_EXISTING_TASK, taskId);
+        if (fallbackLaunch) {
+            intent.putExtra(CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_FALLBACK_LAUNCH, true);
+        }
+        return intent;
+    }
+
+    /** Queues a task-adopting launch for an app that still has a live background task. */
+    private boolean queueExistingTaskAdoption(LauncherApp app) {
+        if (app == null || app.isHomeEntry() || app.isUnlistedEntry() || app.isShortcutEntry()) {
+            return false;
+        }
+        if (routedLaunchIntents.containsKey(app.instanceKey())) {
+            return false;
+        }
+        int taskId = findExistingTaskIdForApp(app);
+        if (taskId <= 0) {
+            return false;
+        }
+        routedLaunchIntents.put(app.instanceKey(), createAdoptTaskIntent(taskId, true));
+        Log.i(TAG, "Adopt existing task on app open: package=" + app.packageName
+                + ", task=" + taskId);
+        return true;
+    }
+
+    private int findExistingTaskIdForApp(LauncherApp app) {
+        if (app == null || TextUtils.isEmpty(app.packageName)) {
+            return -1;
+        }
+        ActivityManager activityManager = getSystemService(ActivityManager.class);
+        if (activityManager == null) {
+            return -1;
+        }
+        try {
+            List<ActivityManager.RunningTaskInfo> runningTasks =
+                    activityManager.getRunningTasks(RUNNING_TASK_QUERY_LIMIT);
+            if (runningTasks != null) {
+                for (ActivityManager.RunningTaskInfo task : runningTasks) {
+                    int taskId = matchAppTaskId(app, task, true);
+                    if (taskId > 0) {
+                        return taskId;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Query running tasks for open failed", e);
+        }
+        try {
+            List<ActivityManager.RecentTaskInfo> recentTasks = activityManager.getRecentTasks(
+                    RUNNING_TASK_QUERY_LIMIT, ActivityManager.RECENT_WITH_EXCLUDED);
+            if (recentTasks != null) {
+                for (ActivityManager.RecentTaskInfo task : recentTasks) {
+                    int taskId = matchAppTaskId(app, task, false);
+                    if (taskId > 0) {
+                        return taskId;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Query recent tasks for open failed", e);
+        }
+        return -1;
+    }
+
+    private int matchAppTaskId(LauncherApp app, Object taskInfo, boolean runningTask) {
+        int taskId = readTaskId(taskInfo);
+        if (taskId <= 0 || readTaskUserId(taskInfo) != app.userId()) {
+            return -1;
+        }
+        if (taskInfo instanceof ActivityManager.RunningTaskInfo) {
+            ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) taskInfo;
+            if (matchesAppPackage(app, task.baseIntent == null
+                    ? null : task.baseIntent.getComponent())
+                    || matchesAppPackage(app, task.baseActivity)
+                    || matchesAppPackage(app, task.topActivity)) {
+                return taskId;
+            }
+        } else if (taskInfo instanceof ActivityManager.RecentTaskInfo) {
+            ActivityManager.RecentTaskInfo task = (ActivityManager.RecentTaskInfo) taskInfo;
+            if (matchesAppPackage(app, task.baseIntent == null
+                    ? null : task.baseIntent.getComponent())
+                    || matchesAppPackage(app, task.origActivity)
+                    || matchesAppPackage(app, task.baseActivity)
+                    || matchesAppPackage(app, task.topActivity)) {
+                return taskId;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean matchesAppPackage(LauncherApp app, ComponentName component) {
+        return app != null && component != null
+                && TextUtils.equals(app.packageName, component.getPackageName());
     }
 
     private void killTaskManagerApp(TaskManagerDialog.Entry entry,

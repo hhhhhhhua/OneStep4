@@ -229,6 +229,11 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         void onHostedAppExitedAfterBack(
                 int slot, LauncherApp app, Runnable afterDesktopTakeover);
 
+        /** An adopt-existing-task routed launch finished (moved the task or failed). */
+        default void onHostedTaskAdopted(int slot, LauncherApp app, int taskId,
+                                         boolean success) {
+        }
+
         /**
          * True for the shared slot id used by 高效布局 child hosts. Such a host runs in
          * floating mode and must not read or hide the real slot's content.
@@ -598,7 +603,8 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         if (!sent) {
             Log.w(TAG,
                     "MouseTrace send failed display=" + targetDisplayId);
-            transformedEvent.recycle();
+            // sendMotionThroughRootBridge owns the copied event and already recycles it
+            // when it returns false; recycling again here would abort the process.
             return false;
         }
 
@@ -1167,7 +1173,9 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                 ? -1 : routedLaunchIntent.getIntExtra(
                 CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_EXISTING_TASK, -1);
         if (adoptedTaskId > 0) {
-            return adoptExternalHostedTask(app, adoptedTaskId, startEpoch);
+            boolean allowFallback = routedLaunchIntent.getBooleanExtra(
+                    CrossAppLaunchRoutingPolicy.EXTRA_ADOPT_FALLBACK_LAUNCH, false);
+            return adoptExternalHostedTask(app, adoptedTaskId, startEpoch, allowFallback);
         }
         if (routedLaunchIntent != null
                 && (!systemLaunchAvailable || skipActivityOptionsLaunch)
@@ -1321,23 +1329,36 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
         return true;
     }
 
-    private boolean adoptExternalHostedTask(LauncherApp app, int taskId, int startEpoch) {
+    private boolean adoptExternalHostedTask(LauncherApp app, int taskId, int startEpoch,
+                                            boolean allowFallbackLaunch) {
         if (!shouldRunEmbeddedStart(startEpoch) || embeddedSlotClosing[stateSlot]
                 || displayId <= DEFAULT_DISPLAY_ID || !hasVirtualDisplay()) {
             unavailableReason = "启动已取消";
+            callbacks.onHostedTaskAdopted(slot, app, taskId, false);
             return false;
         }
         final int targetDisplayId = displayId;
         final int adoptedTaskId = taskId;
+        final int previousHostedTaskId = hostedTaskId;
         launchRequestedPackage = app.packageName;
         launchRequestedUserId = app.userId();
         launchRequestedDisplayId = targetDisplayId;
         hostedTaskId = -1;
         invalidateTaskResolution();
         unavailableReason = "";
+        if (adoptedTaskId == previousHostedTaskId) {
+            // The task is already on this host's display (for example an app that was
+            // put in the background from the same slot); just verify and reveal it.
+            hostedTaskId = adoptedTaskId;
+            callbacks.onHostedTaskAdopted(slot, app, adoptedTaskId, true);
+            validateReusedHostedApp(app, startEpoch);
+            return true;
+        }
         try {
             rootExecutor.execute(() -> {
                 if (!shouldRunEmbeddedStart(startEpoch)) {
+                    mainHandler.post(() -> callbacks.onHostedTaskAdopted(
+                            slot, app, adoptedTaskId, false));
                     return;
                 }
                 boolean moved = rootInputBridgeClient.moveTaskToDisplayQuiet(
@@ -1351,26 +1372,94 @@ public final class RootVirtualDisplayHost implements EmbeddedAppHost,
                     if (!shouldRunEmbeddedStart(startEpoch)
                             || displayId != targetDisplayId
                             || embeddedSlotClosing[stateSlot]) {
+                        callbacks.onHostedTaskAdopted(slot, app, adoptedTaskId, false);
                         return;
                     }
+                    callbacks.onHostedTaskAdopted(slot, app, adoptedTaskId, moved);
                     if (moved) {
                         scheduleHostedTaskResolution("adopted task " + app.packageName);
-                    } else {
-                        unavailableReason = "任务移动失败";
-                        Log.w(TAG, "Adopt external task failed: slot=" + slot
-                                + ", package=" + app.packageName
-                                + ", task=" + adoptedTaskId
-                                + ", display=" + targetDisplayId);
+                        return;
+                    }
+                    unavailableReason = "任务移动失败";
+                    Log.w(TAG, "Adopt external task failed: slot=" + slot
+                            + ", package=" + app.packageName
+                            + ", task=" + adoptedTaskId
+                            + ", display=" + targetDisplayId);
+                    if (allowFallbackLaunch) {
+                        // A stale recent-task entry can point at a task that no longer
+                        // exists; fall back to a normal launch instead of leaving the slot
+                        // blank.
+                        launchRequestedPackage = "";
+                        launchRequestedUserId = -1;
+                        launchRequestedDisplayId = -1;
+                        hostedTaskId = -1;
+                        unavailableReason = "";
+                        boolean live = start(app);
+                        setLiveAppVisibleSafely(live
+                                && !isHostedSurfaceRevealPending(app));
                     }
                 });
             });
         } catch (RuntimeException e) {
             unavailableReason = "任务移动失败";
+            callbacks.onHostedTaskAdopted(slot, app, taskId, false);
             Log.w(TAG, "Queue adopted task move failed: slot=" + slot
                     + ", package=" + app.packageName, e);
             return false;
         }
         return true;
+    }
+
+    /** Current hosted task id, or -1 when it has not been resolved yet. */
+    int getHostedTaskId() {
+        return hostedTaskId;
+    }
+
+    /**
+     * Reports the task currently visible on this host's display. Resolves it on demand
+     * through the task stack list when the launch has not recorded it yet.
+     */
+    void requestHostedTaskId(java.util.function.IntConsumer callback) {
+        if (callback == null) {
+            return;
+        }
+        int known = hostedTaskId;
+        if (known > 0) {
+            callback.accept(known);
+            return;
+        }
+        final int targetDisplayId = displayId;
+        final LauncherApp currentApp = slot >= 0 && slot < MAX_WINDOWS
+                ? windowApps[stateSlot] : null;
+        if (targetDisplayId <= DEFAULT_DISPLAY_ID || currentApp == null) {
+            callback.accept(-1);
+            return;
+        }
+        final String instanceKey = currentApp.instanceKey();
+        try {
+            rootExecutor.execute(() -> {
+                ShellCommandResult stackList = runPrivilegedCommand(
+                        TASK_STACK_LIST_COMMAND, "resolve task before transfer", false);
+                int resolved = stackList.exitCode == 0 && !TextUtils.isEmpty(stackList.output)
+                        ? findVisibleHostedTaskId(stackList.output, targetDisplayId, currentApp)
+                        : -1;
+                mainHandler.post(() -> {
+                    LauncherApp latest = slot >= 0 && slot < MAX_WINDOWS
+                            ? windowApps[stateSlot] : null;
+                    if (displayId != targetDisplayId || latest == null
+                            || !TextUtils.equals(instanceKey, latest.instanceKey())) {
+                        callback.accept(-1);
+                        return;
+                    }
+                    if (resolved > 0) {
+                        hostedTaskId = resolved;
+                    }
+                    callback.accept(resolved);
+                });
+            });
+        } catch (RuntimeException e) {
+            callback.accept(-1);
+        }
     }
 
     private boolean launchAppShortcutInHost(LauncherApp app, int startEpoch) {

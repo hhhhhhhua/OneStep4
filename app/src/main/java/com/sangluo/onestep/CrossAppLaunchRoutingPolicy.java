@@ -21,6 +21,12 @@ public final class CrossAppLaunchRoutingPolicy {
     /** Internal routed-intent extra telling a host to adopt an already running task. */
     public static final String EXTRA_ADOPT_EXISTING_TASK =
             "onestep.cross_app.adopt_existing_task";
+    /**
+     * Internal routed-intent extra: when adopting fails, fall back to a fresh launch.
+     * Used for reopening apps that may only have a stale recent-task entry.
+     */
+    public static final String EXTRA_ADOPT_FALLBACK_LAUNCH =
+            "onestep.cross_app.adopt_fallback_launch";
     private CrossAppLaunchRoutingPolicy() {
     }
 
