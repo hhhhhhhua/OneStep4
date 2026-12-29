@@ -1355,6 +1355,8 @@ public class MainActivity extends Activity {
     private final Runnable restoreOneStepHomeRunnable = this::restoreOneStepHomeNow;
     private final Runnable clearBlockedDefaultRecentsRestoreRunnable =
             () -> blockedDefaultRecentsRestorePending = false;
+    private int lastActivityDisplayId = -1;
+    private boolean hostDisplayRestartPending;
     private final Runnable pipMonitorRunnable = this::queryPipStateAsync;
     private final Runnable pipDockBoundsUpdateRunnable = this::requestPipDockFromSlot;
     private final Runnable runningTaskMonitorRunnable = this::queryRunningTaskStatusesAsync;
@@ -1521,6 +1523,7 @@ public class MainActivity extends Activity {
         initMediaMonitoring();
         initAmapNavigationMonitoring();
         recordHostDisplaySize();
+        lastActivityDisplayId = getActivityDisplayId();
         fullHomeInitialized = true;
         KeepAliveService.start(this);
         requestLauncherAppLoad("initial HOME load", LAUNCHER_APP_LOAD_CACHED);
@@ -1546,6 +1549,9 @@ public class MainActivity extends Activity {
             return;
         }
         if (!fullHomeInitialized) {
+            return;
+        }
+        if (checkHostDisplayChanged()) {
             return;
         }
         if (kernelSuAuthorizationReturnPending && !kernelSuAuthorizationRecoveryInFlight) {
@@ -2156,6 +2162,9 @@ public class MainActivity extends Activity {
         if (directBootHome || !fullHomeInitialized) {
             return;
         }
+        if (checkHostDisplayChanged()) {
+            return;
+        }
         if (!nonDefaultDisplayHomeRelay) {
             boolean hostDisplaySizeChanged = recordHostDisplaySize();
             applyOneStepRotationPolicy(newConfig);
@@ -2420,6 +2429,9 @@ public class MainActivity extends Activity {
         }
         if (nonDefaultDisplayHomeRelay) {
             redirectHomeToDefaultDisplay();
+            return;
+        }
+        if (checkHostDisplayChanged()) {
             return;
         }
         boolean desktopHomeRequest = isDesktopHomeRequestIntent(intent);
@@ -5893,6 +5905,69 @@ public class MainActivity extends Activity {
                     + e.getClass().getSimpleName());
             mainHandler.post(completion);
         }
+    }
+
+    /** True when a cross-display launch moved this task; OneStep restarts on that display. */
+    private boolean checkHostDisplayChanged() {
+        if (directBootHome || nonDefaultDisplayHomeRelay || !fullHomeInitialized
+                || activityDestroyed || hostDisplayRestartPending) {
+            return false;
+        }
+        int currentDisplayId = getActivityDisplayId();
+        if (lastActivityDisplayId < 0) {
+            lastActivityDisplayId = currentDisplayId;
+            return false;
+        }
+        if (currentDisplayId == lastActivityDisplayId) {
+            return false;
+        }
+        int previousDisplayId = lastActivityDisplayId;
+        lastActivityDisplayId = currentDisplayId;
+        hostDisplayRestartPending = true;
+        Log.i(TAG, "Host display changed: " + previousDisplayId + " -> "
+                + currentDisplayId + ", restarting OneStep");
+        mainHandler.post(() -> restartOneStepForDisplayChange(currentDisplayId));
+        return true;
+    }
+
+    private void restartOneStepForDisplayChange(int targetDisplayId) {
+        if (activityDestroyed) {
+            return;
+        }
+        // Stop pending callbacks before their executors are shut down, otherwise a
+        // queued focus/host task can run against a terminated executor and crash the
+        // process just before the replacement activity starts.
+        activityResumed = false;
+        cancelScheduledHostedDisplayFocus();
+        activityDestroyed = true;
+        if (floatingBallController != null) {
+            floatingBallController.detach();
+            floatingBallController = null;
+        }
+        prepareEmbeddedResourcesForDesktopRestart();
+        Intent restartIntent = new Intent(this, MainActivity.class)
+                .setAction(Intent.ACTION_MAIN)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                        | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        try {
+            android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
+            options.setLaunchDisplayId(targetDisplayId);
+            startActivity(restartIntent, options.toBundle());
+        } catch (RuntimeException optionsError) {
+            Log.w(TAG, "Restart on display " + targetDisplayId
+                    + " with options failed; retrying in current task", optionsError);
+            try {
+                startActivity(restartIntent);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "Unable to restart OneStep for host display change", error);
+                hostDisplayRestartPending = false;
+                recreate();
+                return;
+            }
+        }
+        overridePendingTransition(0, 0);
+        finish();
     }
 
     private void restartOneStepTask() {
