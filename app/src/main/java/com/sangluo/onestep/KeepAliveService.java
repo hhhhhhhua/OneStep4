@@ -94,6 +94,21 @@ public final class KeepAliveService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        ensureForeground();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Every startForegroundService() request must be answered with a startForeground()
+        // call; otherwise Android throws ForegroundServiceDidNotStartInTimeException and
+        // kills the process (onResume calls start() repeatedly while the service is alive).
+        ensureForeground();
+        // Swiping OneStep out of recents must exit completely; never let the system
+        // recreate this service (and with it the process) on its own.
+        return START_NOT_STICKY;
+    }
+
+    private void ensureForeground() {
         NotificationManager manager =
                 (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
@@ -128,14 +143,8 @@ public final class KeepAliveService extends Service {
             }
         } catch (Throwable error) {
             Log.w(TAG, "foreground notification unavailable", error);
+            stopSelf();
         }
-    }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        // Swiping OneStep out of recents must exit completely; never let the system
-        // recreate this service (and with it the process) on its own.
-        return START_NOT_STICKY;
     }
 
     @Override
